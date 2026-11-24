@@ -73,7 +73,7 @@ fn corpus_sequences_are_clean() {
             let name = archive.name(ItemId::new(1, i as u32)).unwrap_or("?");
             let l = listing(&seq, info.start_offset(), name);
             sounds += 1;
-            commands += l.offsets.len();
+            commands += l.commands.len();
             if !l.problems.is_empty() {
                 failures.push(format!("{} {name}: {:?}", path.display(), l.problems));
             }

@@ -51,8 +51,8 @@ impl fmt::Display for Problem {
 pub struct Listing {
     /// The MML text.
     pub text: String,
-    /// Offsets of every listed command, in order.
-    pub offsets: Vec<u32>,
+    /// Every listed command with its offset, in order.
+    pub commands: Vec<(u32, Event)>,
     /// Problems found while following the code.
     pub problems: Vec<Problem>,
 }
@@ -166,6 +166,55 @@ fn variable_name(sub: u8) -> Option<&'static str> {
         0x95 => "cmp_ne",
         _ => return None,
     })
+}
+
+/// A key for the kind of command: the command byte, `0x00` for every note, or
+/// `0xF0nn` for an `0xF0` sub-command. Prefixes are not part of the key.
+pub fn command_code(command: &Command) -> u16 {
+    match *command {
+        Command::Note { .. } => 0x00,
+        Command::Wait(_) => 0x80,
+        Command::Program(_) => 0x81,
+        Command::OpenTrack { .. } => 0x88,
+        Command::Jump(_) => 0x89,
+        Command::Call(_) => 0x8a,
+        Command::Control { op, .. } | Command::Control16 { op, .. } | Command::Other(op) => {
+            u16::from(op)
+        }
+        Command::Variable { sub, .. } | Command::UserCall { sub, .. } | Command::Extended(sub) => {
+            0xf000 | u16::from(sub)
+        }
+        Command::AllocTrack(_) => 0xfe,
+        Command::LoopEnd => 0xfc,
+        Command::Ret => 0xfd,
+        Command::Fin => 0xff,
+    }
+}
+
+/// The MML name for a [`command_code`] key, such as `porta` for `0xC9`.
+pub fn code_name(code: u16) -> String {
+    let named = match code {
+        0x00 => Some("note"),
+        0x80 => Some("wait"),
+        0x81 => Some("prg"),
+        0x88 => Some("opentrack"),
+        0x89 => Some("jump"),
+        0x8a => Some("call"),
+        0xfb => Some("env_reset"),
+        0xfc => Some("loop_end"),
+        0xfd => Some("ret"),
+        0xfe => Some("alloctrack"),
+        0xff => Some("fin"),
+        0xf0e0 => Some("userproc"),
+        0xf000..=0xf0ff => variable_name(code as u8),
+        0x01..=0xff => control_name(code as u8),
+        _ => None,
+    };
+    match named {
+        Some(n) => n.to_string(),
+        None if code > 0xff => format!("cmd_0xf0_0x{:02x}", code & 0xff),
+        None => format!("cmd_0x{code:02x}"),
+    }
 }
 
 /// The MML name of a variable: `VAR_n`, `GVAR_n` or `TVAR_n`.
@@ -432,7 +481,7 @@ pub fn disassemble(
     }
     Listing {
         text,
-        offsets: events.keys().copied().collect(),
+        commands: events.iter().map(|(&o, &(ev, _))| (o, ev)).collect(),
         problems,
     }
 }
@@ -443,6 +492,22 @@ mod tests {
 
     fn listing(data: &[u8]) -> Listing {
         disassemble(data, Endian::Big, 0, "main", &[])
+    }
+
+    #[test]
+    fn codes() {
+        let porta = Command::Control {
+            op: 0xc9,
+            value: Arg::U8(60),
+            time: None,
+        };
+        assert_eq!(command_code(&porta), 0xc9);
+        assert_eq!(code_name(0xc9), "porta");
+        assert_eq!(code_name(0xf080), "setvar");
+        assert_eq!(code_name(0xf0e0), "userproc");
+        assert_eq!(code_name(0xf0a0), "cmd_0xf0_0xa0");
+        assert_eq!(code_name(0x00), "note");
+        assert_eq!(code_name(0xe2), "cmd_0xe2");
     }
 
     #[test]

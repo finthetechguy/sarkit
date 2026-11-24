@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod census;
 mod disasm;
 mod extract;
 mod report;
@@ -55,6 +56,14 @@ enum Cmd {
         #[arg(long, value_parser = parse_offset)]
         from: Option<u32>,
     },
+    /// Count how each sequence command is used across a folder of archives.
+    Census {
+        /// Folder to search for `.bcsar` and `.bfsar` files.
+        dir: PathBuf,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn parse_offset(s: &str) -> Result<u32, String> {
@@ -104,10 +113,16 @@ fn run(cli: Cli) -> Result<(), String> {
         emit(&disasm::run(&open(archive)?, sound, *from)?);
         return Ok(());
     }
+    if let Cmd::Census { dir, json } = &cli.command {
+        emit(&census::run(dir, *json)?);
+        return Ok(());
+    }
     let (target, sound) = match &cli.command {
         Cmd::Info(t) | Cmd::List(t) => (t, None),
         Cmd::Tree { target, sound } => (target, sound.as_deref()),
-        Cmd::Extract { .. } | Cmd::Disasm { .. } => unreachable!("handled above"),
+        Cmd::Extract { .. } | Cmd::Disasm { .. } | Cmd::Census { .. } => {
+            unreachable!("handled above")
+        }
     };
     let archive = open(&target.archive)?;
     let name = target.archive.display().to_string();
@@ -115,7 +130,9 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Info(_) => report::info(&archive, &name, target.json),
         Cmd::List(_) => report::list(&archive, &name, target.json),
         Cmd::Tree { .. } => report::tree(&archive, sound, target.json)?,
-        Cmd::Extract { .. } | Cmd::Disasm { .. } => unreachable!("handled above"),
+        Cmd::Extract { .. } | Cmd::Disasm { .. } | Cmd::Census { .. } => {
+            unreachable!("handled above")
+        }
     };
     emit(&out);
     Ok(())

@@ -145,3 +145,23 @@ fn disasm() {
     let (ok, _, err) = run(&["disasm", path, "BANK_SINE"]);
     assert!(!ok && err.contains("no sound named `BANK_SINE`"), "{err}");
 }
+
+#[test]
+fn census() {
+    let dir = fixture().parent().unwrap().to_path_buf();
+    let v = json(&["census", "--json", dir.to_str().unwrap()]);
+    assert_eq!(v["archives"], 1);
+    assert_eq!(v["sequences"], 1);
+    let rows = v["commands"].as_array().unwrap();
+    let row = |name: &str| rows.iter().find(|r| r["name"] == name).unwrap().clone();
+    assert_eq!(row("note")["sites"], 4);
+    assert_eq!(row("wait")["sites"], 4);
+    assert_eq!(row("pan")["code"], "0xc0");
+    assert_eq!(row("_t prefix")["sites"], 1);
+    assert_eq!(row("fin")["archives"], 1);
+    let (ok, text, _) = run(&["census", dir.to_str().unwrap()]);
+    assert!(
+        ok && text.starts_with("1 archives, 1 sequences, "),
+        "{text}"
+    );
+}
