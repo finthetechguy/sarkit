@@ -164,6 +164,10 @@ dependencies = [
 [[package]]
 name = "sarkit-codec"
 version = "0.0.0"
+dependencies = [
+ "sarkit-format",
+ "sarkit-testkit",
+]
 
 [[package]]
 name = "sarkit-convert"

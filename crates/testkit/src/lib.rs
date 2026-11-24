@@ -49,6 +49,17 @@ pub fn loose_streams(root: &Path) -> impl Iterator<Item = PathBuf> {
     files_with_ext(root, &["bcstm"]).into_iter()
 }
 
+/// Every reference export file with one of `exts`: files under a `ref/export` folder below `root`, sorted by path.
+pub fn reference_exports(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
+    files_with_ext(root, exts)
+        .into_iter()
+        .filter(|p| {
+            let parts: Vec<_> = p.components().map(|c| c.as_os_str()).collect();
+            parts.windows(2).any(|w| w[0] == "ref" && w[1] == "export")
+        })
+        .collect()
+}
+
 /// Every file under `root` with one of `exts`, ignoring case and hidden folders, sorted by path.
 pub fn files_with_ext(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
     let mut found = Vec::new();
@@ -90,6 +101,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sarkit-testkit-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("a/b")).unwrap();
+        fs::create_dir_all(dir.join("a/ref/export/s")).unwrap();
         fs::create_dir_all(dir.join(".hidden")).unwrap();
         for name in [
             "x.bcsar",
@@ -97,6 +109,8 @@ mod tests {
             "a/b/z.bcwav",
             "a/b/s.bcstm",
             "a/n.txt",
+            "a/ref/export/s/out.sf2",
+            "a/b/old.sf2",
             ".hidden/h.bcsar",
         ] {
             fs::write(dir.join(name), b"").unwrap();
@@ -114,6 +128,10 @@ mod tests {
         assert_eq!(names(archives(&dir).collect()), ["a/Y.BCSAR", "x.bcsar"]);
         assert_eq!(names(loose_waves(&dir).collect()), ["a/b/z.bcwav"]);
         assert_eq!(names(loose_streams(&dir).collect()), ["a/b/s.bcstm"]);
+        assert_eq!(
+            names(reference_exports(&dir, &["sf2"])),
+            ["a/ref/export/s/out.sf2"]
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }

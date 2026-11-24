@@ -9,5 +9,9 @@ authors.workspace = true
 
 [dependencies]
 
+[dev-dependencies]
+sarkit-format = { path = "../format" }
+sarkit-testkit = { path = "../testkit" }
+
 [lints]
 workspace = true
