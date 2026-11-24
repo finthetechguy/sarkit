@@ -8,6 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+sarkit-format = { path = "../crates/format" }
 
 [lints]
 workspace = true

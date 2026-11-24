@@ -42,6 +42,22 @@ fn pad_for(block_start: usize, pos: usize) -> usize {
 }
 
 impl FileBlock {
+    /// A block holding each file as its own chunk, for the file table entries in order.
+    pub fn from_files(files: Vec<Option<Vec<u8>>>) -> Self {
+        let mut out = FileBlock::default();
+        for file in files {
+            out.slots.push(file.map(|data| {
+                out.chunks.push(data);
+                FileSlot {
+                    chunk: out.chunks.len() - 1,
+                    offset: 0,
+                    size: out.chunks[out.chunks.len() - 1].len(),
+                }
+            }));
+        }
+        out
+    }
+
     /// Reads the block from a reader over exactly the block bytes.
     pub fn read(block: &Reader<'_>, files: &[FileInfo]) -> Result<Self> {
         let mut r = block.at(0)?;
@@ -193,6 +209,14 @@ mod tests {
                 size: 5
             })
         );
+    }
+
+    #[test]
+    fn from_files() {
+        let block = FileBlock::from_files(vec![Some(vec![1; 3]), None, Some(vec![2; 4])]);
+        assert_eq!(block.chunks.len(), 2);
+        assert_eq!(block.data(2), Some(&[2u8; 4][..]));
+        assert_eq!(block.data(1), None);
     }
 
     #[test]

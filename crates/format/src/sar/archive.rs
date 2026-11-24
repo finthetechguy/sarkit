@@ -122,6 +122,27 @@ impl SoundArchive {
         })
     }
 
+    /// Builds an archive from its parts; block offsets, sizes and file locations are set on write.
+    pub fn from_parts(
+        header: FileHeader,
+        strg: Option<Strg>,
+        info: Info,
+        files: FileBlock,
+    ) -> Result<Self> {
+        if files.slots.len() != info.files.len() {
+            return Err(Error::new(
+                ErrorKind::Invalid("file data count does not match the file table"),
+                0,
+            ));
+        }
+        Ok(SoundArchive {
+            header,
+            strg,
+            info,
+            files,
+        })
+    }
+
     /// Writes the archive, placing every block and file in the standard layout.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let endian = self.header.endian;

@@ -21,6 +21,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo xtask check-assets
+      - run: cargo xtask gen-fixtures --check
 
   test:
     name: test (${{ matrix.os }})
