@@ -473,6 +473,20 @@ impl FileHeader {
         Flavor::detect(self.magic, self.endian)
     }
 
+    /// Major, minor and revision version numbers, which are packed differently per family.
+    pub fn version_parts(&self) -> Option<(u8, u8, u8)> {
+        let b = self.version.to_be_bytes();
+        match self.flavor()? {
+            Flavor::Ctr => Some((b[0], b[1], b[2])),
+            Flavor::Cafe | Flavor::Nx => Some((b[1], b[2], b[3])),
+        }
+    }
+
+    /// Major version number.
+    pub fn version_major(&self) -> Option<u8> {
+        self.version_parts().map(|v| v.0)
+    }
+
     /// Kind of file, if the magic is known.
     pub fn kind(&self) -> Option<FileKind> {
         FileKind::from_magic(self.magic)
@@ -529,6 +543,7 @@ mod tests {
         assert_eq!(&bytes[8..12], [0x00, 0x00, 0x03, 0x02]);
         assert_eq!(&bytes[0x14..0x18], [0x00, 0x20, 0x00, 0x00]);
         assert_eq!(h.flavor(), Some(Flavor::Ctr));
+        assert_eq!(h.version_parts(), Some((2, 3, 0)));
         assert_eq!(h.kind(), Some(FileKind::SoundArchive));
         assert_eq!(h.block(type_id::INFO_BLOCK).unwrap().size, 0x200);
     }
@@ -541,6 +556,7 @@ mod tests {
         assert_eq!(&bytes[8..12], [0x00, 0x02, 0x04, 0x00]);
         assert_eq!(&bytes[0x14..0x18], [0x20, 0x00, 0x00, 0x00]);
         assert_eq!(h.flavor(), Some(Flavor::Cafe));
+        assert_eq!(h.version_parts(), Some((2, 4, 0)));
     }
 
     #[test]

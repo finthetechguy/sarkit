@@ -9,10 +9,12 @@ pub mod common;
 pub mod error;
 pub mod reader;
 pub mod sar;
+pub mod seq;
 pub mod writer;
 
 pub use common::{FileHeader, FileKind, Flavor, ItemId, Reference, ReferenceTable, SizedReference};
 pub use error::{Context, Error, ErrorKind, PathSeg, Result};
 pub use reader::{Endian, Reader};
 pub use sar::{Info, SoundArchive, SoundKind, Strg};
+pub use seq::Sequence;
 pub use writer::{Slot, Writer};
