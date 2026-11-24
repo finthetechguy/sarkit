@@ -1,5 +1,9 @@
 //! Sequence files (`CSEQ` / `FSEQ`): the bytecode and its labels.
 
+pub mod event;
+
+pub use event::{Arg, ArgMode, Command, Event, TimeMode, decode, encode};
+
 use alloc::vec::Vec;
 
 use crate::common::{FileHeader, Flavor, Reference, type_id};

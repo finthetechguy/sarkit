@@ -57,6 +57,8 @@ fn corpus_sequences() {
             }
         }
     }
-    eprintln!("{files} sequences round-tripped, {starts_checked} sounds checked against a _Start label");
+    eprintln!(
+        "{files} sequences round-tripped, {starts_checked} sounds checked against a _Start label"
+    );
     assert!(files > 0);
 }
