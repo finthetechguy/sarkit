@@ -1,0 +1,11 @@
+/target/
+/PLAN.md
+*.wav
+*.sf2
+*.mid
+!tests/fixtures/**/*.wav
+!tests/fixtures/**/*.sf2
+!tests/fixtures/**/*.mid
+!**/tests/fixtures/**/*.wav
+!**/tests/fixtures/**/*.sf2
+!**/tests/fixtures/**/*.mid
