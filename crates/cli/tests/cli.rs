@@ -79,3 +79,52 @@ fn errors() {
     let (ok, _, err) = run(&["tree", "--sound", "NOPE", path.to_str().unwrap()]);
     assert!(!ok && err.contains("no sound named `NOPE`"));
 }
+
+#[test]
+fn extract() {
+    let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("extract_synthetic");
+    let _ = std::fs::remove_dir_all(&out);
+    let path = fixture();
+    let (ok, text, err) = run(&[
+        "extract",
+        path.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    assert!(text.ends_with("skipped 0\n"), "{text}");
+    let dir = fixture().parent().unwrap().to_path_buf();
+    for (name, fixture) in [
+        ("SEQ_SHORT.bcseq", "short.bcseq"),
+        ("BANK_SINE.bcbnk", "sine.bcbnk"),
+        ("FILE_2.bcwar", "sine.bcwar"),
+    ] {
+        assert_eq!(
+            std::fs::read(out.join(name)).unwrap(),
+            std::fs::read(dir.join(fixture)).unwrap(),
+            "{name}"
+        );
+    }
+    let (ok, text, _) = run(&[
+        "extract",
+        path.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--only",
+        "BANK_SINE",
+    ]);
+    assert!(
+        ok && text.starts_with("file    1  BANK_SINE.bcbnk\n"),
+        "{text}"
+    );
+    let (ok, _, err) = run(&[
+        "extract",
+        path.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--only",
+        "NOPE",
+    ]);
+    assert!(!ok && err.contains("no item named `NOPE`"));
+    let _ = std::fs::remove_dir_all(&out);
+}

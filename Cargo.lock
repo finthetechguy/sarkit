@@ -156,6 +156,7 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "sarkit-format",
+ "sarkit-testkit",
  "serde_json",
 ]
 

@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod extract;
 mod report;
 
 use std::path::PathBuf;
@@ -32,6 +33,17 @@ enum Cmd {
         #[arg(long)]
         sound: Option<String>,
     },
+    /// Write each file stored in an archive to its own file, named after the item that uses it.
+    Extract {
+        /// The `.bcsar` file.
+        archive: PathBuf,
+        /// Folder to write into; created if needed.
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Only extract the files of the item with this name.
+        #[arg(long)]
+        only: Option<String>,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -49,9 +61,14 @@ fn open(path: &PathBuf) -> Result<SoundArchive, String> {
 }
 
 fn run(cli: Cli) -> Result<(), String> {
+    if let Cmd::Extract { archive, out, only } = &cli.command {
+        print!("{}", extract::run(&open(archive)?, out, only.as_deref())?);
+        return Ok(());
+    }
     let (target, sound) = match &cli.command {
         Cmd::Info(t) | Cmd::List(t) => (t, None),
         Cmd::Tree { target, sound } => (target, sound.as_deref()),
+        Cmd::Extract { .. } => unreachable!("handled above"),
     };
     let archive = open(&target.archive)?;
     let name = target.archive.display().to_string();
@@ -59,6 +76,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Info(_) => report::info(&archive, &name, target.json),
         Cmd::List(_) => report::list(&archive, &name, target.json),
         Cmd::Tree { .. } => report::tree(&archive, sound, target.json)?,
+        Cmd::Extract { .. } => unreachable!("handled above"),
     };
     print!("{out}");
     Ok(())
