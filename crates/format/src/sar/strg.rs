@@ -2,8 +2,8 @@
 
 use alloc::vec::Vec;
 
-use crate::common::{ItemId, Reference, SizedReference, type_id};
-use crate::error::{Context, ErrorKind, Result};
+use crate::common::{ItemId, Reference, SizedReference, item_type, type_id};
+use crate::error::{Context, Error, ErrorKind, Result};
 use crate::reader::Reader;
 use crate::writer::Writer;
 
@@ -80,6 +80,78 @@ pub struct Tree {
 }
 
 impl Tree {
+    /// Builds the tree for names in string index order, inserting them in retail order (by item type, then index).
+    pub fn build(names: &[(&[u8], ItemId)]) -> Result<Self> {
+        let mut order: Vec<usize> = (0..names.len()).collect();
+        order.sort_by_key(|&i| (insert_rank(names[i].1.kind()), names[i].1.index()));
+
+        let mut tree = Tree {
+            root: NONE,
+            nodes: Vec::with_capacity(names.len() * 2),
+        };
+        for i in order {
+            let (name, item_id) = names[i];
+            let leaf = TreeNode {
+                leaf: 1,
+                bit: 0xffff,
+                left: NONE,
+                right: NONE,
+                string_index: i as u32,
+                item_id,
+            };
+            let Some(found) = tree.walk(name) else {
+                tree.root = tree.nodes.len() as u32;
+                tree.nodes.push(leaf);
+                continue;
+            };
+            let other = names[found.string_index as usize].0;
+            let bit = first_diff_bit(name, other)
+                .ok_or_else(|| Error::new(ErrorKind::Invalid("duplicate name"), 0))?;
+            let bit = u16::try_from(bit)
+                .ok()
+                .filter(|&b| b != 0xffff)
+                .ok_or_else(|| Error::new(ErrorKind::Invalid("name too long"), 0))?;
+
+            let leaf_index = tree.nodes.len() as u32;
+            tree.nodes.push(leaf);
+            let branch_index = tree.nodes.len() as u32;
+
+            let mut parent: Option<(usize, bool)> = None;
+            let mut next = tree.root;
+            loop {
+                let node = &tree.nodes[next as usize];
+                if node.is_leaf() || node.bit >= bit {
+                    break;
+                }
+                let set = test_bit(name, node.bit);
+                parent = Some((next as usize, set));
+                next = if set { node.right } else { node.left };
+            }
+            let (left, right) = if test_bit(name, bit) {
+                (next, leaf_index)
+            } else {
+                (leaf_index, next)
+            };
+            tree.nodes.push(TreeNode {
+                leaf: 0,
+                bit,
+                left,
+                right,
+                string_index: NONE,
+                item_id: ItemId::NONE,
+            });
+            match parent {
+                None => tree.root = branch_index,
+                Some((p, true)) => tree.nodes[p].right = branch_index,
+                Some((p, false)) => tree.nodes[p].left = branch_index,
+            }
+        }
+        if tree.nodes.is_empty() {
+            tree.root = 0;
+        }
+        Ok(tree)
+    }
+
     fn read(r: &mut Reader<'_>) -> Result<Self> {
         let root = r.u32().context("root")?;
         let count = r.u32().context("count")? as usize;
@@ -107,10 +179,11 @@ impl Tree {
             if node.is_leaf() {
                 return Some(node);
             }
-            let byte = usize::from(node.bit >> 3);
-            let mask = 0x80 >> (node.bit & 7);
-            let set = name.get(byte).is_some_and(|b| b & mask != 0);
-            let next = if set { node.right } else { node.left };
+            let next = if test_bit(name, node.bit) {
+                node.right
+            } else {
+                node.left
+            };
             node = self.nodes.get(next as usize)?;
         }
         None
@@ -219,6 +292,35 @@ impl Strg {
         w.patch_offset(size, start)
     }
 
+    /// Builds a block with the standard layout from names in string index order.
+    pub fn new(names: &[(&[u8], ItemId)]) -> Result<Self> {
+        let tree = Tree::build(names)?;
+        let table_pos = 0x10;
+        let mut offset = 4 + names.len() * SizedReference::SIZE;
+        let mut strings = Vec::with_capacity(names.len());
+        for (name, _) in names {
+            let mut data = Vec::with_capacity(name.len() + 1);
+            data.extend_from_slice(name);
+            data.push(0);
+            let reference =
+                SizedReference::new(type_id::STRING, to_u32(offset)?, to_u32(data.len())?);
+            offset += data.len();
+            strings.push(StringEntry { reference, data });
+        }
+        let strings_end = table_pos + offset;
+        let tree_pos = strings_end.next_multiple_of(4);
+        let tree_end = tree_pos + 8 + tree.nodes.len() * TreeNode::SIZE;
+        let block_end = (BLOCK_HEADER + tree_end).next_multiple_of(0x20);
+        Ok(Strg {
+            table_ref: Reference::new(type_id::STRING_TABLE, to_u32(table_pos)?),
+            tree_ref: Reference::new(type_id::PATRICIA_TREE, to_u32(tree_pos)?),
+            strings,
+            tree,
+            tree_padding: alloc::vec![0; tree_pos - strings_end],
+            tail_padding: alloc::vec![0; block_end - BLOCK_HEADER - tree_end],
+        })
+    }
+
     /// Number of names.
     pub fn len(&self) -> usize {
         self.strings.len()
@@ -239,6 +341,38 @@ impl Strg {
         let leaf = self.tree.walk(name)?;
         (self.name(leaf.string_index as usize)? == name).then_some(leaf.item_id)
     }
+}
+
+const NONE: u32 = u32::MAX;
+
+fn to_u32(v: usize) -> Result<u32> {
+    u32::try_from(v).map_err(|_| Error::new(ErrorKind::Invalid("block too large"), 0))
+}
+
+fn insert_rank(kind: u8) -> u8 {
+    match kind {
+        item_type::SOUND => 0,
+        item_type::SOUND_GROUP => 1,
+        item_type::BANK => 2,
+        item_type::PLAYER => 3,
+        item_type::GROUP => 4,
+        item_type::WAVE_ARCHIVE => 5,
+        _ => 6,
+    }
+}
+
+fn test_bit(name: &[u8], bit: u16) -> bool {
+    name.get(usize::from(bit >> 3))
+        .is_some_and(|b| b & (0x80 >> (bit & 7)) != 0)
+}
+
+/// First bit where two names differ, counting bytes past the end as zero.
+fn first_diff_bit(a: &[u8], b: &[u8]) -> Option<usize> {
+    let len = a.len().max(b.len());
+    (0..len).find_map(|i| {
+        let x = a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0);
+        (x != 0).then(|| i * 8 + x.leading_zeros() as usize)
+    })
 }
 
 fn read_strings(table: Reader<'_>) -> Result<Vec<StringEntry>> {
@@ -294,18 +428,18 @@ mod tests {
             tree_ref: Reference::new(type_id::PATRICIA_TREE, 0x34),
             strings,
             tree: Tree {
-                root: 0,
+                root: 2,
                 nodes: vec![
+                    leaf(0, 0x0100_0000),
+                    leaf(1, 0x0300_0001),
                     TreeNode {
                         leaf: 0,
                         bit: 6,
-                        left: 1,
-                        right: 2,
+                        left: 0,
+                        right: 1,
                         string_index: u32::MAX,
                         item_id: ItemId::NONE,
                     },
-                    leaf(0, 0x0100_0000),
-                    leaf(1, 0x0300_0001),
                 ],
             },
             tree_padding: vec![0; 4],
@@ -332,8 +466,8 @@ mod tests {
     #[test]
     fn hostile_trees_end() {
         let mut strg = sample();
-        strg.tree.nodes[0].left = 0;
-        strg.tree.nodes[0].right = 0;
+        strg.tree.nodes[2].left = 2;
+        strg.tree.nodes[2].right = 2;
         assert_eq!(strg.find(b"A"), None);
         strg.tree.root = 99;
         assert_eq!(strg.find(b"A"), None);
@@ -356,5 +490,56 @@ mod tests {
         let mut bad = bytes.clone();
         bad[4] ^= 1;
         assert!(Strg::read(&Reader::new(&bad, Endian::Little)).is_err());
+    }
+
+    #[test]
+    fn build_matches_hand_made_tree() {
+        let names: [(&[u8], ItemId); 2] =
+            [(b"A", ItemId(0x0100_0000)), (b"C", ItemId(0x0300_0001))];
+        assert_eq!(Tree::build(&names).unwrap(), sample().tree);
+    }
+
+    #[test]
+    fn build_orders_by_item_type() {
+        let names: [(&[u8], ItemId); 4] = [
+            (b"WARC", ItemId::new(item_type::WAVE_ARCHIVE, 0)),
+            (b"GROUP", ItemId::new(item_type::GROUP, 0)),
+            (b"PLAYER", ItemId::new(item_type::PLAYER, 0)),
+            (b"SE", ItemId::new(item_type::SOUND, 0)),
+        ];
+        let strg = Strg::new(&names).unwrap();
+        let leaves: Vec<u32> = strg
+            .tree
+            .nodes
+            .iter()
+            .filter(|n| n.is_leaf())
+            .map(|n| n.string_index)
+            .collect();
+        assert_eq!(leaves, [3, 2, 1, 0]);
+        for (name, id) in names {
+            assert_eq!(strg.find(name), Some(id));
+        }
+        let mut w = Writer::new(Endian::Little);
+        strg.write(&mut w).unwrap();
+        assert_eq!(w.pos() % 0x20, 0);
+        assert_eq!(
+            Strg::read(&Reader::new(w.as_slice(), Endian::Little)).unwrap(),
+            strg
+        );
+    }
+
+    #[test]
+    fn build_prefixes_and_errors() {
+        let names: [(&[u8], ItemId); 3] =
+            [(b"AB", ItemId(1)), (b"A", ItemId(2)), (b"ABC", ItemId(3))];
+        let tree = Strg::new(&names).unwrap();
+        for (name, id) in names {
+            assert_eq!(tree.find(name), Some(id));
+        }
+        assert!(Tree::build(&[(b"A", ItemId(1)), (b"A", ItemId(2))]).is_err());
+        assert!(Tree::build(&[(b"A", ItemId(1)), (b"A\0", ItemId(2))]).is_err());
+        let empty = Strg::new(&[]).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(empty.find(b""), None);
     }
 }
