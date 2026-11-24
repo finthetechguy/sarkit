@@ -70,6 +70,13 @@ pub enum ErrorKind {
     },
     /// A value is not allowed here.
     Invalid(&'static str),
+    /// A file has no data inside the archive.
+    MissingFile {
+        /// The file ID.
+        file_id: u32,
+        /// Why the data is missing.
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for ErrorKind {
@@ -94,6 +101,9 @@ impl fmt::Display for ErrorKind {
                 write!(f, "count {count} too large (at most {max} fit)")
             }
             ErrorKind::Invalid(what) => f.write_str(what),
+            ErrorKind::MissingFile { file_id, reason } => {
+                write!(f, "file {file_id} has no data in the archive ({reason})")
+            }
         }
     }
 }
