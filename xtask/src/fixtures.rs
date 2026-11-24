@@ -9,15 +9,20 @@ use sarkit_format::bnk::{
     velocity_bit,
 };
 use sarkit_format::common::{OptionParams, item_type, type_id};
+use sarkit_format::grp::GroupEntry;
 use sarkit_format::sar::file::FileBlock;
 use sarkit_format::sar::info::{
     BankInfo, FileInfo, FileLocation, Info, SequenceSoundInfo, SimpleInfo, SoundDetail, SoundInfo,
 };
 use sarkit_format::seq::{Arg, Command, Event, Label, TimeMode, encode};
+use sarkit_format::stm::{SeekEntry, StreamInfo, Track as StreamTrack};
 use sarkit_format::wav::{AdpcmInfo, Channel, DspAdpcmInfo, DspContext};
+use sarkit_format::wsd::{
+    NoteEvent, NoteInfo, Sends, Track as WsdTrack, WaveSound, WaveSoundInfo, sound_bit,
+};
 use sarkit_format::{
-    Endian, FileHeader, ItemId, Sequence, SizedReference, SoundArchive, Strg, Wave, WaveArchive,
-    Writer,
+    Endian, FileHeader, Group, ItemId, Sequence, SizedReference, SoundArchive, Stream, Strg, Wave,
+    WaveArchive, WaveSoundSet, Writer,
 };
 
 use crate::sha256::hex_digest;
@@ -87,7 +92,11 @@ pub(crate) fn build() -> Result<Vec<(String, Vec<u8>)>, String> {
     let bank = bank()?;
     let seq = sequence()?;
     let archive = archive(seq.clone(), bank.clone(), warc.clone())?;
+    let group = group(bank.clone(), warc.clone())?;
     let mut files = vec![
+        ("sine.bcstm".to_string(), stream()?),
+        ("sine.bcwsd".to_string(), wave_sound_set()?),
+        ("banks.bcgrp".to_string(), group),
         ("short.bcseq".to_string(), seq),
         ("sine.bcbnk".to_string(), bank),
         ("sine.bcwar".to_string(), warc),
@@ -177,8 +186,9 @@ fn sine_pcm16() -> Result<Vec<u8>, String> {
     wave(1, AdpcmInfo::None { type_id: 0 }, &samples)
 }
 
-fn sine_dsp() -> Result<Vec<u8>, String> {
-    let (bytes, first_header) = encode_dsp(&sine());
+/// DSP data for the sine, its ADPCM info and the decoded samples.
+fn sine_dsp_parts() -> (Vec<u8>, DspAdpcmInfo, Vec<i16>) {
+    let (bytes, first_header, decoded) = encode_dsp(&sine());
     let context = DspContext {
         predictor_scale: u16::from(first_header),
         history1: 0,
@@ -195,20 +205,174 @@ fn sine_dsp() -> Result<Vec<u8>, String> {
         loop_context: context,
         reserved: 0,
     };
+    (bytes, info, decoded)
+}
+
+fn sine_dsp() -> Result<Vec<u8>, String> {
+    let (bytes, info, _) = sine_dsp_parts();
     wave(2, AdpcmInfo::Dsp(info), &bytes)
 }
 
-/// Encodes DSP-ADPCM by trying every predictor and scale for each frame; returns the data and the first frame header.
-fn encode_dsp(samples: &[i16]) -> (Vec<u8>, u8) {
+/// Samples in each stream block: 32 DSP frames of 14 samples.
+const STREAM_BLOCK_SAMPLES: usize = 32 * 14;
+
+/// A mono DSP stream of the sine, in four blocks with a seek table.
+fn stream() -> Result<Vec<u8>, String> {
+    let (bytes, info, decoded) = sine_dsp_parts();
+    let block_size = STREAM_BLOCK_SAMPLES / 14 * 8;
+    let block_count = bytes.len().div_ceil(block_size);
+    let last_size = bytes.len() - (block_count - 1) * block_size;
+    let last_samples = FRAMES - (block_count - 1) * STREAM_BLOCK_SAMPLES;
+    let mut data = vec![0; 0x18];
+    data.extend_from_slice(&bytes);
+    data.resize(
+        0x18 + (block_count - 1) * block_size + last_size.next_multiple_of(0x20),
+        0,
+    );
+    let seek = (0..block_count)
+        .map(|i| {
+            let at = i * STREAM_BLOCK_SAMPLES;
+            let h = |back: usize| at.checked_sub(back).map_or(0, |j| decoded[j]);
+            SeekEntry {
+                history1: h(1),
+                history2: h(2),
+            }
+        })
+        .collect();
+    Stream {
+        header: header(
+            b"CSTM",
+            0x0200_0000,
+            0x40,
+            &[
+                type_id::STREAM_INFO_BLOCK,
+                type_id::STREAM_SEEK_BLOCK,
+                type_id::STREAM_DATA_BLOCK,
+            ],
+        ),
+        info: StreamInfo {
+            encoding: 2,
+            loop_flag: 1,
+            channel_count: 1,
+            reserved: 0,
+            sample_rate: SAMPLE_RATE,
+            loop_start: 0,
+            loop_end: FRAMES as u32,
+            block_count: block_count as u32,
+            block_size: block_size as u32,
+            block_samples: STREAM_BLOCK_SAMPLES as u32,
+            last_block_size: last_size as u32,
+            last_block_samples: last_samples as u32,
+            last_block_padded_size: last_size.next_multiple_of(0x20) as u32,
+            seek_size: 4,
+            seek_interval: STREAM_BLOCK_SAMPLES as u32,
+            sample_offset: 0x18,
+        },
+        tracks: Some(vec![StreamTrack {
+            volume: 127,
+            pan: 64,
+            reserved: 0,
+            channels: vec![0],
+        }]),
+        channels: vec![AdpcmInfo::Dsp(info)],
+        seek,
+        data,
+    }
+    .to_bytes()
+    .map_err(err)
+}
+
+/// One wave sound that plays the DSP sine from wave archive 0.
+fn wave_sound_set() -> Result<Vec<u8>, String> {
+    let mut sound_options = OptionParams::default();
+    sound_options.set(sound_bit::PAN, 64);
+    WaveSoundSet {
+        header: header(
+            b"CWSD",
+            0x0100_0000,
+            0x20,
+            &[type_id::WAVE_ARCHIVE_INFO_BLOCK],
+        ),
+        waves: vec![WaveRef {
+            archive: ItemId::new(item_type::WAVE_ARCHIVE, 0),
+            index: 1,
+        }],
+        sounds: vec![WaveSound {
+            info: WaveSoundInfo {
+                options: sound_options,
+                sends: Some(Sends {
+                    main: 127,
+                    fx_count: 0,
+                    fx: [0; 6],
+                }),
+                envelope: Some(Envelope {
+                    attack: 127,
+                    decay: 127,
+                    sustain: 127,
+                    hold: 0,
+                    release: 100,
+                }),
+            },
+            tracks: vec![WsdTrack {
+                events: vec![NoteEvent {
+                    position: 0.0,
+                    length: 1.0,
+                    note: 0,
+                    reserved: 0,
+                }],
+            }],
+            notes: vec![NoteInfo {
+                wave: 0,
+                options: OptionParams::default(),
+            }],
+        }],
+    }
+    .to_bytes()
+    .map_err(err)
+}
+
+/// A group that holds the bank and the wave archive, as files 1 and 2 of the archive.
+fn group(bank: Vec<u8>, warc: Vec<u8>) -> Result<Vec<u8>, String> {
+    Group {
+        header: header(
+            b"CGRP",
+            0x0100_0000,
+            0x40,
+            &[type_id::GROUP_INFO_BLOCK, type_id::GROUP_FILE_BLOCK],
+        ),
+        entries: vec![
+            GroupEntry {
+                file_id: 1,
+                data: Some(bank),
+            },
+            GroupEntry {
+                file_id: 2,
+                data: Some(warc),
+            },
+        ],
+        dependencies: None,
+        trailing_padding: true,
+    }
+    .to_bytes()
+    .map_err(err)
+}
+
+/// Error, frame header, nibbles, decoded samples and the two history samples of one try.
+type Candidate = (i64, u8, Vec<u8>, Vec<i16>, i64, i64);
+
+/// Encodes DSP-ADPCM by trying every predictor and scale for each frame; returns the data, the first frame header and the decoded samples.
+fn encode_dsp(samples: &[i16]) -> (Vec<u8>, u8, Vec<i16>) {
     let (mut h1, mut h2) = (0i64, 0i64);
     let mut out = Vec::new();
+    let mut decoded_all = Vec::with_capacity(samples.len());
     for frame in samples.chunks(14) {
-        let mut best: Option<(i64, u8, Vec<u8>, i64, i64)> = None;
+        let mut best: Option<Candidate> = None;
         for (idx, &(c1, c2)) in COEFFICIENTS.iter().enumerate() {
             for scale in 0..=12u8 {
                 let (mut a, mut b) = (h1, h2);
                 let mut error = 0;
                 let mut nibbles = Vec::with_capacity(14);
+                let mut frame_out = Vec::with_capacity(14);
                 for &x in frame {
                     let base = 1024 + i64::from(c1) * a + i64::from(c2) * b;
                     let step = 2048i64 << scale;
@@ -218,15 +382,17 @@ fn encode_dsp(samples: &[i16]) -> (Vec<u8>, u8) {
                     let decoded = decoded.clamp(-32768, 32767);
                     error += (i64::from(x) - decoded).pow(2);
                     nibbles.push(nib as u8 & 0xf);
+                    frame_out.push(decoded as i16);
                     b = a;
                     a = decoded;
                 }
                 if best.as_ref().is_none_or(|(e, ..)| error < *e) {
-                    best = Some((error, (idx as u8) << 4 | scale, nibbles, a, b));
+                    best = Some((error, (idx as u8) << 4 | scale, nibbles, frame_out, a, b));
                 }
             }
         }
-        let (_, head, nibbles, a, b) = best.expect("at least one predictor");
+        let (_, head, nibbles, frame_out, a, b) = best.expect("at least one predictor");
+        decoded_all.extend(frame_out);
         out.push(head);
         for pair in nibbles.chunks(2) {
             out.push(pair[0] << 4 | pair.get(1).copied().unwrap_or(0));
@@ -236,7 +402,7 @@ fn encode_dsp(samples: &[i16]) -> (Vec<u8>, u8) {
         h2 = b;
     }
     let first = out.first().copied().unwrap_or(0);
-    (out, first)
+    (out, first, decoded_all)
 }
 
 fn wave_archive(waves: Vec<Vec<u8>>) -> Result<Vec<u8>, String> {
@@ -514,8 +680,9 @@ mod tests {
     #[test]
     fn dsp_encoder_is_close() {
         let samples = sine();
-        let (bytes, _) = encode_dsp(&samples);
+        let (bytes, _, decoded) = encode_dsp(&samples);
         assert_eq!(bytes.len(), FRAMES / 14 * 8);
+        let mut ours = Vec::new();
         let (mut h1, mut h2) = (0i64, 0i64);
         let mut worst = 0;
         for (frame, chunk) in bytes.chunks(8).zip(samples.chunks(14)) {
@@ -529,10 +696,29 @@ mod tests {
                     >> 11)
                     .clamp(-32768, 32767);
                 worst = worst.max((v - i64::from(x)).abs());
+                ours.push(v as i16);
                 h2 = h1;
                 h1 = v;
             }
         }
         assert!(worst < AMPLITUDE / 64, "worst error {worst}");
+        assert_eq!(ours, decoded);
+    }
+
+    #[test]
+    fn stream_matches_wave() {
+        let stream = Stream::from_bytes(&stream().unwrap()).unwrap();
+        let (bytes, _, decoded) = encode_dsp(&sine());
+        let blocks: Vec<u8> = (0..stream.info.block_count)
+            .flat_map(|i| stream.block(i, 0).unwrap().to_vec())
+            .collect();
+        assert_eq!(blocks, bytes);
+        for (i, entry) in stream.seek.iter().enumerate().skip(1) {
+            let at = i * STREAM_BLOCK_SAMPLES;
+            assert_eq!(
+                (entry.history1, entry.history2),
+                (decoded[at - 1], decoded[at - 2])
+            );
+        }
     }
 }

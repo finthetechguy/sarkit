@@ -1,0 +1,66 @@
+[package]
+name = "sarkit-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+sarkit-convert = { path = "../crates/convert" }
+sarkit-format = { path = "../crates/format" }
+
+# Kept out of the main workspace, since it needs a nightly toolchain.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "archive"
+path = "fuzz_targets/archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sequence"
+path = "fuzz_targets/sequence.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bank"
+path = "fuzz_targets/bank.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wave"
+path = "fuzz_targets/wave.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stream"
+path = "fuzz_targets/stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wave_sound"
+path = "fuzz_targets/wave_sound.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "group"
+path = "fuzz_targets/group.rs"
+test = false
+doc = false
+bench = false

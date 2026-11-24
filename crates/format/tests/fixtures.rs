@@ -5,7 +5,9 @@ use std::path::PathBuf;
 use sarkit_format::bnk::Bank;
 use sarkit_format::seq::{Command, decode};
 use sarkit_format::wav::Codec;
-use sarkit_format::{Sequence, SoundArchive, SoundKind, Wave, WaveArchive};
+use sarkit_format::{
+    Group, Sequence, SoundArchive, SoundKind, Stream, Wave, WaveArchive, WaveSoundSet,
+};
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -92,4 +94,39 @@ fn archive() {
     let warc_file = archive.wave_archive_file(warc).unwrap();
     assert_eq!(archive.file_data(warc_file).unwrap(), fixture("sine.bcwar"));
     assert_eq!(archive.name(sound.player_id), Some("PLAYER_MAIN"));
+}
+
+#[test]
+fn stream() {
+    let bytes = fixture("sine.bcstm");
+    let stream = Stream::from_bytes(&bytes).unwrap();
+    assert_eq!(stream.to_bytes().unwrap(), bytes);
+    assert_eq!(stream.codec(), Some(Codec::DspAdpcm));
+    assert_eq!(stream.info.block_count, 4);
+    let wave = Wave::from_bytes(&fixture("sine_dsp.bcwav")).unwrap();
+    assert_eq!(stream.channels, [wave.channels[0].adpcm]);
+    let blocks: Vec<u8> = (0..4)
+        .flat_map(|i| stream.block(i, 0).unwrap().to_vec())
+        .collect();
+    assert_eq!(blocks, wave.samples(0).unwrap());
+    assert_eq!(stream.seek.len(), 4);
+}
+
+#[test]
+fn wave_sound_set() {
+    let bytes = fixture("sine.bcwsd");
+    let set = WaveSoundSet::from_bytes(&bytes).unwrap();
+    assert_eq!(set.to_bytes().unwrap(), bytes);
+    assert_eq!(set.sounds.len(), 1);
+    assert_eq!(set.sound_wave(0).unwrap().index, 1);
+}
+
+#[test]
+fn group() {
+    let bytes = fixture("banks.bcgrp");
+    let group = Group::from_bytes(&bytes).unwrap();
+    assert_eq!(group.to_bytes().unwrap(), bytes);
+    assert_eq!(group.file(1).unwrap(), fixture("sine.bcbnk"));
+    assert_eq!(group.file(2).unwrap(), fixture("sine.bcwar"));
+    assert!(group.dependencies.is_none());
 }

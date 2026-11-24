@@ -256,14 +256,22 @@ impl Strg {
             None => Vec::new(),
         };
         let tail_padding = body.slice(tr.pos(), tr.remaining())?.to_vec();
-        Ok(Strg {
+        let strg = Strg {
             table_ref,
             tree_ref,
             strings,
             tree,
             tree_padding,
             tail_padding,
-        })
+        };
+        let mut w = Writer::new(block.endian());
+        let same = strg.write(&mut w).is_ok() && w.as_slice() == block.slice(0, block.len())?;
+        if !same {
+            return Err(
+                block.error_at(0, ErrorKind::Invalid("block is not in the standard layout"))
+            );
+        }
+        Ok(strg)
     }
 
     /// Writes the block, placing each part at its stored offset.
@@ -473,6 +481,20 @@ mod tests {
         assert_eq!(strg.find(b"A"), None);
         strg.tree.nodes.clear();
         assert_eq!(strg.find(b"A"), None);
+    }
+
+    #[test]
+    fn overlapping_strings_fail() {
+        let strg = sample();
+        let mut w = Writer::new(Endian::Little);
+        strg.write(&mut w).unwrap();
+        let good = w.into_inner();
+        assert!(Strg::read(&Reader::new(&good, Endian::Little)).is_ok());
+        // The second entry's offset: block header, table count, one entry, then the reference type.
+        let at = 8 + strg.table_ref.offset as usize + 4 + 12 + 4;
+        let mut bad = good.clone();
+        bad[at] -= 1;
+        assert!(Strg::read(&Reader::new(&bad, Endian::Little)).is_err());
     }
 
     #[test]
