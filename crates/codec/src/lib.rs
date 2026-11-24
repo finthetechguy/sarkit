@@ -6,11 +6,13 @@
 extern crate alloc;
 
 pub mod dsp;
+pub mod ima;
 pub mod pcm;
 
 use core::fmt;
 
 pub use dsp::{DspDecoder, DspHistory};
+pub use ima::{ImaDecoder, ImaState};
 
 /// Byte order of 16-bit samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

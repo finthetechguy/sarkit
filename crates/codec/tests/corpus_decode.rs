@@ -1,14 +1,18 @@
-//! Every corpus wave decodes, and every sample of every reference SF2 export equals a decoded wave.
+//! Every corpus wave decodes, every sample of every reference SF2 export equals a decoded wave,
+//! and IMA-ADPCM waves match `vgmstream-cli` when it is installed.
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use sarkit_codec::{ByteOrder, DspDecoder, DspHistory, pcm};
+use std::path::Path;
+use std::process::Command;
+
+use sarkit_codec::{ByteOrder, DspDecoder, DspHistory, ImaDecoder, ImaState, pcm};
 use sarkit_format::wav::{AdpcmInfo, Codec};
 use sarkit_format::{Endian, FileKind, SoundArchive, Wave, WaveArchive};
 use sarkit_testkit::{archives, loose_waves, reference_exports, require_corpus};
 
-/// Decodes one channel, or `None` for codecs not handled here.
+/// Decodes one channel, or `None` when there is nothing to decode.
 fn decode(wave: &Wave, channel: usize) -> Option<Result<Vec<i16>, String>> {
     let count = wave.loop_end as usize;
     let data = wave.samples(channel)?;
@@ -29,9 +33,44 @@ fn decode(wave: &Wave, channel: usize) -> Option<Result<Vec<i16>, String>> {
             };
             DspDecoder::new(info.coefficients, history).decode(data, count)
         }
-        Codec::ImaAdpcm => return None,
+        Codec::ImaAdpcm => {
+            let AdpcmInfo::Ima(info) = wave.channels[channel].adpcm else {
+                return Some(Err("IMA-ADPCM channel without context".into()));
+            };
+            let state = ImaState {
+                predictor: info.context.data,
+                step_index: info.context.index,
+            };
+            ImaDecoder::new(state).decode(data, count)
+        }
     };
     Some(result.map_err(|e| e.to_string()))
+}
+
+/// Channel 0 as decoded by `vgmstream-cli`, or `None` if it does not run.
+fn vgmstream(path: &Path) -> Option<Vec<i16>> {
+    let out = std::env::temp_dir().join(format!("sarkit-vgmstream-{}.wav", std::process::id()));
+    let status = Command::new("vgmstream-cli")
+        .arg("-i")
+        .arg("-o")
+        .arg(&out)
+        .arg(path)
+        .output()
+        .ok()?;
+    if !status.status.success() {
+        return None;
+    }
+    let wav = std::fs::read(&out).ok()?;
+    let _ = std::fs::remove_file(&out);
+    let channels = usize::from(u16::from_le_bytes([wav[22], wav[23]]));
+    let data = wav.windows(4).position(|w| w == b"data")? + 8;
+    Some(
+        wav[data..]
+            .chunks_exact(2)
+            .step_by(channels)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect(),
+    )
 }
 
 fn hash(samples: &[i16]) -> u64 {
@@ -110,7 +149,8 @@ fn corpus_waves_decode_and_match_sf2_exports() {
     let dir = require_corpus!();
     let mut hashes = HashSet::new();
     let mut failures = Vec::new();
-    let (mut decoded, mut skipped) = (0, 0);
+    let (mut decoded, mut skipped, mut ima, mut external) = (0, 0, 0, 0);
+    let mut external_tool = true;
     for (what, bytes) in corpus_waves(&dir) {
         let wave = Wave::from_bytes(&bytes).unwrap();
         for ch in 0..wave.channels.len() {
@@ -120,6 +160,29 @@ fn corpus_waves_decode_and_match_sf2_exports() {
                 Some(Ok(samples)) => {
                     assert_eq!(samples.len(), wave.loop_end as usize, "{what}");
                     decoded += 1;
+                    if wave.codec() == Some(Codec::ImaAdpcm) {
+                        ima += 1;
+                        // A wrong decode drifts and clips often; real waves barely touch full scale.
+                        let clipped = samples
+                            .iter()
+                            .filter(|&&s| s == i16::MAX || s == i16::MIN)
+                            .count();
+                        if clipped * 1000 > samples.len() {
+                            failures
+                                .push(format!("{what} channel {ch}: {clipped} clipped samples"));
+                        }
+                        if ch == 0 && external_tool && Path::new(&what).is_file() {
+                            match vgmstream(Path::new(&what)) {
+                                None => external_tool = false,
+                                Some(other) => {
+                                    external += 1;
+                                    if other[..] != samples[..] {
+                                        failures.push(format!("{what}: differs from vgmstream"));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if ch == 0 {
                         hashes.insert(hash(&samples));
                     }
@@ -144,7 +207,8 @@ fn corpus_waves_decode_and_match_sf2_exports() {
         }
     }
     eprintln!(
-        "{decoded} channels decoded, {skipped} skipped; {checked} samples in {files} SF2 files"
+        "{decoded} channels decoded ({ima} IMA-ADPCM, {external} checked with vgmstream), \
+         {skipped} skipped; {checked} samples in {files} SF2 files"
     );
     assert!(decoded > 0 && checked > 0);
     assert!(
