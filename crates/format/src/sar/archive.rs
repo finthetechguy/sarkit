@@ -2,13 +2,13 @@
 
 use alloc::vec::Vec;
 
-use crate::common::{FileHeader, ItemId, item_type, type_id};
+use crate::common::{FileHeader, ItemId, OptionParams, item_type, type_id};
 use crate::error::{Context, Error, ErrorKind, Result};
 use crate::reader::{Endian, Reader};
 use crate::sar::file::{FILE_ALIGN, FileBlock};
 use crate::sar::info::{
-    BankInfo, FileInfo, FileLocation, Info, OptionParams, PlayerInfo, SequenceSoundInfo,
-    SoundDetail, SoundInfo, WaveArchiveInfo, option_bit,
+    BankInfo, FileInfo, FileLocation, Info, PlayerInfo, SequenceSoundInfo, SoundDetail, SoundInfo,
+    WaveArchiveInfo, option_bit,
 };
 use crate::sar::strg::Strg;
 use crate::writer::Writer;

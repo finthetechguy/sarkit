@@ -142,9 +142,9 @@ impl FileBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::OptionParams;
     use crate::common::{SizedReference, type_id};
     use crate::reader::Endian;
-    use crate::sar::info::OptionParams;
     use alloc::vec;
 
     fn internal(off: u32, size: u32) -> FileInfo {

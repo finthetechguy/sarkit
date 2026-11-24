@@ -387,6 +387,69 @@ impl ItemId {
     }
 }
 
+/// A flag word followed by one `u32` for each set bit, in bit order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct OptionParams {
+    /// The flag word.
+    pub flags: u32,
+    /// One value per set flag bit, lowest bit first.
+    pub values: Vec<u32>,
+}
+
+impl OptionParams {
+    pub(crate) fn read(r: &mut Reader<'_>) -> Result<Self> {
+        let flags = r.u32().context("flags")?;
+        let count = flags.count_ones() as usize;
+        let mut values = Vec::with_capacity(count);
+        for _ in 0..count {
+            values.push(r.u32().context("values")?);
+        }
+        Ok(OptionParams { flags, values })
+    }
+
+    pub(crate) fn write(&self, w: &mut Writer) {
+        w.u32(self.flags);
+        for &v in &self.values {
+            w.u32(v);
+        }
+    }
+
+    /// Size in bytes when written.
+    pub fn size(&self) -> usize {
+        4 + 4 * self.values.len()
+    }
+
+    fn slot(&self, bit: u32) -> Option<usize> {
+        (bit < 32 && self.flags & (1 << bit) != 0)
+            .then(|| (self.flags & ((1 << bit) - 1)).count_ones() as usize)
+    }
+
+    /// The value for a bit, if the bit is set.
+    pub fn get(&self, bit: u32) -> Option<u32> {
+        self.values.get(self.slot(bit)?).copied()
+    }
+
+    /// Sets the value for a bit, adding the bit if needed.
+    pub fn set(&mut self, bit: u32, value: u32) {
+        if bit >= 32 {
+            return;
+        }
+        match self.slot(bit) {
+            Some(i) if i < self.values.len() => self.values[i] = value,
+            _ => {
+                self.flags |= 1 << bit;
+                let i = (self.flags & ((1 << bit) - 1)).count_ones() as usize;
+                self.values.insert(i.min(self.values.len()), value);
+            }
+        }
+    }
+
+    /// The string table index of an archive item name.
+    pub fn string_id(&self) -> Option<u32> {
+        self.get(0)
+    }
+}
+
 /// The header at the start of every file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FileHeader {

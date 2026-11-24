@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use crate::common::{ItemId, Reference, SizedReference, type_id};
+use crate::common::{ItemId, OptionParams, Reference, SizedReference, type_id};
 use crate::error::{Context, Error, ErrorKind, Result};
 use crate::reader::Reader;
 use crate::writer::Writer;
@@ -21,69 +21,6 @@ pub mod option_bit {
     pub const WAVE_EXTRA: u32 = 8;
     /// Player heap size of a player.
     pub const PLAYER_HEAP_SIZE: u32 = 1;
-}
-
-/// A flag word followed by one `u32` for each set bit, in bit order.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct OptionParams {
-    /// The flag word.
-    pub flags: u32,
-    /// One value per set flag bit, lowest bit first.
-    pub values: Vec<u32>,
-}
-
-impl OptionParams {
-    fn read(r: &mut Reader<'_>) -> Result<Self> {
-        let flags = r.u32().context("flags")?;
-        let count = flags.count_ones() as usize;
-        let mut values = Vec::with_capacity(count);
-        for _ in 0..count {
-            values.push(r.u32().context("values")?);
-        }
-        Ok(OptionParams { flags, values })
-    }
-
-    fn write(&self, w: &mut Writer) {
-        w.u32(self.flags);
-        for &v in &self.values {
-            w.u32(v);
-        }
-    }
-
-    /// Size in bytes when written.
-    pub fn size(&self) -> usize {
-        4 + 4 * self.values.len()
-    }
-
-    fn slot(&self, bit: u32) -> Option<usize> {
-        (bit < 32 && self.flags & (1 << bit) != 0)
-            .then(|| (self.flags & ((1 << bit) - 1)).count_ones() as usize)
-    }
-
-    /// The value for a bit, if the bit is set.
-    pub fn get(&self, bit: u32) -> Option<u32> {
-        self.values.get(self.slot(bit)?).copied()
-    }
-
-    /// Sets the value for a bit, adding the bit if needed.
-    pub fn set(&mut self, bit: u32, value: u32) {
-        if bit >= 32 {
-            return;
-        }
-        match self.slot(bit) {
-            Some(i) if i < self.values.len() => self.values[i] = value,
-            _ => {
-                self.flags |= 1 << bit;
-                let i = (self.flags & ((1 << bit) - 1)).count_ones() as usize;
-                self.values.insert(i.min(self.values.len()), value);
-            }
-        }
-    }
-
-    /// The string table index of the item name.
-    pub fn string_id(&self) -> Option<u32> {
-        self.get(option_bit::STRING_ID)
-    }
 }
 
 /// The 3D settings of a sound.

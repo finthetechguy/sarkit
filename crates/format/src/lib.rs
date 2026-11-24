@@ -5,6 +5,7 @@
 
 extern crate alloc;
 
+pub mod bnk;
 pub mod common;
 pub mod error;
 pub mod reader;
@@ -12,6 +13,7 @@ pub mod sar;
 pub mod seq;
 pub mod writer;
 
+pub use bnk::Bank;
 pub use common::{FileHeader, FileKind, Flavor, ItemId, Reference, ReferenceTable, SizedReference};
 pub use error::{Context, Error, ErrorKind, PathSeg, Result};
 pub use reader::{Endian, Reader};
