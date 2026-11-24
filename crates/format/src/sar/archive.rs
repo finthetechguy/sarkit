@@ -5,11 +5,13 @@ use alloc::vec::Vec;
 use crate::common::{FileHeader, ItemId, item_type, type_id};
 use crate::error::{Context, Error, ErrorKind, Result};
 use crate::reader::{Endian, Reader};
+use crate::sar::file::{FILE_ALIGN, FileBlock};
 use crate::sar::info::{
     BankInfo, FileInfo, FileLocation, Info, OptionParams, PlayerInfo, SequenceSoundInfo,
     SoundDetail, SoundInfo, WaveArchiveInfo, option_bit,
 };
 use crate::sar::strg::Strg;
+use crate::writer::Writer;
 
 /// Kind of sound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -49,21 +51,19 @@ impl SoundInfo {
     }
 }
 
-/// A sound archive that owns its bytes.
-#[derive(Debug, Clone)]
+/// A parsed sound archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SoundArchive {
-    data: Vec<u8>,
     header: FileHeader,
     strg: Option<Strg>,
     info: Info,
-    file_body: Option<(usize, usize)>,
+    files: FileBlock,
 }
 
 impl SoundArchive {
     /// Parses an archive.
-    pub fn from_bytes(data: impl Into<Vec<u8>>) -> Result<Self> {
-        let data = data.into();
-        let header = FileHeader::read(&mut Reader::new(&data, Endian::Little)).context("header")?;
+    pub fn from_bytes(data: &[u8]) -> Result<Self> {
+        let header = FileHeader::read(&mut Reader::new(data, Endian::Little)).context("header")?;
         if !header.magic.ends_with(b"SAR") {
             return Err(Error::new(
                 ErrorKind::BadMagic {
@@ -73,40 +73,106 @@ impl SoundArchive {
                 0,
             ));
         }
-        let file = Reader::new(&data, header.endian);
-        let block = |t: u16| -> Result<Option<Reader<'_>>> {
-            match header.block(t) {
-                Some(b) => Ok(Some(
-                    file.sub(b.reference.offset as usize, b.size as usize)?,
-                )),
-                None => Ok(None),
-            }
-        };
-        let strg = block(type_id::STRG_BLOCK)?
-            .map(|b| Strg::read(&b))
-            .transpose()?;
-        let info = match block(type_id::INFO_BLOCK)? {
-            Some(b) => Info::read(&b)?,
-            None => {
+        let file = Reader::new(data, header.endian);
+        let mut pos = header.header_size as usize;
+        let mut strg = None;
+        let mut info = None;
+        let mut file_block = None;
+        for (i, b) in header.blocks.iter().enumerate() {
+            let at = b.reference.offset as usize;
+            if at != pos {
                 return Err(Error::new(
-                    ErrorKind::Invalid("archive has no INFO block"),
-                    0,
-                ));
+                    ErrorKind::Invalid("blocks are not back to back"),
+                    at,
+                ))
+                .context(("block", i));
             }
+            let r = file.sub(at, b.size as usize).context(("block", i))?;
+            match b.reference.type_id {
+                type_id::STRG_BLOCK if strg.is_none() => strg = Some(Strg::read(&r)?),
+                type_id::INFO_BLOCK if info.is_none() => info = Some((Info::read(&r)?, i)),
+                type_id::FILE_BLOCK if file_block.is_none() => file_block = Some(r),
+                _ => {
+                    return Err(Error::new(ErrorKind::Invalid("unexpected block"), at))
+                        .context(("block", i));
+                }
+            }
+            pos = at + b.size as usize;
+        }
+        if pos != data.len() || header.file_size as usize != data.len() {
+            return Err(Error::new(
+                ErrorKind::Invalid("file size does not match"),
+                pos,
+            ));
+        }
+        let (info, _) =
+            info.ok_or_else(|| Error::new(ErrorKind::Invalid("archive has no INFO block"), 0))?;
+        let files = match file_block {
+            Some(r) => FileBlock::read(&r, &info.files).context("FILE")?,
+            None => FileBlock {
+                slots: alloc::vec![None; info.files.len()],
+                ..Default::default()
+            },
         };
-        let file_body = header.block(type_id::FILE_BLOCK).map(|b| {
-            (
-                b.reference.offset as usize + 8,
-                (b.size as usize).saturating_sub(8),
-            )
-        });
         Ok(SoundArchive {
-            data,
             header,
             strg,
             info,
-            file_body,
+            files,
         })
+    }
+
+    /// Writes the archive, placing every block and file in the standard layout.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let endian = self.header.endian;
+        let mut strg = Writer::new(endian);
+        if let Some(s) = &self.strg {
+            s.write(&mut strg)?;
+        }
+        let mut info_size = Writer::new(endian);
+        self.info.write(&mut info_size)?;
+
+        let mut header = self.header.clone();
+        let mut pos = header.header_size as usize;
+        let mut file_start = None;
+        for b in &mut header.blocks {
+            let size = match b.reference.type_id {
+                type_id::STRG_BLOCK => strg.pos(),
+                type_id::INFO_BLOCK => info_size.pos(),
+                _ => {
+                    file_start = Some(pos);
+                    let mut w = Writer::new(endian);
+                    w.fill(pos % FILE_ALIGN, 0);
+                    let skip = w.pos();
+                    self.files.write(&mut w)?;
+                    w.pos() - skip
+                }
+            };
+            b.reference.offset = to_u32(pos)?;
+            b.size = to_u32(size)?;
+            pos += size;
+        }
+        header.file_size = to_u32(pos)?;
+
+        let mut info = self.info.clone();
+        let layout = self.files.layout(file_start.unwrap_or(0));
+        for (f, slot) in info.files.iter_mut().zip(&self.files.slots) {
+            if let (FileLocation::Internal(loc), Some(slot)) = (&mut f.location, slot) {
+                loc.reference.offset = to_u32(layout[slot.chunk] + slot.offset)?;
+                loc.size = to_u32(slot.size)?;
+            }
+        }
+
+        let mut w = Writer::new(endian);
+        header.write(&mut w);
+        for b in &header.blocks {
+            match b.reference.type_id {
+                type_id::STRG_BLOCK => w.bytes(strg.as_slice()),
+                type_id::INFO_BLOCK => info.write(&mut w)?,
+                _ => self.files.write(&mut w)?,
+            }
+        }
+        Ok(w.into_inner())
     }
 
     /// The file header.
@@ -124,9 +190,9 @@ impl SoundArchive {
         &self.info
     }
 
-    /// The whole archive.
-    pub fn bytes(&self) -> &[u8] {
-        &self.data
+    /// The FILE block.
+    pub fn files(&self) -> &FileBlock {
+        &self.files
     }
 
     /// Finds an item by name through the lookup tree.
@@ -229,33 +295,19 @@ impl SoundArchive {
     pub fn file_data(&self, file_id: u32) -> Result<&[u8]> {
         let missing = |reason| Error::new(ErrorKind::MissingFile { file_id, reason }, 0);
         let file = self.file(file_id).ok_or_else(|| missing("no such file"))?;
-        let loc = match &file.location {
-            FileLocation::Internal(loc) => loc,
+        match &file.location {
+            FileLocation::Internal(_) => {}
             FileLocation::External(_) => return Err(missing("stored in a separate file")),
             FileLocation::None { .. } => return Err(missing("no data")),
-        };
-        if loc.reference.is_null() {
-            return Err(missing("no data"));
         }
-        let (body, body_len) = self
-            .file_body
-            .ok_or_else(|| missing("archive has no FILE block"))?;
-        let start = loc.reference.offset as usize;
-        let len = loc.size as usize;
-        let end = start
-            .checked_add(len)
-            .filter(|&e| e <= body_len)
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorKind::OutOfBounds {
-                        start: body + start,
-                        len,
-                    },
-                    body + start,
-                )
-            })?;
-        Ok(&self.data[body + start..body + end])
+        self.files
+            .data(file_id as usize)
+            .ok_or_else(|| missing("no data"))
     }
+}
+
+fn to_u32(v: usize) -> Result<u32> {
+    u32::try_from(v).map_err(|_| Error::new(ErrorKind::Invalid("archive too large"), 0))
 }
 
 #[cfg(test)]
@@ -300,7 +352,7 @@ mod tests {
 
     #[test]
     fn rejects_non_archives() {
-        assert!(SoundArchive::from_bytes(&b"CWAV\xff\xfe\x14\x00"[..]).is_err());
-        assert!(SoundArchive::from_bytes(&[][..]).is_err());
+        assert!(SoundArchive::from_bytes(b"CWAV\xff\xfe\x14\x00").is_err());
+        assert!(SoundArchive::from_bytes(&[]).is_err());
     }
 }

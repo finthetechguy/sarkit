@@ -9,7 +9,7 @@ fn open(dir: &Path, file_name: &str) -> SoundArchive {
     let path = archives(dir)
         .find(|p| p.file_name().is_some_and(|n| n == file_name))
         .unwrap_or_else(|| panic!("{file_name} not found in the corpus"));
-    SoundArchive::from_bytes(std::fs::read(&path).unwrap())
+    SoundArchive::from_bytes(&std::fs::read(&path).unwrap())
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
@@ -17,7 +17,7 @@ fn open(dir: &Path, file_name: &str) -> SoundArchive {
 fn every_archive_opens_and_names_resolve() {
     let dir = require_corpus!();
     for path in archives(&dir) {
-        let archive = SoundArchive::from_bytes(std::fs::read(&path).unwrap())
+        let archive = SoundArchive::from_bytes(&std::fs::read(&path).unwrap())
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         for (i, sound) in archive.info().sounds.iter().enumerate() {
             let name = archive.string(sound.options.string_id().unwrap()).unwrap();
@@ -25,6 +25,30 @@ fn every_archive_opens_and_names_resolve() {
             assert_eq!(index as usize, i, "{}: {name}", path.display());
         }
     }
+}
+
+#[test]
+fn every_archive_writes_back_unchanged() {
+    let dir = require_corpus!();
+    let mut count = 0;
+    for path in archives(&dir) {
+        let data = std::fs::read(&path).unwrap();
+        let archive = SoundArchive::from_bytes(&data).unwrap();
+        let out = archive
+            .to_bytes()
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        if out != data {
+            let at = out.iter().zip(&data).position(|(a, b)| a != b);
+            panic!(
+                "{}: output differs at {at:x?} (lengths 0x{:x} vs 0x{:x})",
+                path.display(),
+                out.len(),
+                data.len()
+            );
+        }
+        count += 1;
+    }
+    eprintln!("{count} archives written back unchanged");
 }
 
 #[test]
