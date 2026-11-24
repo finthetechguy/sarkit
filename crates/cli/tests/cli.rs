@@ -128,3 +128,20 @@ fn extract() {
     assert!(!ok && err.contains("no item named `NOPE`"));
     let _ = std::fs::remove_dir_all(&out);
 }
+
+#[test]
+fn disasm() {
+    let path = fixture();
+    let path = path.to_str().unwrap();
+    let (ok, text, err) = run(&["disasm", path, "SEQ_SHORT"]);
+    assert!(ok, "{err}");
+    let snapshot =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../convert/tests/snapshots/short.mml");
+    assert_eq!(text, std::fs::read_to_string(snapshot).unwrap());
+    let (ok, text, _) = run(&["disasm", path, "SEQ_SHORT", "--from", "0x2"]);
+    assert!(ok && text.starts_with("; 0x0002\n"), "{text}");
+    let (ok, _, err) = run(&["disasm", path, "SEQ_SHORT", "--from", "0x100000"]);
+    assert!(!ok && err.contains("past the end"), "{err}");
+    let (ok, _, err) = run(&["disasm", path, "BANK_SINE"]);
+    assert!(!ok && err.contains("no sound named `BANK_SINE`"), "{err}");
+}

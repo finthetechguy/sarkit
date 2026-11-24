@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod disasm;
 mod extract;
 mod report;
 
@@ -44,6 +45,24 @@ enum Cmd {
         #[arg(long)]
         only: Option<String>,
     },
+    /// Print a sequence sound as text MML, following the code from its start.
+    Disasm {
+        /// The `.bcsar` file.
+        archive: PathBuf,
+        /// Name of a sequence sound.
+        sound: String,
+        /// Start at this offset into the sequence data instead, such as `0x1a0`.
+        #[arg(long, value_parser = parse_offset)]
+        from: Option<u32>,
+    },
+}
+
+fn parse_offset(s: &str) -> Result<u32, String> {
+    let r = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => s.parse(),
+    };
+    r.map_err(|e| format!("`{s}` is not an offset: {e}"))
 }
 
 #[derive(Debug, clap::Args)]
@@ -60,15 +79,35 @@ fn open(path: &PathBuf) -> Result<SoundArchive, String> {
     SoundArchive::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Writes to stdout, and stops quietly when the reader has closed the pipe.
+fn emit(text: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        if e.kind() != std::io::ErrorKind::BrokenPipe {
+            eprintln!("error: {e}");
+        }
+    }
+}
+
 fn run(cli: Cli) -> Result<(), String> {
     if let Cmd::Extract { archive, out, only } = &cli.command {
-        print!("{}", extract::run(&open(archive)?, out, only.as_deref())?);
+        emit(&extract::run(&open(archive)?, out, only.as_deref())?);
+        return Ok(());
+    }
+    if let Cmd::Disasm {
+        archive,
+        sound,
+        from,
+    } = &cli.command
+    {
+        emit(&disasm::run(&open(archive)?, sound, *from)?);
         return Ok(());
     }
     let (target, sound) = match &cli.command {
         Cmd::Info(t) | Cmd::List(t) => (t, None),
         Cmd::Tree { target, sound } => (target, sound.as_deref()),
-        Cmd::Extract { .. } => unreachable!("handled above"),
+        Cmd::Extract { .. } | Cmd::Disasm { .. } => unreachable!("handled above"),
     };
     let archive = open(&target.archive)?;
     let name = target.archive.display().to_string();
@@ -76,9 +115,9 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Info(_) => report::info(&archive, &name, target.json),
         Cmd::List(_) => report::list(&archive, &name, target.json),
         Cmd::Tree { .. } => report::tree(&archive, sound, target.json)?,
-        Cmd::Extract { .. } => unreachable!("handled above"),
+        Cmd::Extract { .. } | Cmd::Disasm { .. } => unreachable!("handled above"),
     };
-    print!("{out}");
+    emit(&out);
     Ok(())
 }
 
