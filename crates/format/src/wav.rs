@@ -159,6 +159,83 @@ fn read_ima_context(r: &mut Reader<'_>) -> Result<ImaContext> {
     })
 }
 
+impl AdpcmInfo {
+    /// Reads the settings that `reference` points at, with offsets counted from `base`.
+    pub(crate) fn read(r: &Reader<'_>, reference: Reference, base: usize) -> Result<Self> {
+        let Some(p) = reference.target(base) else {
+            return Ok(AdpcmInfo::None {
+                type_id: reference.type_id,
+            });
+        };
+        let mut a = r.at(p)?;
+        Ok(match reference.type_id {
+            type_id::DSP_ADPCM_INFO => {
+                let mut coefficients = [0i16; 16];
+                for c in &mut coefficients {
+                    *c = a.i16()?;
+                }
+                AdpcmInfo::Dsp(DspAdpcmInfo {
+                    coefficients,
+                    context: read_dsp_context(&mut a)?,
+                    loop_context: read_dsp_context(&mut a)?,
+                    reserved: a.u16()?,
+                })
+            }
+            type_id::IMA_ADPCM_INFO => AdpcmInfo::Ima(ImaAdpcmInfo {
+                context: read_ima_context(&mut a)?,
+                loop_context: read_ima_context(&mut a)?,
+            }),
+            _ => return Err(a.error(ErrorKind::Invalid("unknown ADPCM info type"))),
+        })
+    }
+
+    /// Size in bytes when written.
+    pub(crate) fn size(&self) -> usize {
+        match self {
+            AdpcmInfo::None { .. } => 0,
+            AdpcmInfo::Dsp(_) => 0x2e,
+            AdpcmInfo::Ima(_) => 8,
+        }
+    }
+
+    /// The reference to these settings when they sit `offset` bytes away.
+    pub(crate) fn reference(&self, offset: u32) -> Reference {
+        match self {
+            AdpcmInfo::None { type_id } => Reference {
+                type_id: *type_id,
+                reserved: 0,
+                offset: u32::MAX,
+            },
+            AdpcmInfo::Dsp(_) => Reference::new(type_id::DSP_ADPCM_INFO, offset),
+            AdpcmInfo::Ima(_) => Reference::new(type_id::IMA_ADPCM_INFO, offset),
+        }
+    }
+
+    pub(crate) fn write(&self, w: &mut Writer) {
+        match self {
+            AdpcmInfo::None { .. } => {}
+            AdpcmInfo::Dsp(d) => {
+                for c in d.coefficients {
+                    w.i16(c);
+                }
+                for c in [d.context, d.loop_context] {
+                    w.u16(c.predictor_scale);
+                    w.i16(c.history1);
+                    w.i16(c.history2);
+                }
+                w.u16(d.reserved);
+            }
+            AdpcmInfo::Ima(d) => {
+                for c in [d.context, d.loop_context] {
+                    w.i16(c.data);
+                    w.u8(c.index);
+                    w.u8(c.reserved);
+                }
+            }
+        }
+    }
+}
+
 fn read_channel(body: &Reader<'_>, at: usize) -> Result<Channel> {
     let mut r = body.at(at)?;
     let sample = Reference::read(&mut r)?;
@@ -167,33 +244,7 @@ fn read_channel(body: &Reader<'_>, at: usize) -> Result<Channel> {
     }
     let adpcm_ref = Reference::read(&mut r)?;
     let reserved = r.u32()?;
-    let adpcm = match adpcm_ref.target(at) {
-        None => AdpcmInfo::None {
-            type_id: adpcm_ref.type_id,
-        },
-        Some(p) => {
-            let mut a = body.at(p)?;
-            match adpcm_ref.type_id {
-                type_id::DSP_ADPCM_INFO => {
-                    let mut coefficients = [0i16; 16];
-                    for c in &mut coefficients {
-                        *c = a.i16()?;
-                    }
-                    AdpcmInfo::Dsp(DspAdpcmInfo {
-                        coefficients,
-                        context: read_dsp_context(&mut a)?,
-                        loop_context: read_dsp_context(&mut a)?,
-                        reserved: a.u16()?,
-                    })
-                }
-                type_id::IMA_ADPCM_INFO => AdpcmInfo::Ima(ImaAdpcmInfo {
-                    context: read_ima_context(&mut a)?,
-                    loop_context: read_ima_context(&mut a)?,
-                }),
-                _ => return Err(a.error(ErrorKind::Invalid("unknown ADPCM info type"))),
-            }
-        }
-    };
+    let adpcm = AdpcmInfo::read(body, adpcm_ref, at)?;
     Ok(Channel {
         sample_offset: sample.offset,
         adpcm,
@@ -286,46 +337,12 @@ impl Wave {
         for (i, ch) in self.channels.iter().enumerate() {
             Reference::new(type_id::SAMPLE_DATA, ch.sample_offset).write(&mut w);
             let at = infos + i * 0x14;
-            match ch.adpcm {
-                AdpcmInfo::None { type_id } => Reference {
-                    type_id,
-                    reserved: 0,
-                    offset: u32::MAX,
-                }
-                .write(&mut w),
-                AdpcmInfo::Dsp(_) => {
-                    Reference::new(type_id::DSP_ADPCM_INFO, to_u32(adpcm_at - at)?).write(&mut w);
-                    adpcm_at += 0x2e;
-                }
-                AdpcmInfo::Ima(_) => {
-                    Reference::new(type_id::IMA_ADPCM_INFO, to_u32(adpcm_at - at)?).write(&mut w);
-                    adpcm_at += 8;
-                }
-            }
+            ch.adpcm.reference(to_u32(adpcm_at - at)?).write(&mut w);
+            adpcm_at += ch.adpcm.size();
             w.u32(ch.reserved);
         }
         for ch in &self.channels {
-            match ch.adpcm {
-                AdpcmInfo::None { .. } => {}
-                AdpcmInfo::Dsp(d) => {
-                    for c in d.coefficients {
-                        w.i16(c);
-                    }
-                    for c in [d.context, d.loop_context] {
-                        w.u16(c.predictor_scale);
-                        w.i16(c.history1);
-                        w.i16(c.history2);
-                    }
-                    w.u16(d.reserved);
-                }
-                AdpcmInfo::Ima(d) => {
-                    for c in [d.context, d.loop_context] {
-                        w.i16(c.data);
-                        w.u8(c.index);
-                        w.u8(c.reserved);
-                    }
-                }
-            }
+            ch.adpcm.write(&mut w);
         }
         let info_start = usize::from(self.header.header_size);
         w.pad_to(
