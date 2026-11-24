@@ -1,0 +1,405 @@
+//! Group files (`CGRP` / `FGRP`): a list of archive files to load together, some stored inline.
+
+use alloc::vec::Vec;
+
+use crate::common::{FileHeader, ItemId, Reference, SizedReference, block_body, type_id};
+use crate::error::{Context, Error, ErrorKind, Result};
+use crate::reader::{Endian, Reader};
+use crate::writer::Writer;
+
+/// Reference type of a file entry.
+const FILE_ENTRY: u16 = 0x7900;
+/// Reference type of a dependency entry.
+const DEPENDENCY: u16 = 0x7901;
+/// Alignment of blocks and embedded files, from the start of the group.
+const ALIGN: usize = 0x20;
+
+/// A file the group loads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct GroupEntry {
+    /// File ID in the archive.
+    pub file_id: u32,
+    /// The file's bytes when stored in the group, or `None` when the file is only linked.
+    pub data: Option<Vec<u8>>,
+}
+
+/// An archive item whose files the group loads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Dependency {
+    /// The item.
+    pub item: ItemId,
+    /// Which kinds of file to load: bit 0 sequence, 1 wave sound set, 2 bank, 3 wave archive.
+    pub load_flags: u32,
+}
+
+/// A group file.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Group {
+    /// The file header; block offsets and sizes are recomputed on write.
+    pub header: FileHeader,
+    /// The files, in table order.
+    pub entries: Vec<GroupEntry>,
+    /// The INFX block entries, or `None` if the file has no INFX block.
+    pub dependencies: Option<Vec<Dependency>>,
+    /// True if the padding after the last block's content is stored; archives usually leave it out.
+    pub trailing_padding: bool,
+}
+
+/// One written block: its bytes up to the padded end, and the length of its content.
+struct Block {
+    bytes: Vec<u8>,
+    content: usize,
+}
+
+impl Group {
+    /// Parses a group; only files in the standard layout are accepted.
+    ///
+    /// The padding after the last block may be missing, as it is when the group is stored in an archive.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let header = FileHeader::read(&mut Reader::new(bytes, Endian::Little)).context("header")?;
+        if &header.magic[1..] != b"GRP" {
+            return Err(Error::new(
+                ErrorKind::BadMagic {
+                    expected: *b"CGRP",
+                    found: header.magic,
+                },
+                0,
+            ));
+        }
+        let full_len = header.file_size as usize;
+        if bytes.len() > full_len || full_len - bytes.len() >= ALIGN {
+            return Err(Error::new(
+                ErrorKind::Invalid("file size does not match"),
+                0,
+            ));
+        }
+        let mut full = bytes.to_vec();
+        full.resize(full_len, 0);
+        let file = Reader::new(&full, header.endian);
+
+        let mut pos = usize::from(header.header_size);
+        let mut info = None;
+        let mut files = None;
+        let mut infx = None;
+        for (i, b) in header.blocks.iter().enumerate() {
+            let at = b.reference.offset as usize;
+            if at != pos {
+                return Err(file.error_at(at, ErrorKind::Invalid("blocks are not back to back")))
+                    .context(("block", i));
+            }
+            let r = file.sub(at, b.size as usize).context(("block", i))?;
+            match b.reference.type_id {
+                type_id::GROUP_INFO_BLOCK if info.is_none() => info = Some(r),
+                type_id::GROUP_FILE_BLOCK if files.is_none() => files = Some(r),
+                type_id::GROUP_INFX_BLOCK if infx.is_none() => infx = Some(r),
+                _ => {
+                    return Err(file.error_at(at, ErrorKind::Invalid("unexpected block")))
+                        .context(("block", i));
+                }
+            }
+            pos = at + b.size as usize;
+        }
+        if pos != full_len {
+            return Err(file.error_at(pos, ErrorKind::Invalid("file size does not match")));
+        }
+        let (Some(info), Some(files)) = (info, files) else {
+            return Err(Error::new(
+                ErrorKind::Invalid("expected INFO and FILE blocks"),
+                0,
+            ));
+        };
+        let info = block_body(&info, *b"INFO").context("INFO")?;
+        let files = block_body(&files, *b"FILE").context("FILE")?;
+
+        let mut entries = Vec::new();
+        for (i, at) in read_table(&info, FILE_ENTRY)
+            .context("INFO")?
+            .into_iter()
+            .enumerate()
+        {
+            let mut c = info.at(at)?;
+            let file_id = c.u32()?;
+            let loc = SizedReference::read(&mut c).context(("entry", i))?;
+            let data = match loc.reference.is_null() {
+                true => None,
+                false => Some(
+                    files
+                        .slice(loc.reference.offset as usize, loc.size as usize)
+                        .context(("entry", i))
+                        .context("FILE")?
+                        .to_vec(),
+                ),
+            };
+            entries.push(GroupEntry { file_id, data });
+        }
+        let dependencies = match infx {
+            Some(b) => {
+                let body = block_body(&b, *b"INFX").context("INFX")?;
+                let mut deps = Vec::new();
+                for at in read_table(&body, DEPENDENCY).context("INFX")? {
+                    let mut c = body.at(at)?;
+                    deps.push(Dependency {
+                        item: ItemId::read(&mut c)?,
+                        load_flags: c.u32()?,
+                    });
+                }
+                Some(deps)
+            }
+            None => None,
+        };
+        let group = Group {
+            header,
+            entries,
+            dependencies,
+            trailing_padding: bytes.len() == full_len,
+        };
+        if group.to_bytes()? != bytes {
+            return Err(Error::new(
+                ErrorKind::Invalid("group is not in the standard layout"),
+                0,
+            ));
+        }
+        Ok(group)
+    }
+
+    /// Writes the file in the standard layout.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        let endian = self.header.endian;
+        let mut header = self.header.clone();
+        let mut pos = usize::from(header.header_size);
+        let mut blocks = Vec::with_capacity(header.blocks.len());
+        for b in &mut header.blocks {
+            let block = match b.reference.type_id {
+                type_id::GROUP_INFO_BLOCK => self.write_info(endian, pos)?,
+                type_id::GROUP_FILE_BLOCK => self.write_files(endian, pos)?,
+                type_id::GROUP_INFX_BLOCK => self.write_infx(endian, pos)?,
+                _ => return Err(Error::new(ErrorKind::Invalid("unexpected block"), 0)),
+            };
+            b.reference.offset = to_u32(pos)?;
+            b.size = to_u32(block.bytes.len())?;
+            pos += block.bytes.len();
+            blocks.push(block);
+        }
+        header.file_size = to_u32(pos)?;
+        let mut w = Writer::new(endian);
+        header.write(&mut w);
+        let count = blocks.len();
+        for (i, b) in blocks.iter().enumerate() {
+            let end = match i + 1 == count && !self.trailing_padding {
+                true => b.content,
+                false => b.bytes.len(),
+            };
+            w.bytes(&b.bytes[..end]);
+        }
+        Ok(w.into_inner())
+    }
+
+    fn write_info(&self, endian: Endian, start: usize) -> Result<Block> {
+        let mut w = Writer::new(endian);
+        w.bytes(b"INFO");
+        let size = w.reserve_u32();
+        let n = self.entries.len();
+        w.u32(to_u32(n)?);
+        for i in 0..n {
+            Reference::new(FILE_ENTRY, to_u32(4 + n * Reference::SIZE + i * 16)?).write(&mut w);
+        }
+        let files_body = start + self.info_len()? + 8;
+        let mut pos = 0;
+        for e in &self.entries {
+            w.u32(e.file_id);
+            match &e.data {
+                Some(d) => {
+                    pos += pad(files_body + pos);
+                    SizedReference::new(type_id::SAMPLE_DATA, to_u32(pos)?, to_u32(d.len())?)
+                        .write(&mut w);
+                    pos += d.len();
+                }
+                None => SizedReference {
+                    reference: Reference::new(0, u32::MAX),
+                    size: u32::MAX,
+                }
+                .write(&mut w),
+            }
+        }
+        finish(w, size, start)
+    }
+
+    fn info_len(&self) -> Result<usize> {
+        let n = self.entries.len();
+        Ok((8 + 4 + n * (Reference::SIZE + 16)).next_multiple_of(ALIGN))
+    }
+
+    fn write_files(&self, endian: Endian, start: usize) -> Result<Block> {
+        let mut w = Writer::new(endian);
+        w.bytes(b"FILE");
+        let size = w.reserve_u32();
+        w.fill(pad(start + w.pos()), 0);
+        for d in self.entries.iter().filter_map(|e| e.data.as_deref()) {
+            w.fill(pad(start + w.pos()), 0);
+            w.bytes(d);
+        }
+        finish(w, size, start)
+    }
+
+    fn write_infx(&self, endian: Endian, start: usize) -> Result<Block> {
+        let deps = self.dependencies.as_deref().unwrap_or(&[]);
+        let mut w = Writer::new(endian);
+        w.bytes(b"INFX");
+        let size = w.reserve_u32();
+        let n = deps.len();
+        w.u32(to_u32(n)?);
+        for i in 0..n {
+            Reference::new(DEPENDENCY, to_u32(4 + n * Reference::SIZE + i * 8)?).write(&mut w);
+        }
+        for d in deps {
+            d.item.write(&mut w);
+            w.u32(d.load_flags);
+        }
+        finish(w, size, start)
+    }
+
+    /// The bytes of an embedded file, by archive file ID.
+    pub fn file(&self, file_id: u32) -> Option<&[u8]> {
+        self.entries
+            .iter()
+            .find(|e| e.file_id == file_id)?
+            .data
+            .as_deref()
+    }
+}
+
+/// Pads a block to the alignment and patches its size.
+fn finish(mut w: Writer, size: crate::writer::Slot, start: usize) -> Result<Block> {
+    let content = w.pos();
+    w.fill(pad(start + content), 0);
+    w.patch_offset(size, 0)?;
+    Ok(Block {
+        bytes: w.into_inner(),
+        content,
+    })
+}
+
+fn pad(pos: usize) -> usize {
+    pos.next_multiple_of(ALIGN) - pos
+}
+
+/// Reads the reference table at the start of a block body and returns the target of each entry.
+fn read_table(body: &Reader<'_>, expected: u16) -> Result<Vec<usize>> {
+    let mut c = body.at(0)?;
+    let count = c.u32()? as usize;
+    c.check_count(count, Reference::SIZE)?;
+    (0..count)
+        .map(|_| {
+            let reference = Reference::read(&mut c)?;
+            match reference.target(0) {
+                Some(t) if reference.type_id == expected => Ok(t),
+                _ => Err(c.error(ErrorKind::Invalid("bad table reference"))),
+            }
+        })
+        .collect()
+}
+
+fn to_u32(v: usize) -> Result<u32> {
+    u32::try_from(v).map_err(|_| Error::new(ErrorKind::Invalid("group too large"), 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::item_type;
+    use alloc::vec;
+
+    fn sample(endian: Endian, infx: bool, trailing_padding: bool) -> Group {
+        let magic = if endian == Endian::Little {
+            *b"CGRP"
+        } else {
+            *b"FGRP"
+        };
+        let mut blocks = vec![
+            SizedReference::new(type_id::GROUP_INFO_BLOCK, 0, 0),
+            SizedReference::new(type_id::GROUP_FILE_BLOCK, 0, 0),
+        ];
+        if infx {
+            blocks.push(SizedReference::new(type_id::GROUP_INFX_BLOCK, 0, 0));
+        }
+        let padding = vec![0; 0x40 - 0x14 - blocks.len() * 12];
+        Group {
+            header: FileHeader {
+                magic,
+                endian,
+                header_size: 0x40,
+                version: if infx { 0x0101_0000 } else { 0x0100_0000 },
+                file_size: 0,
+                reserved: 0,
+                blocks,
+                padding,
+            },
+            entries: vec![
+                GroupEntry {
+                    file_id: 4,
+                    data: Some(vec![1; 0x23]),
+                },
+                GroupEntry {
+                    file_id: 9,
+                    data: None,
+                },
+                GroupEntry {
+                    file_id: 5,
+                    data: Some(vec![2; 0x10]),
+                },
+            ],
+            dependencies: infx.then(|| {
+                vec![Dependency {
+                    item: ItemId::new(item_type::SOUND, 3),
+                    load_flags: u32::MAX,
+                }]
+            }),
+            trailing_padding,
+        }
+    }
+
+    #[test]
+    fn round_trip() {
+        for endian in [Endian::Little, Endian::Big] {
+            for infx in [true, false] {
+                for trailing in [true, false] {
+                    let group = sample(endian, infx, trailing);
+                    let bytes = group.to_bytes().unwrap();
+                    assert_eq!(bytes.len() % ALIGN == 0, trailing);
+                    let back = Group::from_bytes(&bytes).unwrap();
+                    assert_eq!(back.entries, group.entries);
+                    assert_eq!(back.dependencies, group.dependencies);
+                    assert_eq!(back.trailing_padding, trailing);
+                    assert_eq!(back.to_bytes().unwrap(), bytes);
+                    assert_eq!(back.file(5), Some(&[2u8; 0x10][..]));
+                    assert_eq!(back.file(9), None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_file_block_keeps_lead_in() {
+        let mut group = sample(Endian::Little, false, false);
+        group.entries.retain(|e| e.data.is_none());
+        let bytes = group.to_bytes().unwrap();
+        assert_eq!(bytes.len() % ALIGN, 0);
+        assert!(Group::from_bytes(&bytes).unwrap().trailing_padding);
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        let bytes = sample(Endian::Little, true, true).to_bytes().unwrap();
+        for len in 0..bytes.len() - ALIGN {
+            assert!(Group::from_bytes(&bytes[..len]).is_err());
+        }
+        let mut seed = 0x51ed_270bu32;
+        for _ in 0..3000 {
+            let mut b = bytes.clone();
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let i = (seed >> 8) as usize % b.len();
+            b[i] ^= (seed >> 24) as u8 | 1;
+            let _ = Group::from_bytes(&b);
+        }
+    }
+}
