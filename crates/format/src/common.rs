@@ -561,6 +561,78 @@ impl FileHeader {
     }
 }
 
+/// Reads the header of a file whose magic ends in `tail`, and a reader over each block in order.
+pub(crate) fn open_file<'a>(
+    bytes: &'a [u8],
+    tail: &[u8; 3],
+    expected: [u8; 4],
+) -> Result<(FileHeader, Vec<(u16, Reader<'a>)>)> {
+    let header = FileHeader::read(&mut Reader::new(bytes, Endian::Little)).context("header")?;
+    if &header.magic[1..] != tail {
+        return Err(crate::error::Error::new(
+            ErrorKind::BadMagic {
+                expected,
+                found: header.magic,
+            },
+            0,
+        ));
+    }
+    let file = Reader::new(bytes, header.endian);
+    let mut pos = usize::from(header.header_size);
+    let mut blocks = Vec::with_capacity(header.blocks.len());
+    for (i, b) in header.blocks.iter().enumerate() {
+        let at = b.reference.offset as usize;
+        if at != pos {
+            return Err(file.error_at(at, ErrorKind::Invalid("blocks are not back to back")))
+                .context(("block", i));
+        }
+        blocks.push((
+            b.reference.type_id,
+            file.sub(at, b.size as usize).context(("block", i))?,
+        ));
+        pos = at + b.size as usize;
+    }
+    if pos != bytes.len() || header.file_size as usize != bytes.len() {
+        return Err(file.error_at(pos, ErrorKind::Invalid("file size does not match")));
+    }
+    Ok((header, blocks))
+}
+
+/// Writes a header and its blocks back to back, recomputing offsets and sizes.
+pub(crate) fn write_file(header: &FileHeader, blocks: &[&[u8]]) -> Result<Vec<u8>> {
+    let too_large = || crate::error::Error::new(ErrorKind::Invalid("file too large"), 0);
+    let mut header = header.clone();
+    if header.blocks.len() != blocks.len() {
+        return Err(crate::error::Error::new(
+            ErrorKind::Invalid("block count does not match the header"),
+            0,
+        ));
+    }
+    let mut pos = usize::from(header.header_size);
+    for (b, data) in header.blocks.iter_mut().zip(blocks) {
+        b.reference.offset = u32::try_from(pos).map_err(|_| too_large())?;
+        b.size = u32::try_from(data.len()).map_err(|_| too_large())?;
+        pos += data.len();
+    }
+    header.file_size = u32::try_from(pos).map_err(|_| too_large())?;
+    let mut w = Writer::new(header.endian);
+    header.write(&mut w);
+    for data in blocks {
+        w.bytes(data);
+    }
+    Ok(w.into_inner())
+}
+
+/// Checks a block's magic and size field, and returns a reader over its body.
+pub(crate) fn block_body<'a>(block: &Reader<'a>, magic: [u8; 4]) -> Result<Reader<'a>> {
+    let mut r = block.at(0)?;
+    r.expect_magic(magic)?;
+    if r.u32()? as usize != block.len() {
+        return Err(r.error_at(4, ErrorKind::Invalid("block size does not match")));
+    }
+    block.sub(8, block.len() - 8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

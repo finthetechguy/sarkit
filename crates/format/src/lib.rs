@@ -11,6 +11,8 @@ pub mod error;
 pub mod reader;
 pub mod sar;
 pub mod seq;
+pub mod war;
+pub mod wav;
 pub mod writer;
 
 pub use bnk::Bank;
@@ -19,4 +21,6 @@ pub use error::{Context, Error, ErrorKind, PathSeg, Result};
 pub use reader::{Endian, Reader};
 pub use sar::{Info, SoundArchive, SoundKind, Strg};
 pub use seq::Sequence;
+pub use war::WaveArchive;
+pub use wav::Wave;
 pub use writer::{Slot, Writer};
