@@ -8,6 +8,11 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+sarkit-codec = { path = "../codec" }
+sarkit-format = { path = "../format" }
+
+[dev-dependencies]
+sarkit-testkit = { path = "../testkit" }
 
 [lints]
 workspace = true

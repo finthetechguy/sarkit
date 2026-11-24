@@ -180,6 +180,11 @@ dependencies = [
 [[package]]
 name = "sarkit-engine"
 version = "0.0.0"
+dependencies = [
+ "sarkit-codec",
+ "sarkit-format",
+ "sarkit-testkit",
+]
 
 [[package]]
 name = "sarkit-format"
