@@ -689,6 +689,7 @@ dependencies = [
 name = "sarkit-convert"
 version = "0.0.0"
 dependencies = [
+ "sarkit-engine",
  "sarkit-format",
  "sarkit-testkit",
 ]

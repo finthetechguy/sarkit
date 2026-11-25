@@ -2,5 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod midi;
 pub mod mml;
+pub mod smf;
 pub mod wav;

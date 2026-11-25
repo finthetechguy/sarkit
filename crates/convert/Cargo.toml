@@ -8,6 +8,7 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+sarkit-engine = { version = "0.0.0", path = "../engine" }
 sarkit-format = { path = "../format" }
 
 [dev-dependencies]
