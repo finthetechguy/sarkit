@@ -99,3 +99,49 @@ fn corpus_sequence_banks_resolve() {
     eprintln!("{resolved} bank lists resolved, {missing} with banks stored elsewhere");
     assert!(resolved > 0);
 }
+
+#[test]
+fn velocity_lookup_changes_only_layered_programs() {
+    let dir = require_corpus!();
+    let mut layered = Vec::new();
+    for path in archives(&dir) {
+        let Ok(ar) = SoundArchive::from_bytes(&std::fs::read(&path).unwrap()) else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        for index in 0..ar.info().sounds.len() as u32 {
+            let Some(seq) = ar.sequence(index) else {
+                continue;
+            };
+            let ids = sequence_banks(seq, BankSelection::Primary);
+            if ids.is_empty() || !seen.insert(ids.clone()) {
+                continue;
+            }
+            let Ok(bank) = ResolvedBank::resolve(&ar, &ids) else {
+                continue;
+            };
+            for (p, program) in bank.programs.iter().enumerate() {
+                let Some(program) = program else { continue };
+                let has_layers = program
+                    .regions
+                    .iter()
+                    .any(|r| (r.vel_lo, r.vel_hi) != (0, 127));
+                if has_layers {
+                    layered.push(format!("{} bank {:?} program {p}", path.display(), ids));
+                    continue;
+                }
+                for key in 0..128u8 {
+                    let any = bank.find(p, key).map(|(r, _)| r as *const _);
+                    for vel in [0, 1, 64, 127] {
+                        let got = bank.find_layer(p, key, vel).map(|(r, _)| r as *const _);
+                        assert_eq!(got, any, "{} program {p} key {key}", path.display());
+                    }
+                }
+            }
+        }
+    }
+    println!("{} layered programs", layered.len());
+    for l in &layered {
+        println!("  {l}");
+    }
+}

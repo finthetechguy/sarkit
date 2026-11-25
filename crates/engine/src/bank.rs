@@ -188,6 +188,15 @@ pub struct Program {
     pub regions: Vec<Region>,
 }
 
+impl Program {
+    /// True if some region covers only part of the velocity range.
+    pub fn has_layers(&self) -> bool {
+        self.regions
+            .iter()
+            .any(|r| (r.vel_lo, r.vel_hi) != (0, 127))
+    }
+}
+
 /// Programs and decoded waves from one or more banks.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ResolvedBank {
@@ -336,11 +345,31 @@ impl ResolvedBank {
         }
     }
 
-    /// The region that plays `key` on `program`: the first one whose key range holds it and whose wave decoded.
+    /// The region that plays `key` on `program` at any velocity: the first one whose key range holds it and whose wave decoded.
     pub fn find(&self, program: usize, key: u8) -> Option<(&Region, &DecodedWave)> {
+        self.find_where(program, |r| (r.key_lo..=r.key_hi).contains(&key))
+    }
+
+    /// The region that plays `key` at `velocity` on `program`: the first one whose key and velocity ranges hold them and whose wave decoded.
+    pub fn find_layer(
+        &self,
+        program: usize,
+        key: u8,
+        velocity: u8,
+    ) -> Option<(&Region, &DecodedWave)> {
+        self.find_where(program, |r| {
+            (r.key_lo..=r.key_hi).contains(&key) && (r.vel_lo..=r.vel_hi).contains(&velocity)
+        })
+    }
+
+    fn find_where(
+        &self,
+        program: usize,
+        matches: impl Fn(&Region) -> bool,
+    ) -> Option<(&Region, &DecodedWave)> {
         let program = self.programs.get(program)?.as_ref()?;
         program.regions.iter().find_map(|r| {
-            if !(r.key_lo..=r.key_hi).contains(&key) {
+            if !matches(r) {
                 return None;
             }
             Some((r, self.waves[r.wave?].as_ref()?))

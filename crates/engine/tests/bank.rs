@@ -43,3 +43,39 @@ fn missing_bank_is_skipped() {
     let bank = ResolvedBank::resolve(&ar, &[ItemId::new(3, 9)]).unwrap();
     assert!(bank.programs.is_empty() && bank.waves.is_empty());
 }
+
+#[test]
+fn velocity_layers_pick_the_sample() {
+    use sarkit_engine::bank::{DecodedWave, Program, Region};
+    let wave = |n: i16| DecodedWave {
+        sample_rate: 32000,
+        looped: false,
+        loop_start: 0,
+        loop_end: 4,
+        samples: vec![n; 4],
+    };
+    let layer = |wave, vel_lo, vel_hi| Region {
+        wave: Some(wave),
+        vel_lo,
+        vel_hi,
+        ..Region::silent(0, 127)
+    };
+    let program = Program {
+        regions: vec![layer(0, 0, 63), layer(1, 64, 127)],
+    };
+    assert!(program.has_layers());
+    let bank = ResolvedBank {
+        waves: vec![Some(wave(1)), Some(wave(2))],
+        wave_names: vec![None, None],
+        bank_bases: vec![0],
+        programs: vec![Some(program)],
+    };
+    for (vel, want) in [(0, 0), (63, 0), (64, 1), (100, 1), (127, 1)] {
+        assert_eq!(
+            bank.find_layer(0, 60, vel).unwrap().0.wave,
+            Some(want),
+            "{vel}"
+        );
+    }
+    assert_eq!(bank.find(0, 60).unwrap().0.wave, Some(0));
+}

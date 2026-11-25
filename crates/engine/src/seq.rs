@@ -1001,7 +1001,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
                 let found = if enabled {
                     usize::try_from(t.program)
                         .ok()
-                        .and_then(|p| self.bank.borrow().find(p, ev.key))
+                        .and_then(|p| self.bank.borrow().find_layer(p, ev.key, ev.velocity))
                 } else {
                     None
                 };
