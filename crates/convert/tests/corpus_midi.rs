@@ -65,7 +65,7 @@ fn exports_match_reference() {
     ];
     let mut failed = Vec::new();
     for (file, name, want) in cases {
-        let got = fnv(&run(&dir, file, name, |_| {}).bytes);
+        let got = fnv(&run(&dir, file, name, |o| o.variants = false).bytes);
         if got != want {
             failed.push(format!("{file} {name}: {got:#018x}"));
         }
@@ -223,4 +223,83 @@ fn loops_ppq_and_format_1() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn variant_exports_match_reference() {
+    let dir = require_corpus!();
+    let cases = [
+        ("mset.bcsar", "BGM_CTR_MSET", 0, 0x77e9_8c5e_f143_e792),
+        ("mset.bcsar", "BGM_CTR_MSET_NET", 1, 0xae13_edb4_cfb4_d588),
+        (
+            "MoreApps/Miiverse/Cave_Account.bcsar",
+            "BGM_ACCOUNT_MAIN",
+            0,
+            0x5680_9288_cf5b_dc31,
+        ),
+        (
+            "ARGames/cplay.bcsar",
+            "BGM_FISHING",
+            1,
+            0x1cfc_c606_d334_2742,
+        ),
+        (
+            "PhotosApp/PNOTE_Sound.bcsar",
+            "SEQ_SYS_BGM1",
+            0,
+            0x5e64_02cf_7c9d_0253,
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (file, name, format, want) in cases {
+        let got = fnv(&run(&dir, file, name, |o| o.format = format).bytes);
+        if got != want {
+            failed.push(format!("{file} {name}: {got:#018x}"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn plan_lists_variants_and_drum_aliases() {
+    let dir = require_corpus!();
+    let mset = run(&dir, "mset.bcsar", "BGM_CTR_MSET", |_| {});
+    let names: Vec<&str> = mset.plan.variants.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "INST_002 A120 R124",
+            "INST_012 A118 D64 S0 R120 L1.2/2/20",
+            "INST_012 R120",
+            "INST_008 A10 R120",
+            "INST_002 D20 S0 R120",
+        ]
+    );
+    let first = &mset.plan.variants[0];
+    assert_eq!((first.program, first.bank, first.preset), (2, 1, 2));
+    assert_eq!(first.envelope, [120, -1, -1, 124]);
+    // A second variant of the same program takes the next bank.
+    assert_eq!(
+        (mset.plan.variants[4].bank, mset.plan.variants[4].preset),
+        (2, 2)
+    );
+    assert!(mset.plan.aliases.is_empty());
+
+    // Channel 10 notes put their preset at bank 128 as well.
+    let net = run(&dir, "mset.bcsar", "BGM_CTR_MSET_NET", |_| {});
+    assert_eq!(net.plan.aliases.len(), 1);
+    assert_eq!(net.plan.aliases[0].dst_bank, 128);
+    assert_eq!(
+        net.plan.aliases[0].dst_preset,
+        net.plan.aliases[0].src_preset
+    );
+
+    let pure = run(&dir, "mset.bcsar", "BGM_CTR_MSET", |o| o.variants = false);
+    assert!(pure.plan.variants.is_empty());
+    let (_, _, tracks) = parse(&pure.bytes);
+    let bank_selects = tracks[0]
+        .iter()
+        .filter(|(_, e)| e[0] & 0xF0 == 0xB0 && e[1] == 0)
+        .count();
+    assert_eq!(bank_selects, 0, "a pure export never changes bank");
 }

@@ -9,6 +9,7 @@ use sarkit_engine::seq::{
 use sarkit_engine::{Interpolation, Mixer};
 use sarkit_format::Endian;
 
+use crate::plan::{ExportPlan, Planner};
 use crate::smf::{MidiFile, TextKind};
 
 /// Settings of a MIDI export.
@@ -30,6 +31,8 @@ pub struct MidiOptions {
     pub format: u16,
     /// Ticks per quarter note, a multiple of the sequence timebase, or 0 for the timebase itself.
     pub ppq: u32,
+    /// Give notes with track envelope or LFO settings their own variant presets; false keeps plain programs only.
+    pub variants: bool,
     /// Also write `0xD7` surround pan commands as text.
     pub verbose_text: bool,
     /// Sequence name written as the first track name.
@@ -47,6 +50,7 @@ impl Default for MidiOptions {
             voices: 64,
             format: 0,
             ppq: 0,
+            variants: true,
             verbose_text: false,
             name: "sequence".to_string(),
         }
@@ -101,6 +105,12 @@ pub struct MidiExport {
     pub text_events: u32,
     /// Surround pan commands left out.
     pub omitted_surround: u32,
+    /// Presets the matching SoundFont needs.
+    pub plan: ExportPlan,
+    /// True if some notes fell back to their plain program for lack of MIDI bank numbers.
+    pub variant_overflow: bool,
+    /// Channel-10 presets played in more than one version, with the number of versions.
+    pub drum_conflicts: Vec<(i64, usize)>,
 }
 
 /// What a track did, in the order it ran.
@@ -395,7 +405,11 @@ pub fn export(
         unrolled: None,
         text_events: 0,
         omitted_surround: 0,
+        plan: ExportPlan::default(),
+        variant_overflow: false,
+        drum_conflicts: Vec::new(),
     };
+    let mut planner = Planner::new(bank, options.variants);
     let mut first_channel = None;
     for (t, recs) in cap.recs.iter().enumerate() {
         let note_ix: Vec<usize> = (0..recs.len())
@@ -435,11 +449,14 @@ pub fn export(
                     ctx,
                     ..
                 } => {
-                    let want = preset(&ctx);
+                    let want = planner.preset(&ctx);
                     match track.program {
                         None => track.select(0, want),
                         Some(p) if (track.bank, p) != want => track.select(tick, want),
                         Some(_) => {}
+                    }
+                    if ch == 9 {
+                        planner.drum(want);
                     }
                     // A held note, or one overlapping the next onset of its key, ends there.
                     let mut off = if gate > 0 { tick + gate } else { end };
@@ -523,7 +540,7 @@ pub fn export(
                                 recs[i + 1..].iter().find(|r| matches!(r, Rec::Note { .. }))
                                 && ctx.program == value
                             {
-                                want = preset(ctx);
+                                want = planner.preset(ctx);
                             }
                             track.select(tick, want);
                         }
@@ -580,13 +597,11 @@ pub fn export(
     } else if cap.looped.is_some() {
         out.unrolled = Some(options.loops);
     }
+    out.drum_conflicts = planner.finish();
+    out.variant_overflow = planner.overflow;
+    out.plan = planner.plan;
     out.bytes = mf.to_bytes();
     Ok(out)
-}
-
-/// The bank and preset a note plays from.
-fn preset(ctx: &NoteContext) -> (i64, i64) {
-    (ctx.program >> 7, ctx.program & 127)
 }
 
 /// Per-track writing state: the selected bank and program, and the last value of each swept controller.
