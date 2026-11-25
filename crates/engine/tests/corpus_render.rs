@@ -60,3 +60,29 @@ fn test_note_matches_reference() {
     assert_eq!(hash(&out), 0xaed4_8f86_eab4_8622);
     assert!(sarkit_engine::render_test_note(&bank, 0, 60, &options).is_none());
 }
+
+#[test]
+fn live_blocks_match_offline_render() {
+    let dir = require_corpus!();
+    let ar = SoundArchive::from_bytes(&std::fs::read(dir.join("mset.bcsar")).unwrap()).unwrap();
+    let (index, _) = ar.sound_by_name("BGM_CTR_MSET_NET").unwrap();
+    let options = RenderOptions {
+        seconds: 6.0,
+        master: MasterMode::Hard,
+        ..Default::default()
+    };
+    let offline = render_sound(&ar, index, &options).unwrap().samples;
+    let mut live = sarkit_engine::live_sound(&ar, index, &options).unwrap();
+    let mut got = Vec::new();
+    // Uneven block sizes cross tick boundaries at many places.
+    for size in [1, 2, 37, 512, 1000, 4096].iter().cycle() {
+        if got.len() >= offline.len() {
+            break;
+        }
+        let mut block = vec![0.0; size * 2];
+        let n = live.fill(&mut block);
+        got.extend_from_slice(&block[..n]);
+        assert_eq!(n, block.len());
+    }
+    assert_eq!(hash(&got[..offline.len()]), hash(&offline));
+}

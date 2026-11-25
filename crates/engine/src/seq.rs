@@ -3,6 +3,7 @@
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::borrow::Borrow;
 
 use sarkit_format::Endian;
 use sarkit_format::seq::event::{self, Arg, Command};
@@ -556,12 +557,12 @@ pub fn note_mask_from_track_mask(mask: u16) -> u32 {
     u32::from(mask.reverse_bits())
 }
 
-/// Plays one sequence.
+/// Plays one sequence, holding its data `D` and bank `B` either borrowed or owned.
 #[derive(Debug, Clone)]
-pub struct Sequencer<'a> {
-    data: &'a [u8],
+pub struct Sequencer<D, B> {
+    data: D,
     endian: Endian,
-    bank: &'a ResolvedBank,
+    bank: B,
     tracks: Vec<Track>,
     tempo: i32,
     timebase: i32,
@@ -574,9 +575,9 @@ pub struct Sequencer<'a> {
     capture: Capture,
 }
 
-impl<'a> Sequencer<'a> {
+impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
     /// A player for sequence `data` that takes instruments from `bank`.
-    pub fn new(data: &'a [u8], endian: Endian, bank: &'a ResolvedBank) -> Self {
+    pub fn new(data: D, endian: Endian, bank: B) -> Self {
         Self {
             data,
             endian,
@@ -617,6 +618,11 @@ impl<'a> Sequencer<'a> {
             seen: vec![BTreeMap::new(); TRACKS],
             looped: vec![None; TRACKS],
         };
+    }
+
+    /// The bank instruments are taken from.
+    pub fn bank(&self) -> &ResolvedBank {
+        self.bank.borrow()
     }
 
     /// Tempo in beats per minute.
@@ -771,7 +777,7 @@ impl<'a> Sequencer<'a> {
             if observed {
                 self.capture.seen[i].entry(pc).or_insert(self.ticks);
             }
-            let Some(mut ev) = SeqEvent::decode(self.data, pc, self.endian) else {
+            let Some(mut ev) = SeqEvent::decode(self.data.as_ref(), pc, self.endian) else {
                 self.tracks[i].stop();
                 return;
             };
@@ -788,7 +794,7 @@ impl<'a> Sequencer<'a> {
             } else if self.execute(i, &ev, mixer, observer) {
                 return;
             }
-            if self.tracks[i].pc >= self.data.len() {
+            if self.tracks[i].pc >= self.data.as_ref().len() {
                 self.tracks[i].stop();
                 return;
             }
@@ -915,7 +921,7 @@ impl<'a> Sequencer<'a> {
                 let found = if enabled {
                     usize::try_from(t.program)
                         .ok()
-                        .and_then(|p| self.bank.find(p, ev.key))
+                        .and_then(|p| self.bank.borrow().find(p, ev.key))
                 } else {
                     None
                 };
@@ -969,7 +975,7 @@ impl<'a> Sequencer<'a> {
                         tie: t.tie,
                         portamento,
                     };
-                    mixer.note_on(self.bank, region, &note);
+                    mixer.note_on(self.bank.borrow(), region, &note);
                     self.stats.track_notes[i] += 1;
                 }
                 t.porta_source = target;
@@ -1110,7 +1116,7 @@ mod tests {
     }
 
     /// Runs `code` on track 0 until it ends and returns the player.
-    fn run<'a>(code: &'a [u8], bank: &'a ResolvedBank) -> Sequencer<'a> {
+    fn run<'a>(code: &'a [u8], bank: &'a ResolvedBank) -> Sequencer<&'a [u8], &'a ResolvedBank> {
         let mut player = Sequencer::new(code, Endian::Big, bank);
         let mut mixer = Mixer::new(48000, 4);
         player.start(0);

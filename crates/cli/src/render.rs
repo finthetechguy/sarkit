@@ -8,6 +8,23 @@ use sarkit_engine::render::{self, RenderOptions};
 use sarkit_engine::{Interpolation, MasterMode};
 use sarkit_format::SoundArchive;
 
+/// Engine settings shared by `render`, `testnote` and `play`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct Engine {
+    /// Gain applied to the mix before the master stage.
+    #[arg(long, default_value_t = 1.1)]
+    gain: f32,
+    /// How waves are read between samples.
+    #[arg(long, value_enum, default_value_t = Interp::Sinc)]
+    interp: Interp,
+    /// Size of the voice pool.
+    #[arg(long, default_value_t = 64)]
+    voices: usize,
+    /// Load every bank the sequence lists, not only the first.
+    #[arg(long)]
+    all_banks: bool,
+}
+
 /// Output settings shared by `render` and `testnote`.
 #[derive(Debug, clap::Args)]
 pub(crate) struct Output {
@@ -17,12 +34,8 @@ pub(crate) struct Output {
     /// Seconds to render at most.
     #[arg(long, default_value_t = 30.0)]
     secs: f64,
-    /// Gain applied to the mix before the master stage.
-    #[arg(long, default_value_t = 1.1)]
-    gain: f32,
-    /// How waves are read between samples.
-    #[arg(long, value_enum, default_value_t = Interp::Sinc)]
-    interp: Interp,
+    #[command(flatten)]
+    engine: Engine,
     /// How peaks are kept within full scale.
     #[arg(long, value_enum, default_value_t = Limiter::Limit)]
     limiter: Limiter,
@@ -32,12 +45,6 @@ pub(crate) struct Output {
     /// Write 32-bit float samples instead of 16-bit.
     #[arg(long)]
     float: bool,
-    /// Size of the voice pool.
-    #[arg(long, default_value_t = 64)]
-    voices: usize,
-    /// Load every bank the sequence lists, not only the first.
-    #[arg(long)]
-    all_banks: bool,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -77,7 +84,7 @@ pub(crate) struct Tracks {
 
 impl Tracks {
     /// The note mask, or `None` to use the sound's own track mask.
-    fn mask(&self) -> Result<Option<u32>, String> {
+    pub(crate) fn mask(&self) -> Result<Option<u32>, String> {
         let bit = |t: u8| {
             if t < 16 {
                 Ok(1u32 << t)
@@ -131,20 +138,14 @@ impl std::str::FromStr for Seed {
     }
 }
 
-impl Output {
-    fn options(&self) -> RenderOptions {
+impl Engine {
+    pub(crate) fn options(&self) -> RenderOptions {
         RenderOptions {
-            seconds: self.secs,
             master_gain: self.gain,
             voices: self.voices,
             interpolation: match self.interp {
                 Interp::Sinc => Interpolation::Sinc,
                 Interp::Linear => Interpolation::Linear,
-            },
-            master: match self.limiter {
-                Limiter::Limit => MasterMode::Limit,
-                Limiter::Hard => MasterMode::Hard,
-                Limiter::Tanh => MasterMode::Tanh,
             },
             banks: if self.all_banks {
                 BankSelection::All
@@ -152,6 +153,20 @@ impl Output {
                 BankSelection::Primary
             },
             ..RenderOptions::default()
+        }
+    }
+}
+
+impl Output {
+    fn options(&self) -> RenderOptions {
+        RenderOptions {
+            seconds: self.secs,
+            master: match self.limiter {
+                Limiter::Limit => MasterMode::Limit,
+                Limiter::Hard => MasterMode::Hard,
+                Limiter::Tanh => MasterMode::Tanh,
+            },
+            ..self.engine.options()
         }
     }
 
@@ -168,7 +183,7 @@ impl Output {
     }
 }
 
-fn sequence_index(archive: &SoundArchive, sound: &str) -> Result<u32, String> {
+pub(crate) fn sequence_index(archive: &SoundArchive, sound: &str) -> Result<u32, String> {
     let (index, _) = archive
         .sound_by_name(sound)
         .ok_or_else(|| format!("no sound named `{sound}`"))?;

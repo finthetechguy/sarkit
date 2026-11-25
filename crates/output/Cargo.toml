@@ -8,6 +8,9 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+cpal = "0.18"
+rtrb = "0.4"
+sarkit-engine = { version = "0.0.0", path = "../engine" }
 
 [lints]
 workspace = true

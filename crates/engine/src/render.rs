@@ -2,6 +2,7 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use core::borrow::Borrow;
 use core::fmt;
 
 use sarkit_format::seq::Sequence;
@@ -163,6 +164,93 @@ pub fn render_sequence(
     }
 }
 
+/// A sequence played block by block, for output that asks for audio as it goes.
+#[derive(Debug, Clone)]
+pub struct Live<D, B> {
+    player: Sequencer<D, B>,
+    mixer: Mixer,
+    pending: Vec<f32>,
+    read: usize,
+    accum: f64,
+    idle: u32,
+    ended: bool,
+}
+
+impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Live<D, B> {
+    /// Starts sequence `data` at `start`; the master stage is a hard clamp, since the limiter needs the whole buffer.
+    pub fn new(
+        data: D,
+        endian: sarkit_format::Endian,
+        bank: B,
+        start: u32,
+        note_mask: u32,
+        options: &RenderOptions,
+    ) -> Self {
+        let mut player = Sequencer::new(data, endian, bank);
+        player.set_note_mask(note_mask);
+        player.set_seed(options.seed);
+        player.start(start);
+        Self {
+            player,
+            mixer: options.mixer(),
+            pending: Vec::with_capacity(16384),
+            read: 0,
+            accum: 0.0,
+            idle: 0,
+            ended: false,
+        }
+    }
+
+    /// True once the sequence has ended and every voice has faded out.
+    pub fn ended(&self) -> bool {
+        self.ended && self.read >= self.pending.len()
+    }
+
+    /// Tempo in beats per minute.
+    pub fn tempo(&self) -> i32 {
+        self.player.tempo()
+    }
+
+    /// Fills interleaved stereo `out` and returns the samples written, which fall short only once the sequence has ended.
+    pub fn fill(&mut self, out: &mut [f32]) -> usize {
+        let mut written = 0;
+        while written < out.len() {
+            if self.read < self.pending.len() {
+                let n = (self.pending.len() - self.read).min(out.len() - written);
+                out[written..written + n].copy_from_slice(&self.pending[self.read..self.read + n]);
+                self.read += n;
+                written += n;
+            } else if self.ended {
+                break;
+            } else {
+                self.step();
+            }
+        }
+        written
+    }
+
+    /// Plays one tick into the pending buffer.
+    fn step(&mut self) {
+        let rate = self.mixer.sample_rate();
+        let any = self.player.tick(&mut self.mixer);
+        let bpm = f64::from(self.player.tempo()).max(1.0);
+        self.accum += f64::from(rate) * 60.0 / (bpm * f64::from(self.player.timebase()));
+        let n = self.accum as usize;
+        self.accum -= n as f64;
+        self.pending.clear();
+        self.pending.resize(n * 2, 0.0);
+        self.read = 0;
+        self.mixer.render(self.player.bank(), &mut self.pending);
+        master::apply(&mut self.pending, MasterMode::Hard, rate);
+        if !any && self.mixer.active_voices() == 0 {
+            self.idle += 1;
+            self.ended = self.idle > 4;
+        } else {
+            self.idle = 0;
+        }
+    }
+}
+
 /// Plays one held note at velocity 110 for `options.seconds`, or returns `None` if no region covers the key.
 pub fn render_test_note(
     bank: &ResolvedBank,
@@ -230,6 +318,36 @@ pub fn render_sound(
         seq.data(),
         seq.data_endian(),
         &bank,
+        seq_info.start_offset(),
+        mask,
+        options,
+    ))
+}
+
+/// Starts live playback of sequence sound `index` of `archive`, owning a copy of its data and banks.
+pub fn live_sound(
+    archive: &SoundArchive,
+    index: u32,
+    options: &RenderOptions,
+) -> Result<Live<Vec<u8>, ResolvedBank>, RenderError> {
+    let sound = archive
+        .sound(index)
+        .ok_or(RenderError::NoSuchSound(index))?;
+    let seq_info = archive
+        .sequence(index)
+        .ok_or(RenderError::NotSequence(index))?;
+    let bank = sound_bank(archive, index, options.banks)?;
+    let bytes = archive
+        .file_data(sound.file_id)
+        .map_err(RenderError::Sequence)?;
+    let seq = Sequence::from_bytes(bytes).map_err(RenderError::Sequence)?;
+    let mask = options
+        .note_mask
+        .unwrap_or_else(|| note_mask_from_track_mask(sound.track_mask()));
+    Ok(Live::new(
+        seq.data().to_vec(),
+        seq.data_endian(),
+        bank,
         seq_info.start_offset(),
         mask,
         options,

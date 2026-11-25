@@ -5,6 +5,7 @@
 mod census;
 mod disasm;
 mod extract;
+mod play;
 mod render;
 mod report;
 
@@ -65,6 +66,20 @@ enum Cmd {
         sound: String,
         #[command(flatten)]
         output: render::Output,
+        #[command(flatten)]
+        tracks: render::Tracks,
+        /// Seed of random arguments, such as `42` or `0x1234`, or `time` for a new one each run.
+        #[arg(long)]
+        seed: Option<render::Seed>,
+    },
+    /// Play a sequence sound on the default audio device until it ends or Ctrl-C is pressed.
+    Play {
+        /// The `.bcsar` file.
+        archive: PathBuf,
+        /// Name of a sequence sound.
+        sound: String,
+        #[command(flatten)]
+        engine: render::Engine,
         #[command(flatten)]
         tracks: render::Tracks,
         /// Seed of random arguments, such as `42` or `0x1234`, or `time` for a new one each run.
@@ -152,6 +167,17 @@ fn run(cli: Cli) -> Result<(), String> {
         emit(&render::run(&open(archive)?, sound, output, tracks, *seed)?);
         return Ok(());
     }
+    if let Cmd::Play {
+        archive,
+        sound,
+        engine,
+        tracks,
+        seed,
+    } = &cli.command
+    {
+        emit(&play::run(&open(archive)?, sound, engine, tracks, *seed)?);
+        return Ok(());
+    }
     if let Cmd::Testnote {
         archive,
         sound,
@@ -180,6 +206,7 @@ fn run(cli: Cli) -> Result<(), String> {
         | Cmd::Disasm { .. }
         | Cmd::Census { .. }
         | Cmd::Render { .. }
+        | Cmd::Play { .. }
         | Cmd::Testnote { .. } => {
             unreachable!("handled above")
         }
@@ -194,6 +221,7 @@ fn run(cli: Cli) -> Result<(), String> {
         | Cmd::Disasm { .. }
         | Cmd::Census { .. }
         | Cmd::Render { .. }
+        | Cmd::Play { .. }
         | Cmd::Testnote { .. } => {
             unreachable!("handled above")
         }
