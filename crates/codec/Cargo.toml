@@ -6,12 +6,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+keywords = ["3ds", "adpcm", "audio", "codec", "decoder"]
+categories = ["multimedia::audio", "multimedia::encoding", "no-std"]
 
 [dependencies]
 
 [dev-dependencies]
-sarkit-format = { path = "../format" }
-sarkit-testkit = { path = "../testkit" }
+sarkit-format.workspace = true
+sarkit-testkit.workspace = true
 
 [lints]
 workspace = true

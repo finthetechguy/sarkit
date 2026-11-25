@@ -6,11 +6,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+keywords = ["3ds", "bcsar", "sound-archive", "audio", "parser"]
+categories = ["parser-implementations", "multimedia::audio", "no-std"]
 
 [dependencies]
 
 [dev-dependencies]
-sarkit-testkit = { path = "../testkit" }
+sarkit-testkit.workspace = true
 
 [lints]
 workspace = true

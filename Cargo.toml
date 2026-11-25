@@ -3,11 +3,20 @@ resolver = "3"
 members = ["crates/*", "xtask"]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
 authors = ["The sarkit contributors"]
+repository = "https://github.com/finthetechguy/sarkit"
+
+[workspace.dependencies]
+sarkit-codec = { path = "crates/codec", version = "0.1.0" }
+sarkit-convert = { path = "crates/convert", version = "0.1.0" }
+sarkit-engine = { path = "crates/engine", version = "0.1.0" }
+sarkit-format = { path = "crates/format", version = "0.1.0" }
+sarkit-output = { path = "crates/output", version = "0.1.0" }
+sarkit-testkit = { path = "crates/testkit" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
@@ -20,3 +29,8 @@ todo = "warn"
 
 [profile.release]
 debug = 1
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

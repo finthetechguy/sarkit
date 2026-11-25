@@ -6,6 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+keywords = ["3ds", "sequencer", "synthesizer", "audio", "no-std"]
+categories = ["multimedia::audio", "no-std"]
 
 [features]
 default = ["std"]
@@ -14,11 +17,11 @@ std = []
 
 [dependencies]
 libm = "0.2.16"
-sarkit-codec = { path = "../codec" }
-sarkit-format = { path = "../format" }
+sarkit-codec.workspace = true
+sarkit-format.workspace = true
 
 [dev-dependencies]
-sarkit-testkit = { path = "../testkit" }
+sarkit-testkit.workspace = true
 
 [lints]
 workspace = true

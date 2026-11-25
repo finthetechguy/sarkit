@@ -465,9 +465,7 @@ pub fn export(
                         if next > off {
                             break;
                         }
-                        if let Rec::Note { key: k2, .. } = recs[k]
-                            && k2 == key
-                        {
+                        if matches!(recs[k], Rec::Note { key: k2, .. } if k2 == key) {
                             off = next;
                             break;
                         }
@@ -536,10 +534,11 @@ pub fn export(
                         Target::Program => {
                             // A program change selects the preset the next note on the track needs.
                             let mut want = (value >> 7, value & 127);
-                            if let Some(Rec::Note { ctx, .. }) =
-                                recs[i + 1..].iter().find(|r| matches!(r, Rec::Note { .. }))
-                                && ctx.program == value
-                            {
+                            let next = recs[i + 1..].iter().find_map(|r| match r {
+                                Rec::Note { ctx, .. } => Some(ctx),
+                                _ => None,
+                            });
+                            if let Some(ctx) = next.filter(|c| c.program == value) {
                                 want = planner.preset(ctx);
                             }
                             track.select(tick, want);
@@ -587,7 +586,7 @@ pub fn export(
         }
     }
 
-    if mark_loop && let Some((loop_start, _)) = cap.looped {
+    if let Some((loop_start, _)) = cap.looped.filter(|_| mark_loop) {
         mf.text(cond, at(loop_start), TextKind::Marker, "[");
         if let Some(ch) = first_channel {
             mf.cc(cond, at(loop_start), ch, 111, 0);

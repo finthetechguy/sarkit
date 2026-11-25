@@ -49,13 +49,14 @@ pub fn loose_streams(root: &Path) -> impl Iterator<Item = PathBuf> {
     files_with_ext(root, &["bcstm"]).into_iter()
 }
 
-/// Every reference export file with one of `exts`: files under a `ref/export` folder below `root`, sorted by path.
+/// Every reference export file with one of `exts`: files under a `ref/export` folder below `root`, sorted by path, skipping scratch copies under a `work` folder.
 pub fn reference_exports(root: &Path, exts: &[&str]) -> Vec<PathBuf> {
     files_with_ext(root, exts)
         .into_iter()
         .filter(|p| {
             let parts: Vec<_> = p.components().map(|c| c.as_os_str()).collect();
             parts.windows(2).any(|w| w[0] == "ref" && w[1] == "export")
+                && !parts.iter().any(|c| *c == "work")
         })
         .collect()
 }

@@ -2,10 +2,12 @@
 name = "sarkit-build"
 description = "Build, unpack and patch sound archives"
 version.workspace = true
+publish = false
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
 
 [dependencies]
 

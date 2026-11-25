@@ -6,11 +6,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+keywords = ["3ds", "audio", "playback", "sequencer"]
+categories = ["multimedia::audio"]
 
 [dependencies]
 cpal = "0.18"
 rtrb = "0.4"
-sarkit-engine = { version = "0.0.0", path = "../engine" }
+sarkit-engine.workspace = true
 
 [lints]
 workspace = true

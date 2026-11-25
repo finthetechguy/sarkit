@@ -6,13 +6,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
+repository.workspace = true
+keywords = ["3ds", "midi", "soundfont", "sf2", "wav"]
+categories = ["multimedia::audio", "multimedia::encoding"]
 
 [dependencies]
-sarkit-engine = { version = "0.0.0", path = "../engine" }
-sarkit-format = { path = "../format" }
+sarkit-engine.workspace = true
+sarkit-format.workspace = true
 
 [dev-dependencies]
-sarkit-testkit = { path = "../testkit" }
+sarkit-testkit.workspace = true
 
 [lints]
 workspace = true
