@@ -26,6 +26,7 @@ fn play(
     secs: f64,
     selection: BankSelection,
     mode: Interpolation,
+    seed: Option<u32>,
 ) -> Played {
     let ar = SoundArchive::from_bytes(&std::fs::read(dir.join(file)).unwrap()).unwrap();
     let (index, info) = ar.sound_by_name(sound).unwrap();
@@ -38,6 +39,9 @@ fn play(
     mixer.set_interpolation(mode);
     let mut player = Sequencer::new(seq.data(), seq.data_endian(), &bank);
     player.set_note_mask(note_mask_from_track_mask(info.track_mask()));
+    if let Some(seed) = seed {
+        player.set_seed(seed);
+    }
     player.start(seq_info.start_offset());
     let max = (secs * f64::from(rate)) as i64;
     let (mut total, mut accum, mut idle) = (0i64, 0.0f64, 0);
@@ -87,6 +91,7 @@ fn mset_note_counts() {
         30.0,
         BankSelection::Primary,
         Interpolation::Sinc,
+        None,
     );
     assert_eq!(p.tracks[..7], [100, 137, 136, 33, 42, 42, 42]);
     assert!(p.tracks[7..].iter().all(|&n| n == 0));
@@ -128,10 +133,103 @@ fn mixes_match_reference() {
     ];
     let mut failed = Vec::new();
     for (file, sound, selection, mode, attempts, misses, hash) in cases {
-        let p = play(&dir, file, sound, 20.0, selection, mode);
+        let p = play(&dir, file, sound, 20.0, selection, mode, None);
         if (p.attempts, p.misses, p.hash) != (attempts, misses, hash) {
             failed.push(format!(
                 "{sound}: {} {} {:#018x}",
+                p.attempts, p.misses, p.hash
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+#[test]
+fn variables_and_random_arguments_match_reference() {
+    let dir = require_corpus!();
+    let cases = [
+        // A false compare on an unset global keeps the sound silent.
+        (
+            "TomodachiLife/clone_sound.bcsar",
+            "SE_MII_HOUSE_SLEEP_BREATH_03",
+            10.0,
+            None,
+            0,
+            0,
+            0x8e8e_7e9a_bd9a_0325,
+        ),
+        // A global counter starting at -1 picks the first variant.
+        (
+            "HomeMenu/menu.bcsar",
+            "SE_CTR_HOME_EX_ICON_SCROLL",
+            10.0,
+            None,
+            4,
+            0,
+            0x52f3_5856_3419_8fdb,
+        ),
+        // Random phrase choice through a random operand.
+        (
+            "MoreApps/Miiverse/CAVE_olive.bcsar",
+            "BGM_CAVE_MAIN",
+            20.0,
+            None,
+            86,
+            0,
+            0x6f08_f7d1_ba20_dd76,
+        ),
+        (
+            "MoreApps/Miiverse/CAVE_olive.bcsar",
+            "BGM_CAVE_MAIN_LOOP",
+            20.0,
+            None,
+            3,
+            0,
+            0x27fb_37ef_5ca6_ec5e,
+        ),
+        (
+            "MoreApps/Miiverse/CAVE_olive.bcsar",
+            "BGM_CAVE_MAIN_OFFLINE",
+            20.0,
+            None,
+            25,
+            0,
+            0x90fb_a16f_202a_7034,
+        ),
+        // Random waits from a variable argument.
+        (
+            "mset.bcsar",
+            "BGM_CTR_MSET_TWL",
+            20.0,
+            None,
+            694,
+            0,
+            0xa35a_caf4_fe39_0c08,
+        ),
+        (
+            "mset.bcsar",
+            "BGM_CTR_MSET_TWL",
+            20.0,
+            Some(42),
+            780,
+            0,
+            0xdbe2_9cae_3ae2_2dee,
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (file, sound, secs, seed, attempts, misses, hash) in cases {
+        let p = play(
+            &dir,
+            file,
+            sound,
+            secs,
+            BankSelection::Primary,
+            Interpolation::Sinc,
+            seed,
+        );
+        if (p.attempts, p.misses, p.hash) != (attempts, misses, hash) {
+            failed.push(format!(
+                "{sound} {seed:?}: {} {} {:#018x}",
                 p.attempts, p.misses, p.hash
             ));
         }

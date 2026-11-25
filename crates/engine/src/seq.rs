@@ -15,6 +15,9 @@ use crate::voice::{Controls, EnvelopeOverrides, Lfo, LfoTarget, Note, Portamento
 /// Number of tracks.
 pub const TRACKS: usize = 16;
 
+/// Seed of random values unless one is set.
+pub const DEFAULT_SEED: u32 = 0x1234_5678;
+
 /// Commands one track may run in one tick before it is stopped as a runaway loop.
 const COMMAND_LIMIT: u32 = 100_000;
 
@@ -358,6 +361,7 @@ pub struct Track {
     porta_source: i32,
     porta_time: i32,
     cond: bool,
+    vars: [i16; 16],
     volume: Sweep,
     expression: Sweep,
     pan: Sweep,
@@ -391,6 +395,7 @@ impl Track {
             porta_source: -1,
             porta_time: 0,
             cond: false,
+            vars: [-1; 16],
             volume: Sweep::new(127.0),
             expression: Sweep::new(127.0),
             pan: Sweep::new(64.0),
@@ -563,6 +568,9 @@ pub struct Sequencer<'a> {
     ticks: i64,
     note_mask: u32,
     stats: Stats,
+    globals: [i16; 32],
+    seed: u32,
+    rng: u32,
     capture: Capture,
 }
 
@@ -579,6 +587,9 @@ impl<'a> Sequencer<'a> {
             ticks: 0,
             note_mask: u32::MAX,
             stats: Stats::default(),
+            globals: [-1; 32],
+            seed: DEFAULT_SEED,
+            rng: DEFAULT_SEED,
             capture: Capture::default(),
         }
     }
@@ -588,9 +599,16 @@ impl<'a> Sequencer<'a> {
         self.note_mask = mask;
     }
 
-    /// Resets every track and starts track 0 at `offset`.
+    /// Sets the seed of random arguments and random variable values, applied by [`Sequencer::start`].
+    pub fn set_seed(&mut self, seed: u32) {
+        self.seed = seed;
+    }
+
+    /// Resets every track and variable and starts track 0 at `offset`.
     pub fn start(&mut self, offset: u32) {
         self.tracks = (0..TRACKS).map(Track::new).collect();
+        self.globals = [-1; 32];
+        self.rng = self.seed;
         self.tracks[0].active = true;
         self.tracks[0].pc = offset as usize;
         self.ticks = 0;
@@ -753,10 +771,12 @@ impl<'a> Sequencer<'a> {
             if observed {
                 self.capture.seen[i].entry(pc).or_insert(self.ticks);
             }
-            let Some(ev) = SeqEvent::decode(self.data, pc, self.endian) else {
+            let Some(mut ev) = SeqEvent::decode(self.data, pc, self.endian) else {
                 self.tracks[i].stop();
                 return;
             };
+            // Arguments are read even when the command is skipped by a false compare.
+            self.resolve(i, &mut ev);
             let gated = ev.conditional && !self.tracks[i].cond;
             if !gated && ev.kind != Kind::Note {
                 if let Some(obs) = observer.as_deref_mut() {
@@ -773,6 +793,108 @@ impl<'a> Sequencer<'a> {
                 return;
             }
         }
+    }
+
+    /// The variable cell for `index`: 0–15 player, 16–31 global, 32–47 track; others have none.
+    fn var(&mut self, track: usize, index: i64) -> Option<&mut i16> {
+        match index {
+            0..32 => Some(&mut self.globals[index as usize]),
+            32..48 => Some(&mut self.tracks[track].vars[index as usize - 32]),
+            _ => None,
+        }
+    }
+
+    /// The next 16 random bits.
+    fn rand16(&mut self) -> u32 {
+        self.rng = self.rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (self.rng >> 16) & 0xffff
+    }
+
+    /// A random value in `0..=range`, or in `range..=0` when `range` is negative.
+    fn rand_var(&mut self, range: i32) -> i32 {
+        let r = self.rand16();
+        let m = range.unsigned_abs();
+        let v = (r.wrapping_mul(m.wrapping_add(1)) >> 16) as i32;
+        if range < 0 { -v } else { v }
+    }
+
+    /// A random value in `lo..=hi`, in either order.
+    fn rand_range(&mut self, lo: i32, hi: i32) -> i32 {
+        let (lo, hi) = if hi < lo { (hi, lo) } else { (lo, hi) };
+        let r = self.rand16();
+        let span = (hi.wrapping_sub(lo).wrapping_add(1)) as u32;
+        lo.wrapping_add((span.wrapping_mul(r) >> 16) as i32)
+    }
+
+    fn resolve_one(&mut self, track: usize, value: &mut i64, source: Source) {
+        match source {
+            Source::Literal => {}
+            Source::Random(max) => *value = i64::from(self.rand_range(*value as i32, max as i32)),
+            Source::Variable => *value = self.var(track, *value).map_or(0, |v| i64::from(*v)),
+        }
+    }
+
+    /// Fills in random and variable arguments, the main one first.
+    fn resolve(&mut self, track: usize, ev: &mut SeqEvent) {
+        if ev.kind == Kind::Note {
+            self.resolve_one(track, &mut ev.gate, ev.source);
+        } else {
+            self.resolve_one(track, &mut ev.value, ev.source);
+        }
+        self.resolve_one(track, &mut ev.value2, ev.source2);
+    }
+
+    fn var_math(&mut self, track: usize, ev: &SeqEvent) {
+        let a = ev.value2 as i32;
+        if self.var(track, ev.value).is_none() {
+            return;
+        }
+        let random = (ev.sub == 0x86).then(|| self.rand_var(a));
+        let Some(cell) = self.var(track, ev.value) else {
+            return;
+        };
+        let v = i32::from(*cell);
+        let v = match ev.sub {
+            0x80 => a,
+            0x81 => v.wrapping_add(a),
+            0x82 => v.wrapping_sub(a),
+            0x83 => v.wrapping_mul(a),
+            0x84 if a != 0 => v.wrapping_div(a),
+            0x85 if a >= 0 => {
+                if a < 31 {
+                    v.wrapping_shl(a as u32)
+                } else {
+                    0
+                }
+            }
+            0x85 => v >> a.unsigned_abs().min(31),
+            0x86 => random.unwrap_or(v),
+            0x87 => v & a,
+            0x88 => v | a,
+            0x89 => v ^ a,
+            0x8a => !a,
+            0x8b if a != 0 => v.wrapping_rem(a),
+            _ => v,
+        };
+        *cell = v as i16;
+    }
+
+    fn var_compare(&mut self, track: usize, ev: &SeqEvent) {
+        let a = ev.value2 as i32;
+        let Some(cell) = self.var(track, ev.value) else {
+            return;
+        };
+        let v = i32::from(*cell);
+        let flag = match ev.sub {
+            0x90 => v == a,
+            0x91 => v >= a,
+            0x92 => v > a,
+            0x93 => v <= a,
+            0x94 => v < a,
+            0x95 => v != a,
+            _ => return,
+        };
+        self.tracks[track].cond = flag;
     }
 
     /// Runs one command; returns true when the track stops parsing for this tick.
@@ -907,7 +1029,8 @@ impl<'a> Sequencer<'a> {
             }
             Kind::PortaSwitch => t.porta_on = ev.value != 0,
             Kind::PortaTime => t.porta_time = ev.value as i32,
-            Kind::VarMath | Kind::VarCompare => {}
+            Kind::VarMath => self.var_math(i, ev),
+            Kind::VarCompare => self.var_compare(i, ev),
             Kind::OpenTrack => {
                 if let Some(nt) = self.tracks.get_mut(usize::from(ev.track)) {
                     nt.active = true;
@@ -970,4 +1093,108 @@ impl<'a> Sequencer<'a> {
 
 fn sweep(s: &mut Sweep, ev: &SeqEvent) {
     s.set(ev.value as f32, ev.value2 as i32);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    fn empty_bank() -> ResolvedBank {
+        ResolvedBank {
+            waves: vec![],
+            wave_names: vec![],
+            bank_bases: vec![],
+            programs: vec![],
+        }
+    }
+
+    /// Runs `code` on track 0 until it ends and returns the player.
+    fn run<'a>(code: &'a [u8], bank: &'a ResolvedBank) -> Sequencer<'a> {
+        let mut player = Sequencer::new(code, Endian::Big, bank);
+        let mut mixer = Mixer::new(48000, 4);
+        player.start(0);
+        for _ in 0..1000 {
+            if !player.tick(&mut mixer) {
+                break;
+            }
+        }
+        player
+    }
+
+    fn math(sub: u8, var: u8, operand: i16) -> [u8; 5] {
+        let [hi, lo] = operand.to_be_bytes();
+        [0xf0, sub, var, hi, lo]
+    }
+
+    #[test]
+    fn variable_math() {
+        let bank = empty_bank();
+        let cases: [(u8, i16, i16, i16); 12] = [
+            (0x80, 0, 7, 7),
+            (0x81, 5, 3, 8),
+            (0x82, 5, 3, 2),
+            (0x83, 300, 300, 24464),
+            (0x84, 7, 2, 3),
+            (0x84, 7, 0, 7),
+            (0x85, 3, 2, 12),
+            (0x85, -16, -2, -4),
+            (0x87, 6, 3, 2),
+            (0x8a, 0, 5, -6),
+            (0x8b, -7, 3, -1),
+            (0x81, 32767, 1, -32768),
+        ];
+        for (sub, start, operand, want) in cases {
+            let mut code = Vec::new();
+            code.extend(math(0x80, 40, start));
+            code.extend(math(sub, 40, operand));
+            code.push(0xff);
+            let player = run(&code, &bank);
+            assert_eq!(
+                player.tracks[0].vars[8], want,
+                "op {sub:#x} {start} {operand}"
+            );
+        }
+    }
+
+    #[test]
+    fn variables_start_at_minus_one() {
+        let bank = empty_bank();
+        let player = run(&[0xff], &bank);
+        assert!(player.globals.iter().all(|&v| v == -1));
+    }
+
+    #[test]
+    fn compare_gates_the_next_command() {
+        let bank = empty_bank();
+        // var 0 = 3; if var 0 > 2 then wait 10; if var 0 == 2 then wait 50; fin.
+        let mut code = Vec::new();
+        code.extend(math(0x80, 0, 3));
+        code.extend(math(0x92, 0, 2));
+        code.extend([0xa2, 0x80, 10]);
+        code.extend(math(0x90, 0, 2));
+        code.extend([0xa2, 0x80, 50]);
+        code.push(0xff);
+        // Ten ticks of waiting, the tick that ends the track and the idle tick after it.
+        assert_eq!(run(&code, &bank).ticks(), 12);
+    }
+
+    #[test]
+    fn random_arguments_follow_the_seed() {
+        let bank = empty_bank();
+        // var 32 = random(10, 20); fin.
+        let code = [0xa0, 0xf0, 0x80, 32, 0, 10, 0, 20, 0xff];
+        let mut values = Vec::new();
+        for seed in [DEFAULT_SEED, 1, 2, 3] {
+            let mut player = Sequencer::new(&code, Endian::Big, &bank);
+            let mut mixer = Mixer::new(48000, 4);
+            player.set_seed(seed);
+            player.start(0);
+            player.tick(&mut mixer);
+            let v = player.tracks[0].vars[0];
+            assert!((10..=20).contains(&v), "{v}");
+            values.push(v);
+        }
+        assert!(values.iter().any(|&v| v != values[0]));
+    }
 }
