@@ -44,9 +44,7 @@ impl DspDecoder {
         self.history = history;
     }
 
-    /// Decodes `out.len()` samples starting at sample `start` of `data`.
-    ///
-    /// The history must belong to the sample just before `start`, so `start` may fall mid-frame.
+    /// Decodes `out.len()` samples from sample `start` of `data`, given the history of the sample before `start`.
     pub fn decode_into(&mut self, data: &[u8], start: usize, out: &mut [i16]) -> Result<()> {
         if out.is_empty() {
             return Ok(());

@@ -10,5 +10,6 @@ extern crate std;
 pub mod bank;
 pub mod envelope;
 mod math;
+pub mod resample;
 
 pub use bank::{BankSelection, DecodedWave, Program, Region, ResolvedBank};

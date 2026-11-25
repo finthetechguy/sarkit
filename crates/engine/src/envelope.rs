@@ -1,8 +1,4 @@
-//! The ADSR envelope, which works in tenths of a decibel and steps once per 5 ms frame.
-//!
-//! The value starts at the floor of −904 (−90.4 dB) and 0 is full level.
-//! Attack multiplies the value towards 0, decay and release subtract from it, and a
-//! voice in release is freed once the value reaches the floor.
+//! The ADSR envelope, kept in tenths of a decibel from the floor of −904 up to 0 and stepped once per 5 ms frame.
 
 use crate::math;
 
