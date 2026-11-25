@@ -4,7 +4,11 @@
 #![forbid(unsafe_code)]
 
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 pub mod bank;
+pub mod envelope;
+mod math;
 
 pub use bank::{BankSelection, DecodedWave, Program, Region, ResolvedBank};
