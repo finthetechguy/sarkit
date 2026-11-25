@@ -104,14 +104,17 @@ enum Decoder {
     Ima(ImaDecoder),
 }
 
-/// Decodes one or two channels of a stream in order, looping and seeking, without allocating after creation.
+/// Most channels a reader decodes.
+pub const MAX_CHANNELS: usize = 16;
+
+/// Decodes channels of a stream in order, looping and seeking, without allocating after creation.
 pub struct StreamReader {
     source: Box<dyn StreamSource>,
-    channels: [u8; 2],
-    count: usize,
-    decoders: [Decoder; 2],
+    channels: Vec<u8>,
+    decoders: Vec<Decoder>,
     raw: Vec<u8>,
-    pcm: [Vec<i16>; 2],
+    pcm: Vec<Vec<i16>>,
+    frame: Vec<i16>,
     block: Option<u32>,
     block_len: usize,
     pos: u32,
@@ -121,27 +124,25 @@ pub struct StreamReader {
 impl core::fmt::Debug for StreamReader {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("StreamReader")
-            .field("channels", &&self.channels[..self.count])
+            .field("channels", &self.channels)
             .field("pos", &self.pos)
             .finish_non_exhaustive()
     }
 }
 
 impl StreamReader {
-    /// A reader of `channels` (one or two channel indices) of `source`, at the start.
+    /// A reader of `channels` (1 to [`MAX_CHANNELS`] channel indices) of `source`, at the start.
     pub fn new(source: Box<dyn StreamSource>, channels: &[u8]) -> Result<Self, StreamError> {
         let info = *source.info();
         let codec =
             Codec::from_u8(info.encoding).ok_or(StreamError::UnknownCodec(info.encoding))?;
-        let count = channels.len();
-        if !(1..=2).contains(&count)
+        if !(1..=MAX_CHANNELS).contains(&channels.len())
             || channels.iter().any(|&c| c >= info.channel_count)
             || info.block_samples == 0
             || info.block_count == 0
         {
             return Err(StreamError::Invalid);
         }
-        let ch = [channels[0], channels[count - 1]];
         let decoder = |c: u8| match (codec, source.channels().get(usize::from(c))) {
             (Codec::Pcm8, _) => Ok(Decoder::Pcm8),
             (Codec::Pcm16, _) => Ok(Decoder::Pcm16(source.endian())),
@@ -160,16 +161,19 @@ impl StreamReader {
             }
             _ => Err(StreamError::Invalid),
         };
-        let decoders = [decoder(ch[0])?, decoder(ch[1])?];
+        let decoders = channels
+            .iter()
+            .map(|&c| decoder(c))
+            .collect::<Result<Vec<_>, _>>()?;
         let block_bytes = info.block_size.max(info.last_block_padded_size) as usize;
         let samples = info.block_samples as usize;
         Ok(Self {
             source,
-            channels: ch,
-            count,
+            channels: channels.to_vec(),
             decoders,
             raw: vec![0; block_bytes],
-            pcm: [vec![0; samples], vec![0; samples]],
+            pcm: vec![vec![0; samples]; channels.len()],
+            frame: vec![0; channels.len()],
             block: None,
             block_len: 0,
             pos: 0,
@@ -187,9 +191,9 @@ impl StreamReader {
         &*self.source
     }
 
-    /// Number of channels read, 1 or 2.
-    pub fn channel_count(&self) -> usize {
-        self.count
+    /// The channel indices read, in the order of each frame.
+    pub fn channels(&self) -> &[u8] {
+        &self.channels
     }
 
     /// The next sample to be read.
@@ -220,7 +224,7 @@ impl StreamReader {
 
     /// Loads `block` with the decoder state at its start.
     fn load_seek(&mut self, block: u32) -> Result<(), ()> {
-        for i in 0..self.count {
+        for i in 0..self.channels.len() {
             let c = self.channels[i];
             let entry = self.source.seek_entry(block, c);
             let start = self.start_state(c);
@@ -280,7 +284,7 @@ impl StreamReader {
             self.error = Some(FileError::Failed);
             return Err(());
         }
-        for i in 0..self.count {
+        for i in 0..self.channels.len() {
             let raw = &mut self.raw[..bytes];
             if let Err(e) = self.source.read_block(block, self.channels[i], raw) {
                 self.error = Some(e);
@@ -302,13 +306,9 @@ impl StreamReader {
         self.block_len = samples;
         Ok(())
     }
-}
 
-impl Iterator for StreamReader {
-    type Item = [i16; 2];
-
-    /// The next sample of each channel, the second equal to the first for one channel, or `None` at the end.
-    fn next(&mut self) -> Option<[i16; 2]> {
+    /// The next frame, one sample per channel in [`StreamReader::channels`] order, or `None` at the end.
+    pub fn read(&mut self) -> Option<&[i16]> {
         if self.error.is_some() {
             return None;
         }
@@ -340,7 +340,20 @@ impl Iterator for StreamReader {
             return None;
         }
         self.pos += 1;
-        Some([self.pcm[0][i], self.pcm[self.count - 1][i]])
+        for (f, pcm) in self.frame.iter_mut().zip(&self.pcm) {
+            *f = pcm[i];
+        }
+        Some(&self.frame)
+    }
+}
+
+impl Iterator for StreamReader {
+    type Item = [i16; 2];
+
+    /// The first and last channel of the next frame, which are the same sample for one channel.
+    fn next(&mut self) -> Option<[i16; 2]> {
+        let f = self.read()?;
+        Some([f[0], f[f.len() - 1]])
     }
 }
 
@@ -367,51 +380,99 @@ fn decode_pcm16(raw: &[u8], endian: Endian, out: &mut [i16]) -> bool {
     true
 }
 
-/// The channels of track `track`, or the first one or two channels if the file has no track table.
+/// The channels of track `track`, or every channel if the file has no track table.
 pub fn track_channels(source: &dyn StreamSource, track: usize) -> Option<Vec<u8>> {
     match source.tracks().get(track) {
-        Some(t) => Some(t.channels.iter().copied().take(2).collect()),
-        None if track == 0 => {
-            let n = source.info().channel_count.min(2);
-            Some((0..n).collect())
+        Some(t) => Some(t.channels.clone()),
+        None if track == 0 && source.tracks().is_empty() => {
+            Some((0..source.info().channel_count).collect())
         }
         None => None,
     }
 }
 
-/// A stream played at the output rate with linear interpolation.
+/// One stream track: which decoded channels it uses, and its level and pan.
+#[derive(Debug, Clone, PartialEq)]
+struct TrackMix {
+    channels: Vec<usize>,
+    amp: f32,
+    pan: i32,
+    user: f32,
+}
+
+/// A stream played at the output rate with linear interpolation, its tracks mixed together.
 #[derive(Debug)]
 pub(crate) struct StreamVoice {
     reader: StreamReader,
+    tracks: Vec<TrackMix>,
     ratio: f64,
     step: f64,
     phase: f64,
-    s0: [f32; 2],
-    s1: [f32; 2],
+    s0: Vec<f32>,
+    s1: Vec<f32>,
     valid: [bool; 2],
-    track_amp: f32,
-    track_pan: i32,
-    gains: [(f32, f32); 2],
+    gains: Vec<(f32, f32)>,
+    mix: SoundMix,
 }
 
 impl StreamVoice {
-    /// Plays `reader` at an output rate of `sample_rate` with track volume and pan from 0 to 127.
-    pub(crate) fn new(mut reader: StreamReader, sample_rate: u32, volume: u8, pan: u8) -> Self {
+    /// Plays the tracks of `source` whose bits are set in `mask` at an output rate of `sample_rate`.
+    pub(crate) fn new(
+        source: Box<dyn StreamSource>,
+        mask: u32,
+        sample_rate: u32,
+    ) -> Result<Self, StreamError> {
+        let count = source.tracks().len().max(1);
+        let mut wanted: Vec<(Vec<u8>, u8, u8)> = Vec::new();
+        for t in (0..count.min(32)).filter(|t| mask & (1 << t) != 0) {
+            let channels = track_channels(&*source, t).ok_or(StreamError::Invalid)?;
+            let (volume, pan) = source
+                .tracks()
+                .get(t)
+                .map_or((127, 64), |t| (t.volume, t.pan));
+            wanted.push((channels, volume, pan));
+        }
+        let mut used: Vec<u8> = wanted.iter().flat_map(|w| w.0.iter().copied()).collect();
+        used.sort_unstable();
+        used.dedup();
+        if used.is_empty() {
+            return Err(StreamError::Invalid);
+        }
+        let tracks = wanted
+            .iter()
+            .map(|(channels, volume, pan)| TrackMix {
+                channels: channels
+                    .iter()
+                    .filter_map(|c| used.iter().position(|u| u == c))
+                    .collect(),
+                amp: f32::from(*volume) / 127.0,
+                pan: i32::from(*pan) - 64,
+                user: 1.0,
+            })
+            .collect();
+        let reader = StreamReader::new(source, &used)?;
         let ratio = f64::from(reader.info().sample_rate) / f64::from(sample_rate.max(1));
-        let mut fetch = || reader.next().map(scale);
-        let (a, b) = (fetch(), fetch());
-        Self {
+        let n = used.len();
+        let mut voice = Self {
             reader,
+            tracks,
             ratio,
             step: ratio,
             phase: 0.0,
-            s0: a.unwrap_or_default(),
-            s1: b.unwrap_or_default(),
-            valid: [a.is_some(), b.is_some()],
-            track_amp: f32::from(volume) / 127.0,
-            track_pan: i32::from(pan) - 64,
-            gains: [(0.0, 0.0); 2],
-        }
+            s0: vec![0.0; n],
+            s1: vec![0.0; n],
+            valid: [false; 2],
+            gains: vec![(0.0, 0.0); n],
+            mix: SoundMix::default(),
+        };
+        voice.restart();
+        Ok(voice)
+    }
+
+    fn restart(&mut self) {
+        self.valid[0] = fetch(&mut self.reader, &mut self.s0);
+        self.valid[1] = fetch(&mut self.reader, &mut self.s1);
+        self.phase = 0.0;
     }
 
     /// The reader, for its position and errors.
@@ -422,27 +483,41 @@ impl StreamVoice {
     /// Moves playback to `sample`.
     pub(crate) fn seek(&mut self, sample: u32) {
         self.reader.seek(sample);
-        let a = self.reader.next().map(scale);
-        let b = self.reader.next().map(scale);
-        self.s0 = a.unwrap_or_default();
-        self.s1 = b.unwrap_or_default();
-        self.valid = [a.is_some(), b.is_some()];
-        self.phase = 0.0;
+        self.restart();
+    }
+
+    /// Sets a linear volume on the tracks whose bits are set in `tracks`.
+    pub(crate) fn set_track_volume(&mut self, tracks: u32, volume: f32) {
+        for (i, t) in self.tracks.iter_mut().enumerate() {
+            if i < 32 && tracks & (1 << i) != 0 {
+                t.user = volume.max(0.0);
+            }
+        }
+        let mix = self.mix;
+        self.apply(&mix);
     }
 
     /// Applies the sound's mix: gain, pitch and pan.
     pub(crate) fn apply(&mut self, mix: &SoundMix) {
+        self.mix = *mix;
         self.step = self.ratio * mix.pitch;
-        let amp = self.track_amp * mix.gain;
-        let shift = self.track_pan + mix.pan;
-        if self.reader.channel_count() == 1 {
-            let g = pan_gains(amp, (64 + shift).clamp(0, 127) as f32);
-            self.gains = [g, (0.0, 0.0)];
-        } else {
-            self.gains = [
-                pan_gains(amp, shift.clamp(0, 127) as f32),
-                pan_gains(amp, (127 + shift).clamp(0, 127) as f32),
-            ];
+        self.gains.fill((0.0, 0.0));
+        for t in &self.tracks {
+            let amp = t.amp * t.user * mix.gain;
+            let shift = t.pan + mix.pan;
+            let mut add = |c: usize, pan: i32| {
+                let (l, r) = pan_gains(amp, pan.clamp(0, 127) as f32);
+                self.gains[c].0 += l;
+                self.gains[c].1 += r;
+            };
+            match t.channels[..] {
+                [] => {}
+                [c] => add(c, 64 + shift),
+                [l, r, ..] => {
+                    add(l, shift);
+                    add(r, 127 + shift);
+                }
+            }
         }
     }
 
@@ -453,29 +528,39 @@ impl StreamVoice {
 
     /// Adds the stream into interleaved stereo `out`.
     pub(crate) fn render(&mut self, out: &mut [f32]) {
-        let [(l0, r0), (l1, r1)] = self.gains;
         for frame in out.chunks_exact_mut(2) {
             while self.phase >= 1.0 {
-                self.s0 = self.s1;
+                core::mem::swap(&mut self.s0, &mut self.s1);
                 self.valid[0] = self.valid[1];
-                let next = self.reader.next().map(scale);
-                self.s1 = next.unwrap_or_default();
-                self.valid[1] = next.is_some();
+                self.valid[1] = fetch(&mut self.reader, &mut self.s1);
                 self.phase -= 1.0;
             }
             if !self.valid[0] {
                 return;
             }
             let t = self.phase as f32;
-            let a = self.s0[0] + (self.s1[0] - self.s0[0]) * t;
-            let b = self.s0[1] + (self.s1[1] - self.s0[1]) * t;
-            frame[0] += a * l0 + b * l1;
-            frame[1] += a * r0 + b * r1;
+            for ((a, b), (gl, gr)) in self.s0.iter().zip(&self.s1).zip(&self.gains) {
+                let v = a + (b - a) * t;
+                frame[0] += v * gl;
+                frame[1] += v * gr;
+            }
             self.phase += self.step;
         }
     }
 }
 
-fn scale(s: [i16; 2]) -> [f32; 2] {
-    [f32::from(s[0]) / 32768.0, f32::from(s[1]) / 32768.0]
+/// Reads the next frame into `out` as floats; returns false at the end, leaving silence.
+fn fetch(reader: &mut StreamReader, out: &mut [f32]) -> bool {
+    match reader.read() {
+        Some(f) => {
+            for (o, &s) in out.iter_mut().zip(f) {
+                *o = f32::from(s) / 32768.0;
+            }
+            true
+        }
+        None => {
+            out.fill(0.0);
+            false
+        }
+    }
 }

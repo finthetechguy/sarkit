@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use core::borrow::Borrow;
 use core::fmt;
 
+use sarkit_format::sar::info::{SoundDetail, SoundInfo};
 use sarkit_format::seq::Sequence;
 use sarkit_format::{ItemId, SoundArchive, SoundKind, Stream};
 
@@ -17,9 +18,7 @@ use crate::render::RenderError;
 use crate::resample::Interpolation;
 use crate::seq::{DEFAULT_SEED, Sequencer, Stats, TrackMute, note_mask_from_track_mask};
 use crate::source::{FileSource, LoadError, load_file};
-use crate::stream::{
-    MemoryStream, StreamError, StreamReader, StreamSource, StreamVoice, track_channels,
-};
+use crate::stream::{MemoryStream, StreamSource, StreamVoice};
 
 /// Default number of sounds that can play at once.
 pub const DEFAULT_SOUNDS: usize = 16;
@@ -103,7 +102,7 @@ pub enum SoundState {
 /// Options of one [`Engine::play_with`] call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PlayOptions {
-    /// Tracks allowed to play notes, or `None` for the sound's own track mask.
+    /// Tracks allowed to play, where bit `n` is track `n`, or `None` for the sound's own track mask.
     pub note_mask: Option<u32>,
     /// Fade-in length in milliseconds.
     pub fade_in_ms: u32,
@@ -313,6 +312,13 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                     Err(e) => return Err(RenderError::External(e)),
                 };
                 let stream = Stream::from_bytes(&bytes).map_err(RenderError::StreamFile)?;
+                let mask = options
+                    .note_mask
+                    .unwrap_or_else(|| stream_track_mask(sound));
+                let options = PlayOptions {
+                    note_mask: Some(mask),
+                    ..options
+                };
                 return self.play_stream(Box::new(MemoryStream::new(stream)), options);
             }
             _ => return Err(RenderError::NotSequence(index)),
@@ -345,20 +351,15 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         self.start(Body::Seq(seq), options)
     }
 
-    /// Plays track 0 of a stream file from `source`, which need not belong to the archive.
+    /// Plays a stream file from `source`, which need not belong to the archive; every track plays unless `options` gives a mask.
     pub fn play_stream(
         &mut self,
         source: Box<dyn StreamSource>,
         options: PlayOptions,
     ) -> Result<Handle, RenderError> {
-        let channels =
-            track_channels(&*source, 0).ok_or(RenderError::Stream(StreamError::Invalid))?;
-        let (volume, pan) = source
-            .tracks()
-            .first()
-            .map_or((127, 64), |t| (t.volume, t.pan));
-        let reader = StreamReader::new(source, &channels).map_err(RenderError::Stream)?;
-        let voice = StreamVoice::new(reader, self.config.sample_rate, volume, pan);
+        let mask = options.note_mask.unwrap_or(u32::MAX);
+        let voice =
+            StreamVoice::new(source, mask, self.config.sample_rate).map_err(RenderError::Stream)?;
         self.start(Body::Stream(voice), options)
     }
 
@@ -535,16 +536,22 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             .filter(|s| s.generation == h.generation())
             .and_then(|s| s.sound.as_mut())
         {
-            if let Some(seq) = a.seq_mut() {
-                seq.set_track_mute(tracks, mute, mixer);
+            match &mut a.body {
+                Body::Seq(seq) => seq.set_track_mute(tracks, mute, mixer),
+                Body::Stream(v) => {
+                    let level = if mute == TrackMute::Off { 1.0 } else { 0.0 };
+                    v.set_track_volume(tracks, level);
+                }
             }
         }
     }
 
     /// Sets a linear volume on the tracks of `h` whose bits are set in `tracks`.
     pub fn set_track_volume(&mut self, h: Handle, tracks: u32, volume: f32) {
-        if let Some(seq) = self.active_mut(h).and_then(Active::seq_mut) {
-            seq.set_track_volume(tracks, volume);
+        match self.active_mut(h).map(|a| &mut a.body) {
+            Some(Body::Seq(seq)) => seq.set_track_volume(tracks, volume),
+            Some(Body::Stream(v)) => v.set_track_volume(tracks, volume),
+            None => {}
         }
     }
 
@@ -738,5 +745,15 @@ fn apply_mix(mixer: &mut Mixer, slot: usize, a: &mut Active) {
     mixer.set_mix(slot, mix);
     if let Body::Stream(v) = &mut a.body {
         v.apply(&mix);
+    }
+}
+
+/// The tracks a stream sound plays, from its archive settings; every track if they are missing.
+fn stream_track_mask(sound: &SoundInfo) -> u32 {
+    match &sound.detail {
+        SoundDetail::Stream(raw) if raw.len() >= 2 => {
+            u32::from(u16::from_le_bytes([raw[0], raw[1]]))
+        }
+        _ => u32::MAX,
     }
 }

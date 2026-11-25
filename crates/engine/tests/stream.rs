@@ -132,3 +132,128 @@ fn engine_plays_a_looping_stream_without_clicks() {
     e.stop(h, 0);
     assert!(!e.is_active(h));
 }
+
+const MULTI_LEN: usize = 4000;
+
+/// A PCM16 stream of three one-channel tracks, each a different tone, panned left, centre and right.
+fn three_tracks() -> Stream {
+    use sarkit_format::stm::Track;
+    let mut s = stream(0);
+    let channel = |period: usize| -> Vec<u8> {
+        let mut bytes: Vec<u8> = (0..MULTI_LEN)
+            .flat_map(|i| {
+                let v: i16 = if (i / period) % 2 == 0 { 6000 } else { -6000 };
+                v.to_le_bytes()
+            })
+            .collect();
+        bytes.resize(bytes.len().next_multiple_of(0x20), 0);
+        bytes
+    };
+    let size = (MULTI_LEN * 2) as u32;
+    let padded = size.next_multiple_of(0x20);
+    let mut data = vec![0; 0x20];
+    for period in [7, 19, 53] {
+        data.extend(channel(period));
+    }
+    let info = &mut s.info;
+    info.encoding = 1;
+    info.loop_flag = 0;
+    info.channel_count = 3;
+    info.loop_start = 0;
+    info.loop_end = MULTI_LEN as u32;
+    info.block_count = 1;
+    info.block_size = padded;
+    info.block_samples = MULTI_LEN as u32;
+    info.last_block_size = size;
+    info.last_block_samples = MULTI_LEN as u32;
+    info.last_block_padded_size = padded;
+    info.seek_size = 0;
+    info.sample_offset = 0x20;
+    let track = |volume, pan, c| Track {
+        volume,
+        pan,
+        reserved: 0,
+        channels: vec![c],
+    };
+    s.tracks = Some(vec![track(127, 0, 0), track(100, 64, 1), track(60, 127, 2)]);
+    s.channels = vec![AdpcmInfo::None { type_id: 0 }; 3];
+    s.seek = Vec::new();
+    s.data = data;
+    s
+}
+
+fn play_multi(mask: Option<u32>, mute: u32) -> Vec<f32> {
+    let s = three_tracks();
+    let ar = SoundArchive::from_bytes(&fixture("synthetic.bcsar")).unwrap();
+    let config = EngineConfig {
+        sample_rate: s.info.sample_rate,
+        master: None,
+        ..EngineConfig::default()
+    };
+    let mut e = Engine::new(ar, config);
+    let options = PlayOptions {
+        note_mask: mask,
+        ..PlayOptions::default()
+    };
+    let h = e
+        .play_stream(Box::new(MemoryStream::new(s)), options)
+        .unwrap();
+    e.set_track_mute(h, mute, sarkit_engine::TrackMute::Stop);
+    let mut out = vec![0.0; MULTI_LEN * 2];
+    e.render(&mut out);
+    out
+}
+
+#[test]
+fn three_track_stream_mixes_and_mutes_per_track() {
+    let all = play_multi(None, 0);
+    let single: Vec<Vec<f32>> = (0..3).map(|t| play_multi(Some(1 << t), 0)).collect();
+    // Track 0 is hard left and track 2 hard right; track 1 is near the centre.
+    assert!(single[0].iter().skip(1).step_by(2).all(|&r| r.abs() < 1e-6));
+    assert!(single[2].iter().step_by(2).all(|&l| l.abs() < 1e-6));
+    let level = |b: &[f32]| b.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    let full = 6000.0 / 32768.0 * EngineConfig::default().master_gain;
+    assert!((level(&single[0]) - full).abs() < 1e-4);
+    assert!((level(&single[2]) - full * 60.0 / 127.0).abs() < 1e-4);
+    for (k, &v) in all.iter().enumerate() {
+        let sum: f32 = single.iter().map(|s| s[k]).sum();
+        assert!((v - sum).abs() < 1e-6, "sample {k}");
+    }
+    for t in 0..3 {
+        let muted = play_multi(None, 1 << t);
+        for (k, &v) in muted.iter().enumerate() {
+            let rest: f32 = (0..3).filter(|&o| o != t).map(|o| single[o][k]).sum();
+            assert!((v - rest).abs() < 1e-6, "mute {t} sample {k}");
+        }
+    }
+}
+
+#[test]
+fn archive_track_allocation_picks_the_tracks() {
+    let dir = sarkit_testkit::require_corpus!();
+    let ar = SoundArchive::from_bytes(&std::fs::read(dir.join("TetrisAxis/simple.bcsar")).unwrap())
+        .unwrap();
+    let s = three_tracks();
+    let bytes = s.to_bytes().unwrap();
+    let render = |name: &str, path: &str| {
+        let mut files = sarkit_engine::MemorySource::new();
+        files.insert(path, bytes.clone());
+        let config = EngineConfig {
+            sample_rate: s.info.sample_rate,
+            master: None,
+            ..EngineConfig::default()
+        };
+        let mut e = Engine::new(&ar, config);
+        e.set_file_source(Box::new(files));
+        let (index, _) = e.archive().sound_by_name(name).unwrap();
+        e.play(index).unwrap();
+        let mut out = vec![0.0; MULTI_LEN * 2];
+        e.render(&mut out);
+        out
+    };
+    // `STRM_MARIOKART` allocates track 0 only and `STRM_MULTI_TRACK` tracks 0 to 2.
+    let kart = render("STRM_MARIOKART", "stream/STRM_MARIOKART.bcstm");
+    let multi = render("STRM_MULTI_TRACK", "stream/STRM_MULTI_TRACK.bcstm");
+    assert_eq!(kart, play_multi(Some(1), 0));
+    assert_eq!(multi, play_multi(Some(7), 0));
+}
