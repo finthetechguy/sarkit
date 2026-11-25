@@ -16,6 +16,7 @@ use crate::seq::{DEFAULT_SEED, Stats};
 use crate::source::{FileSource, LoadError};
 use crate::stream::StreamError;
 use crate::voice::Note;
+use crate::wave::WaveSoundError;
 
 /// Settings of an offline render.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -127,6 +128,8 @@ pub enum RenderError {
     StreamFile(sarkit_format::Error),
     /// The stream cannot be played.
     Stream(StreamError),
+    /// The wave sound cannot be played.
+    WaveSound(WaveSoundError),
 }
 
 impl fmt::Display for RenderError {
@@ -141,6 +144,7 @@ impl fmt::Display for RenderError {
             RenderError::External(e) => write!(f, "{e}"),
             RenderError::StreamFile(e) => write!(f, "stream file: {e}"),
             RenderError::Stream(e) => write!(f, "{e}"),
+            RenderError::WaveSound(e) => write!(f, "{e}"),
         }
     }
 }

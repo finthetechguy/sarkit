@@ -59,14 +59,19 @@ pub struct DecodedWave {
 impl DecodedWave {
     /// Decodes channel 0 of a wave file, or returns `None` if it has no usable channel.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
+        Self::decode_channel(bytes, 0)
+    }
+
+    /// Decodes channel `channel` of a wave file, or `None` if it has no such channel or cannot be decoded.
+    pub fn decode_channel(bytes: &[u8], channel: usize) -> Option<Self> {
         let wave = Wave::from_bytes(bytes).ok()?;
         let count = wave.loop_end as usize;
-        let data = wave.samples(0)?;
+        let data = wave.samples(channel)?;
         let order = match wave.header.endian {
             Endian::Little => ByteOrder::Little,
             Endian::Big => ByteOrder::Big,
         };
-        let samples = match (wave.codec()?, wave.channels[0].adpcm) {
+        let samples = match (wave.codec()?, wave.channels.get(channel)?.adpcm) {
             (Codec::Pcm8, _) => pcm::decode_pcm8(data, count),
             (Codec::Pcm16, _) => pcm::decode_pcm16(data, order, count),
             (Codec::DspAdpcm, AdpcmInfo::Dsp(info)) => {

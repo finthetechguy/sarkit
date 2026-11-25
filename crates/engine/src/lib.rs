@@ -20,6 +20,7 @@ pub mod seq;
 pub mod source;
 pub mod stream;
 pub mod voice;
+pub mod wave;
 
 pub use bank::{BankSelection, DecodedWave, Program, Region, ResolvedBank};
 pub use engine::{Engine, EngineConfig, Handle, PlayOptions, SoundState};

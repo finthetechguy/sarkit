@@ -19,6 +19,7 @@ use crate::resample::Interpolation;
 use crate::seq::{DEFAULT_SEED, Sequencer, Stats, TrackMute, note_mask_from_track_mask};
 use crate::source::{FileSource, LoadError, load_file};
 use crate::stream::{MemoryStream, StreamSource, StreamVoice};
+use crate::wave::WavePlayer;
 
 /// Default number of sounds that can play at once.
 pub const DEFAULT_SOUNDS: usize = 16;
@@ -143,6 +144,7 @@ type Seq = Sequencer<Vec<u8>, Arc<ResolvedBank>>;
 enum Body {
     Seq(Seq),
     Stream(StreamVoice),
+    Wave(WavePlayer),
 }
 
 #[derive(Debug)]
@@ -187,6 +189,15 @@ impl Active {
     fn seq(&self) -> Option<&Seq> {
         match &self.body {
             Body::Seq(s) => Some(s),
+            Body::Stream(_) | Body::Wave(_) => None,
+        }
+    }
+
+    /// The bank the sound's voices read waves from.
+    fn bank(&self) -> Option<&ResolvedBank> {
+        match &self.body {
+            Body::Seq(s) => Some(s.bank()),
+            Body::Wave(w) => Some(w.bank()),
             Body::Stream(_) => None,
         }
     }
@@ -194,7 +205,7 @@ impl Active {
     fn seq_mut(&mut self) -> Option<&mut Seq> {
         match &mut self.body {
             Body::Seq(s) => Some(s),
-            Body::Stream(_) => None,
+            Body::Stream(_) | Body::Wave(_) => None,
         }
     }
 
@@ -203,10 +214,18 @@ impl Active {
         self.seq().map(|s| (s.tempo(), *s.stats()))
     }
 
+    /// Pitch ratio of the sound itself, before the handle's pitch.
+    fn base_pitch(&self) -> f64 {
+        match &self.body {
+            Body::Wave(w) => f64::from(w.pitch()),
+            Body::Seq(_) | Body::Stream(_) => 1.0,
+        }
+    }
+
     fn mix(&self) -> SoundMix {
         SoundMix {
             gain: self.volume * self.fade.value,
-            pitch: f64::from(self.pitch),
+            pitch: f64::from(self.pitch) * self.base_pitch(),
             pan: math::roundf(self.pan.clamp(-1.0, 1.0) * 64.0) as i32,
             paused: self.paused,
         }
@@ -321,7 +340,17 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                 };
                 return self.play_stream(Box::new(MemoryStream::new(stream)), options);
             }
-            _ => return Err(RenderError::NotSequence(index)),
+            SoundKind::Wave => {
+                let files = self
+                    .files
+                    .0
+                    .as_deref_mut()
+                    .map(|f| f as &mut dyn FileSource);
+                let rate = self.config.sample_rate;
+                let player = WavePlayer::load(archive, index, files, rate)
+                    .map_err(RenderError::WaveSound)?;
+                return self.start(Body::Wave(player), options);
+            }
         }
         let info = archive
             .sequence(index)
@@ -513,7 +542,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
     pub fn stream_position(&self, h: Handle) -> Option<u32> {
         match &self.active(h)?.body {
             Body::Stream(v) => Some(v.reader().position()),
-            Body::Seq(_) => None,
+            Body::Seq(_) | Body::Wave(_) => None,
         }
     }
 
@@ -542,6 +571,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                     let level = if mute == TrackMute::Off { 1.0 } else { 0.0 };
                     v.set_track_volume(tracks, level);
                 }
+                Body::Wave(_) => {}
             }
         }
     }
@@ -551,7 +581,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         match self.active_mut(h).map(|a| &mut a.body) {
             Some(Body::Seq(seq)) => seq.set_track_volume(tracks, volume),
             Some(Body::Stream(v)) => v.set_track_volume(tracks, volume),
-            None => {}
+            Some(Body::Wave(_)) | None => {}
         }
     }
 
@@ -652,6 +682,13 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                     ended = v.ended();
                     a.countdown = usize::MAX;
                 }
+                Body::Wave(w) => {
+                    self.mixer.set_owner(i);
+                    w.step(&mut self.mixer);
+                    self.peak_voices = self.peak_voices.max(self.mixer.active_voices());
+                    ended = w.all_started() && self.mixer.owner_voices(i) == 0;
+                    a.countdown = w.frames_to_next();
+                }
                 Body::Seq(seq) => {
                     while a.countdown == 0 {
                         if a.started {
@@ -711,12 +748,13 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             }
         }
         let slots = &self.slots;
-        self.mixer.render_with(
-            |owner| slots[owner].sound.as_ref()?.seq().map(|s| s.bank()),
-            out,
-        );
+        self.mixer
+            .render_with(|owner| slots[owner].sound.as_ref()?.bank(), out);
         for a in self.slots.iter_mut().filter_map(|s| s.sound.as_mut()) {
             if !a.paused {
+                if let Body::Wave(w) = &mut a.body {
+                    w.advance(n);
+                }
                 a.countdown = a.countdown.saturating_sub(n);
                 a.fade.clock = a.fade.clock.saturating_sub(n);
             }
@@ -733,8 +771,23 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             self.mix(&mut out[pos * 2..(pos + n) * 2]);
             pos += n;
         }
+        self.reap();
         if let Some(mode) = self.config.master {
             master::apply(out, mode, self.config.sample_rate);
+        }
+    }
+
+    /// Ends wave sounds and streams that have finished, so their state is current between renders.
+    fn reap(&mut self) {
+        for i in 0..self.slots.len() {
+            let done = match self.slots[i].sound.as_ref().map(|a| &a.body) {
+                Some(Body::Stream(v)) => v.ended(),
+                Some(Body::Wave(w)) => w.all_started() && self.mixer.owner_voices(i) == 0,
+                Some(Body::Seq(_)) | None => false,
+            };
+            if done {
+                self.end(i);
+            }
         }
     }
 }
