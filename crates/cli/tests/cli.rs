@@ -234,3 +234,42 @@ fn synthetic_sequence(path: &str) -> String {
         .unwrap()
         .to_string()
 }
+
+#[test]
+fn export_writes_midi_and_soundfont() {
+    let path = fixture();
+    let path = path.to_str().unwrap();
+    let sound = synthetic_sequence(path);
+    let base = temp_wav("export");
+    let base_s = base.to_str().unwrap();
+    let (ok, text, err) = run(&["export", path, &sound, "-o", base_s]);
+    assert!(ok, "{err}");
+    assert!(
+        text.contains("format 0") && text.contains("presets"),
+        "{text}"
+    );
+    let mid = std::fs::read(format!("{base_s}.mid")).unwrap();
+    let sf2 = std::fs::read(format!("{base_s}.sf2")).unwrap();
+    assert_eq!(&mid[..4], b"MThd");
+    assert_eq!((&sf2[..4], &sf2[8..12]), (&b"RIFF"[..], &b"sfbk"[..]));
+
+    let only = temp_wav("only.mid");
+    let only_s = only.to_str().unwrap();
+    let (ok, _, err) = run(&[
+        "export",
+        path,
+        &sound,
+        "--midi",
+        only_s,
+        "--midi-format",
+        "1",
+        "--pure",
+    ]);
+    assert!(ok, "{err}");
+    assert_eq!(&std::fs::read(&only).unwrap()[8..10], &[0, 1]);
+
+    let (ok, _, err) = run(&["export", path, &sound]);
+    assert!(!ok && err.contains("nothing to write"), "{err}");
+    let (ok, _, _) = run(&["export", path, &sound, "-o", base_s, "--midi-format", "2"]);
+    assert!(!ok);
+}

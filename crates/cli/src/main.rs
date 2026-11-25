@@ -4,6 +4,7 @@
 
 mod census;
 mod disasm;
+mod export;
 mod extract;
 mod play;
 mod render;
@@ -71,6 +72,15 @@ enum Cmd {
         /// Seed of random arguments, such as `42` or `0x1234`, or `time` for a new one each run.
         #[arg(long)]
         seed: Option<render::Seed>,
+    },
+    /// Export a sequence sound as MIDI, and its banks as a matching SoundFont.
+    Export {
+        /// The `.bcsar` file.
+        archive: PathBuf,
+        /// Name of a sequence sound.
+        sound: String,
+        #[command(flatten)]
+        options: export::Options,
     },
     /// Play a sequence sound on the default audio device until it ends or Ctrl-C is pressed.
     Play {
@@ -167,6 +177,15 @@ fn run(cli: Cli) -> Result<(), String> {
         emit(&render::run(&open(archive)?, sound, output, tracks, *seed)?);
         return Ok(());
     }
+    if let Cmd::Export {
+        archive,
+        sound,
+        options,
+    } = &cli.command
+    {
+        emit(&export::run(&open(archive)?, archive, sound, options)?);
+        return Ok(());
+    }
     if let Cmd::Play {
         archive,
         sound,
@@ -207,6 +226,7 @@ fn run(cli: Cli) -> Result<(), String> {
         | Cmd::Census { .. }
         | Cmd::Render { .. }
         | Cmd::Play { .. }
+        | Cmd::Export { .. }
         | Cmd::Testnote { .. } => {
             unreachable!("handled above")
         }
@@ -222,6 +242,7 @@ fn run(cli: Cli) -> Result<(), String> {
         | Cmd::Census { .. }
         | Cmd::Render { .. }
         | Cmd::Play { .. }
+        | Cmd::Export { .. }
         | Cmd::Testnote { .. } => {
             unreachable!("handled above")
         }
