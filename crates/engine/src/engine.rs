@@ -13,7 +13,7 @@ use crate::math;
 use crate::mixer::{DEFAULT_MASTER_GAIN, DEFAULT_VOICES, Mixer, SoundMix};
 use crate::render::RenderError;
 use crate::resample::Interpolation;
-use crate::seq::{DEFAULT_SEED, Sequencer, Stats, note_mask_from_track_mask};
+use crate::seq::{DEFAULT_SEED, Sequencer, Stats, TrackMute, note_mask_from_track_mask};
 
 /// Default number of sounds that can play at once.
 pub const DEFAULT_SOUNDS: usize = 16;
@@ -143,6 +143,7 @@ struct Active {
     volume: f32,
     pitch: f32,
     pan: f32,
+    tempo_ratio: f64,
     fade: Fade,
 }
 
@@ -172,6 +173,7 @@ pub struct Engine<A = SoundArchive> {
     mixer: Mixer,
     slots: Vec<Slot>,
     banks: Vec<(Vec<ItemId>, Arc<ResolvedBank>)>,
+    globals: [i16; 16],
     peak_voices: usize,
 }
 
@@ -196,6 +198,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             mixer,
             slots,
             banks: Vec::new(),
+            globals: [-1; 16],
             peak_voices: 0,
         }
     }
@@ -259,6 +262,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             volume: 1.0,
             pitch: 1.0,
             pan: 0.0,
+            tempo_ratio: 1.0,
             fade,
         };
         self.mixer.kill(slot);
@@ -390,6 +394,74 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         self.update(h, |a| a.pan = pan);
     }
 
+    /// Ticks the sequence of `h` has played so far.
+    pub fn ticks(&self, h: Handle) -> Option<i64> {
+        Some(self.active(h)?.seq.ticks())
+    }
+
+    /// Sets how fast the sequence of `h` runs, where 2 is twice as fast.
+    pub fn set_tempo_ratio(&mut self, h: Handle, ratio: f32) {
+        self.update(h, |a| a.tempo_ratio = f64::from(ratio.max(0.01)));
+    }
+
+    /// Mutes or unmutes the tracks of `h` whose bits are set in `tracks`, where bit `n` is track `n`.
+    pub fn set_track_mute(&mut self, h: Handle, tracks: u32, mute: TrackMute) {
+        let mixer = &mut self.mixer;
+        mixer.set_owner(h.slot());
+        let s = self.slots.get_mut(h.slot());
+        if let Some(a) = s
+            .filter(|s| s.generation == h.generation())
+            .and_then(|s| s.sound.as_mut())
+        {
+            a.seq.set_track_mute(tracks, mute, mixer);
+        }
+    }
+
+    /// Sets a linear volume on the tracks of `h` whose bits are set in `tracks`.
+    pub fn set_track_volume(&mut self, h: Handle, tracks: u32, volume: f32) {
+        if let Some(a) = self.active_mut(h) {
+            a.seq.set_track_volume(tracks, volume);
+        }
+    }
+
+    /// Player variable `index` (0 to 15) of the sequence of `h`.
+    pub fn variable(&self, h: Handle, index: usize) -> Option<i16> {
+        self.active(h)?.seq.variable(index)
+    }
+
+    /// Sets player variable `index` (0 to 15) of the sequence of `h`; returns false if there is no such variable.
+    pub fn set_variable(&mut self, h: Handle, index: usize, value: i16) -> bool {
+        self.active_mut(h)
+            .is_some_and(|a| a.seq.set_variable(index, value))
+    }
+
+    /// Variable `index` (0 to 15) of `track` in the sequence of `h`.
+    pub fn track_variable(&self, h: Handle, track: usize, index: usize) -> Option<i16> {
+        self.active(h)?.seq.track_variable(track, index)
+    }
+
+    /// Sets variable `index` (0 to 15) of `track` in the sequence of `h`; returns false if there is no such variable.
+    pub fn set_track_variable(
+        &mut self,
+        h: Handle,
+        track: usize,
+        index: usize,
+        value: i16,
+    ) -> bool {
+        self.active_mut(h)
+            .is_some_and(|a| a.seq.set_track_variable(track, index, value))
+    }
+
+    /// Global variable `index` (0 to 15), shared by every sequence.
+    pub fn global_variable(&self, index: usize) -> Option<i16> {
+        self.globals.get(index).copied()
+    }
+
+    /// Sets global variable `index` (0 to 15); returns false if there is no such variable.
+    pub fn set_global_variable(&mut self, index: usize, value: i16) -> bool {
+        self.globals.get_mut(index).map(|v| *v = value).is_some()
+    }
+
     /// Tempo of the sequence of `h` in beats per minute, also after it has stopped until its slot is reused.
     pub fn tempo(&self, h: Handle) -> Option<i32> {
         self.sequence_info(h).map(|(t, _)| t)
@@ -455,12 +527,14 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                     }
                 }
                 self.mixer.set_owner(i);
+                *a.seq.globals_mut() = self.globals;
                 a.last_any = a.seq.tick(&mut self.mixer);
+                self.globals = *a.seq.globals();
                 a.started = true;
                 self.peak_voices = self.peak_voices.max(self.mixer.active_voices());
                 // A tempo of 0 counts as 1 so a tick never lasts forever.
                 let bpm = f64::from(a.seq.tempo()).max(1.0);
-                a.accum += rate * 60.0 / (bpm * f64::from(a.seq.timebase()));
+                a.accum += rate * 60.0 / (bpm * f64::from(a.seq.timebase()) * a.tempo_ratio);
                 let n = a.accum as usize;
                 a.accum -= n as f64;
                 a.countdown = n;

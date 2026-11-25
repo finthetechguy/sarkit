@@ -1,6 +1,6 @@
 //! Runtime engine behaviour on the synthetic archive; needs no corpus.
 
-use sarkit_engine::{Engine, EngineConfig, Handle, PlayOptions, SoundState};
+use sarkit_engine::{Engine, EngineConfig, Handle, PlayOptions, SoundState, TrackMute};
 use sarkit_format::SoundArchive;
 
 fn archive() -> SoundArchive {
@@ -162,4 +162,56 @@ fn reused_slot_does_not_answer_old_handle() {
     assert_eq!(e.state(a), SoundState::Stopped);
     assert_eq!(e.state(b), SoundState::Playing);
     assert_eq!(Handle::from_raw(b.to_raw()), b);
+}
+
+#[test]
+fn tempo_ratio_two_halves_the_length() {
+    let mut e = engine();
+    let normal = e.play(0).unwrap();
+    let fast = e.play(0).unwrap();
+    e.set_tempo_ratio(fast, 2.0);
+    // 120 BPM at 48 ticks per beat is 96 ticks a second.
+    render(&mut e, 24000);
+    assert_eq!(e.ticks(normal), Some(48));
+    assert_eq!(e.ticks(fast), Some(96));
+    // The 240-tick sequence is over for the fast copy after 1.25 s.
+    render(&mut e, 72000);
+    assert!(e.ticks(fast).is_none_or(|t| t >= 240));
+    assert_eq!(e.ticks(normal), Some(192));
+}
+
+#[test]
+fn muted_tracks_and_zero_track_volume_are_silent() {
+    for mute in [TrackMute::NoStop, TrackMute::Release, TrackMute::Stop] {
+        let mut e = engine();
+        let h = e.play(0).unwrap();
+        e.set_track_mute(h, u32::MAX, mute);
+        assert_eq!(peak(&render(&mut e, 24000)), 0.0, "{mute:?}");
+    }
+    let mut e = engine();
+    let h = e.play(0).unwrap();
+    e.set_track_mute(h, u32::MAX, TrackMute::NoStop);
+    e.set_track_mute(h, u32::MAX, TrackMute::Off);
+    assert!(peak(&render(&mut e, 24000)) > 0.01);
+
+    let mut e = engine();
+    let h = e.play(0).unwrap();
+    e.set_track_volume(h, u32::MAX, 0.0);
+    assert_eq!(peak(&render(&mut e, 24000)), 0.0);
+}
+
+#[test]
+fn variables_read_back() {
+    let mut e = engine();
+    let h = e.play(0).unwrap();
+    assert_eq!(e.variable(h, 3), Some(-1));
+    assert!(e.set_variable(h, 3, 42));
+    assert_eq!(e.variable(h, 3), Some(42));
+    assert!(!e.set_variable(h, 16, 1));
+    assert!(e.set_track_variable(h, 2, 15, -7));
+    assert_eq!(e.track_variable(h, 2, 15), Some(-7));
+    assert!(e.set_global_variable(5, 9));
+    render(&mut e, 480);
+    assert_eq!(e.global_variable(5), Some(9));
+    assert_eq!(e.global_variable(16), None);
 }

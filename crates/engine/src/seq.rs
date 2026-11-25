@@ -374,6 +374,7 @@ pub struct Track {
     mod_range: i32,
     filter_kind: u8,
     filter_value: f32,
+    user_volume: f32,
     calls: Vec<usize>,
     loops: Vec<LoopFrame>,
 }
@@ -408,6 +409,7 @@ impl Track {
             mod_range: 1,
             filter_kind: 0,
             filter_value: 0.0,
+            user_volume: 1.0,
             calls: Vec::new(),
             loops: Vec::new(),
         }
@@ -417,7 +419,7 @@ impl Track {
     fn gain(&self) -> f32 {
         let v = self.volume.value() / 127.0;
         let x = self.expression.value() / 127.0;
-        (v * v) * (x * x)
+        (v * v) * (x * x) * self.user_volume
     }
 
     fn pan_value(&self) -> i32 {
@@ -549,6 +551,20 @@ pub struct Stats {
     pub track_notes: [u64; TRACKS],
 }
 
+/// How [`Sequencer::set_track_mute`] treats a track.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum TrackMute {
+    /// The track plays notes again.
+    #[default]
+    Off,
+    /// New notes are skipped, while sounding notes carry on.
+    NoStop,
+    /// New notes are skipped and sounding notes are released.
+    Release,
+    /// New notes are skipped and sounding notes stop at once.
+    Stop,
+}
+
 /// Converts a sound's track mask, where bit `15 - n` is track `n`, into a note mask where bit `n` is track `n`.
 pub fn note_mask_from_track_mask(mask: u16) -> u32 {
     if mask == 0 {
@@ -568,6 +584,7 @@ pub struct Sequencer<D, B> {
     timebase: i32,
     ticks: i64,
     note_mask: u32,
+    mute_mask: u32,
     stats: Stats,
     globals: [i16; 32],
     seed: u32,
@@ -587,6 +604,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
             timebase: 48,
             ticks: 0,
             note_mask: u32::MAX,
+            mute_mask: 0,
             stats: Stats::default(),
             globals: [-1; 32],
             seed: DEFAULT_SEED,
@@ -598,6 +616,68 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
     /// Sets which tracks may play notes; muted tracks still run their other commands.
     pub fn set_note_mask(&mut self, mask: u32) {
         self.note_mask = mask;
+    }
+
+    /// Mutes or unmutes the tracks whose bits are set in `tracks`, where bit `n` is track `n`.
+    pub fn set_track_mute(&mut self, tracks: u32, mute: TrackMute, mixer: &mut Mixer) {
+        if mute == TrackMute::Off {
+            self.mute_mask &= !tracks;
+            return;
+        }
+        self.mute_mask |= tracks;
+        for i in (0..TRACKS).filter(|i| tracks & (1 << i) != 0) {
+            match mute {
+                TrackMute::Release => mixer.release_track(i),
+                TrackMute::Stop => mixer.kill_track(i),
+                TrackMute::Off | TrackMute::NoStop => {}
+            }
+        }
+    }
+
+    /// Sets a linear volume on the tracks whose bits are set in `tracks`, applied from the next tick.
+    pub fn set_track_volume(&mut self, tracks: u32, volume: f32) {
+        for t in &mut self.tracks {
+            if tracks & (1 << t.id) != 0 {
+                t.user_volume = volume.max(0.0);
+            }
+        }
+    }
+
+    /// Player variable `index` (0 to 15).
+    pub fn variable(&self, index: usize) -> Option<i16> {
+        self.globals.get(..16)?.get(index).copied()
+    }
+
+    /// Sets player variable `index` (0 to 15); returns false if there is no such variable.
+    pub fn set_variable(&mut self, index: usize, value: i16) -> bool {
+        self.globals[..16]
+            .get_mut(index)
+            .map(|v| *v = value)
+            .is_some()
+    }
+
+    /// Global variables (16 to 31 in sequence commands).
+    pub fn globals(&self) -> &[i16; 16] {
+        self.globals[16..].try_into().expect("16 globals")
+    }
+
+    /// Mutable global variables (16 to 31 in sequence commands).
+    pub fn globals_mut(&mut self) -> &mut [i16; 16] {
+        (&mut self.globals[16..]).try_into().expect("16 globals")
+    }
+
+    /// Variable `index` (0 to 15) of `track`.
+    pub fn track_variable(&self, track: usize, index: usize) -> Option<i16> {
+        self.tracks.get(track)?.vars.get(index).copied()
+    }
+
+    /// Sets variable `index` (0 to 15) of `track`; returns false if there is no such variable.
+    pub fn set_track_variable(&mut self, track: usize, index: usize, value: i16) -> bool {
+        let cell = self
+            .tracks
+            .get_mut(track)
+            .and_then(|t| t.vars.get_mut(index));
+        cell.map(|v| *v = value).is_some()
     }
 
     /// Sets the seed of random arguments and random variable values, applied by [`Sequencer::start`].
@@ -917,7 +997,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
         t.pc = next;
         match ev.kind {
             Kind::Note => {
-                let enabled = self.note_mask & (1 << i) != 0;
+                let enabled = self.note_mask & !self.mute_mask & (1 << i) != 0;
                 let found = if enabled {
                     usize::try_from(t.program)
                         .ok()

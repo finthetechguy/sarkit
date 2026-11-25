@@ -1,6 +1,6 @@
 //! Whole renders after the master stage match the reference renders.
 
-use sarkit_engine::{MasterMode, RenderOptions, render_sound};
+use sarkit_engine::{Engine, EngineConfig, MasterMode, RenderOptions, render_sound};
 use sarkit_format::SoundArchive;
 use sarkit_testkit::require_corpus;
 
@@ -85,4 +85,28 @@ fn live_blocks_match_offline_render() {
         assert_eq!(n, block.len());
     }
     assert_eq!(hash(&got[..offline.len()]), hash(&offline));
+}
+
+#[test]
+fn global_variable_changes_branch() {
+    let dir = require_corpus!();
+    let path = dir.join("TomodachiLife/clone_sound.bcsar");
+    let ar = SoundArchive::from_bytes(&std::fs::read(path).unwrap()).unwrap();
+    let (index, _) = ar.sound_by_name("SE_MII_HOUSE_SLEEP_BREATH_03").unwrap();
+    let render = |global: Option<i16>| {
+        let mut engine = Engine::new(&ar, EngineConfig::default());
+        if let Some(v) = global {
+            engine.set_global_variable(6, v);
+        }
+        engine.play(index).unwrap();
+        let mut out = vec![0.0; 48000 * 3 * 2];
+        engine.render(&mut out);
+        let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        (peak, engine.global_variable(6))
+    };
+    // The sequence waits until global 6 is 0, sets it to 1 while it plays, then puts it back to 0.
+    assert_eq!(render(None), (0.0, Some(-1)));
+    let (peak, after) = render(Some(0));
+    assert!(peak > 0.01, "{peak}");
+    assert_eq!(after, Some(0));
 }

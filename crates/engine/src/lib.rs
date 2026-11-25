@@ -27,5 +27,5 @@ pub use render::{
     Live, RenderError, RenderOptions, Rendered, live_sound, render_sound, render_test_note,
 };
 pub use resample::Interpolation;
-pub use seq::Sequencer;
+pub use seq::{Sequencer, TrackMute};
 pub use voice::{Controls, EnvelopeOverrides, Lfo, LfoTarget, Note, Portamento};

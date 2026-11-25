@@ -187,6 +187,19 @@ impl Mixer {
         }
     }
 
+    /// Ends every voice of `track` at once.
+    pub fn kill_track(&mut self, track: usize) {
+        let owner = self.owner;
+        for slot in &mut self.voices {
+            if slot
+                .as_ref()
+                .is_some_and(|v| v.owner == owner && v.track == track)
+            {
+                *slot = None;
+            }
+        }
+    }
+
     /// Releases every note of `track`.
     pub fn release_track(&mut self, track: usize) {
         for v in self.sounding() {
