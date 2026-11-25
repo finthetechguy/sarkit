@@ -10,14 +10,18 @@ extern crate std;
 pub mod bank;
 pub mod biquad;
 pub mod envelope;
+pub mod master;
 mod math;
 pub mod mixer;
+pub mod render;
 pub mod resample;
 pub mod seq;
 pub mod voice;
 
 pub use bank::{BankSelection, DecodedWave, Program, Region, ResolvedBank};
+pub use master::MasterMode;
 pub use mixer::Mixer;
+pub use render::{RenderError, RenderOptions, Rendered, render_sound, render_test_note};
 pub use resample::Interpolation;
 pub use seq::Sequencer;
 pub use voice::{Controls, EnvelopeOverrides, Lfo, LfoTarget, Note, Portamento};
