@@ -19,11 +19,7 @@ pub trait Source: Send + 'static {
     fn fill(&mut self, out: &mut [f32]) -> usize;
 }
 
-impl<D, B> Source for sarkit_engine::Live<D, B>
-where
-    D: AsRef<[u8]> + Send + 'static,
-    B: std::borrow::Borrow<sarkit_engine::ResolvedBank> + Send + 'static,
-{
+impl Source for sarkit_engine::Live {
     fn fill(&mut self, out: &mut [f32]) -> usize {
         sarkit_engine::Live::fill(self, out)
     }

@@ -1,0 +1,165 @@
+//! Runtime engine behaviour on the synthetic archive; needs no corpus.
+
+use sarkit_engine::{Engine, EngineConfig, Handle, PlayOptions, SoundState};
+use sarkit_format::SoundArchive;
+
+fn archive() -> SoundArchive {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/synthetic/synthetic.bcsar"
+    );
+    SoundArchive::from_bytes(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn engine() -> Engine {
+    Engine::new(
+        archive(),
+        EngineConfig {
+            master: None,
+            ..EngineConfig::default()
+        },
+    )
+}
+
+fn render(engine: &mut Engine, frames: usize) -> Vec<f32> {
+    let mut out = vec![0.0; frames * 2];
+    // Odd block sizes cross tick and fade steps at many places.
+    for block in out.chunks_mut(2 * 333) {
+        engine.render(block);
+    }
+    out
+}
+
+fn peak(buf: &[f32]) -> f32 {
+    buf.iter().fold(0.0, |m, x| m.max(x.abs()))
+}
+
+#[test]
+fn two_sounds_play_at_once() {
+    let mut one = engine();
+    one.play(0).unwrap();
+    let single = render(&mut one, 24000);
+    assert!(peak(&single) > 0.01);
+
+    let mut two = engine();
+    let a = two.play(0).unwrap();
+    let b = two.play(0).unwrap();
+    assert_ne!(a, b);
+    assert_eq!(two.active_sounds(), 2);
+    let both = render(&mut two, 24000);
+    for (x, y) in single.iter().zip(&both) {
+        assert!((2.0 * x - y).abs() < 1e-5, "{x} {y}");
+    }
+    assert_eq!(two.peak_voices(), 2 * one.peak_voices());
+}
+
+#[test]
+fn stop_ends_one_sound_only() {
+    let mut e = engine();
+    let a = e.play(0).unwrap();
+    let b = e.play(0).unwrap();
+    render(&mut e, 4800);
+    e.stop(a, 0);
+    assert_eq!(e.state(a), SoundState::Stopped);
+    assert_eq!(e.state(b), SoundState::Playing);
+    assert!(e.tempo(a).is_some());
+    let rest = render(&mut e, 4800);
+    assert!(peak(&rest) > 0.01);
+}
+
+#[test]
+fn sound_ends_by_itself() {
+    let mut e = engine();
+    let h = e.play(0).unwrap();
+    render(&mut e, 48000 * 30);
+    assert!(!e.is_active(h));
+    assert!(e.stats(h).unwrap().attempts > 0);
+    assert_eq!(e.active_voices(), 0);
+}
+
+#[test]
+fn pause_holds_and_resume_continues() {
+    let mut plain = engine();
+    plain.play(0).unwrap();
+    let expected = render(&mut plain, 9600);
+
+    let mut e = engine();
+    let h = e.play(0).unwrap();
+    let mut got = render(&mut e, 4800);
+    e.pause(h);
+    assert_eq!(e.state(h), SoundState::Paused);
+    assert_eq!(peak(&render(&mut e, 2000)), 0.0);
+    e.resume(h);
+    got.extend(render(&mut e, 4800));
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn volume_pan_and_pitch_change_output() {
+    let mut plain = engine();
+    plain.play(0).unwrap();
+    let base = render(&mut plain, 12000);
+
+    let mut e = engine();
+    let h = e.play(0).unwrap();
+    e.set_volume(h, 0.5);
+    let half = render(&mut e, 12000);
+    for (x, y) in base.iter().zip(&half) {
+        assert!((x * 0.5 - y).abs() < 1e-6);
+    }
+
+    let mut e = engine();
+    let h = e.play(0).unwrap();
+    e.set_pan(h, -1.0);
+    let left = render(&mut e, 12000);
+    let right_peak = peak(&left.iter().skip(1).step_by(2).copied().collect::<Vec<_>>());
+    assert!(right_peak < 1e-3, "{right_peak}");
+
+    let mut e = engine();
+    let h = e.play(0).unwrap();
+    e.set_pitch(h, 2.0);
+    assert_ne!(render(&mut e, 12000), base);
+}
+
+#[test]
+fn fades_ramp_and_fade_out_stops() {
+    let mut e = engine();
+    let h = e
+        .play_with(
+            0,
+            PlayOptions {
+                fade_in_ms: 200,
+                ..PlayOptions::default()
+            },
+        )
+        .unwrap();
+    let start = render(&mut e, 480);
+    let mut plain = engine();
+    plain.play(0).unwrap();
+    let full = render(&mut plain, 480);
+    assert!(peak(&start) < peak(&full));
+
+    e.fade_out(h, 100);
+    assert_eq!(e.state(h), SoundState::Playing);
+    render(&mut e, 4800 + 480);
+    assert_eq!(e.state(h), SoundState::Stopped);
+}
+
+#[test]
+fn reused_slot_does_not_answer_old_handle() {
+    let mut e = Engine::new(
+        archive(),
+        EngineConfig {
+            sounds: 1,
+            ..EngineConfig::default()
+        },
+    );
+    let a = e.play(0).unwrap();
+    assert!(e.play(0).is_err());
+    e.stop(a, 0);
+    let b = e.play(0).unwrap();
+    assert_ne!(a, b);
+    assert_eq!(e.state(a), SoundState::Stopped);
+    assert_eq!(e.state(b), SoundState::Playing);
+    assert_eq!(Handle::from_raw(b.to_raw()), b);
+}

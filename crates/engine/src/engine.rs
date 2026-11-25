@@ -1,0 +1,521 @@
+//! The runtime engine: plays many sounds of one archive at once, pulled by the host one buffer at a time.
+
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::borrow::Borrow;
+
+use sarkit_format::seq::Sequence;
+use sarkit_format::{ItemId, SoundArchive, SoundKind};
+
+use crate::bank::{BankSelection, ResolvedBank, sequence_banks};
+use crate::master::{self, MasterMode};
+use crate::math;
+use crate::mixer::{DEFAULT_MASTER_GAIN, DEFAULT_VOICES, Mixer, SoundMix};
+use crate::render::RenderError;
+use crate::resample::Interpolation;
+use crate::seq::{DEFAULT_SEED, Sequencer, Stats, note_mask_from_track_mask};
+
+/// Default number of sounds that can play at once.
+pub const DEFAULT_SOUNDS: usize = 16;
+
+/// Settings of an [`Engine`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EngineConfig {
+    /// Output sample rate in Hz.
+    pub sample_rate: u32,
+    /// Size of the voice pool shared by all sounds.
+    pub voices: usize,
+    /// Most sounds that can play at once.
+    pub sounds: usize,
+    /// Gain applied to the mix.
+    pub master_gain: f32,
+    /// How waves are read between samples.
+    pub interpolation: Interpolation,
+    /// Master stage applied to each rendered buffer, or `None` to leave the mix as it is.
+    pub master: Option<MasterMode>,
+    /// Seed of random arguments, used by every sound.
+    pub seed: u32,
+    /// Which of a sequence's banks to load.
+    pub banks: BankSelection,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            sample_rate: 48000,
+            voices: DEFAULT_VOICES,
+            sounds: DEFAULT_SOUNDS,
+            master_gain: DEFAULT_MASTER_GAIN,
+            interpolation: Interpolation::Sinc,
+            master: Some(MasterMode::Hard),
+            seed: DEFAULT_SEED,
+            banks: BankSelection::Primary,
+        }
+    }
+}
+
+/// Refers to a playing sound, and to nothing once that sound has stopped.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Handle(u32);
+
+impl Handle {
+    fn new(slot: usize, generation: u16) -> Self {
+        Self((u32::from(generation) << 16) | slot as u32)
+    }
+
+    fn slot(self) -> usize {
+        (self.0 & 0xffff) as usize
+    }
+
+    fn generation(self) -> u16 {
+        (self.0 >> 16) as u16
+    }
+
+    /// The handle as a plain number.
+    pub fn to_raw(self) -> u32 {
+        self.0
+    }
+
+    /// A handle from [`Handle::to_raw`].
+    pub fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+}
+
+/// What a sound is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SoundState {
+    /// Making sound.
+    Playing,
+    /// Held where it was by [`Engine::pause`].
+    Paused,
+    /// Finished or stopped; the handle refers to nothing now.
+    Stopped,
+}
+
+/// Options of one [`Engine::play_with`] call.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayOptions {
+    /// Tracks allowed to play notes, or `None` for the sound's own track mask.
+    pub note_mask: Option<u32>,
+    /// Fade-in length in milliseconds.
+    pub fade_in_ms: u32,
+}
+
+/// A volume ramp moved once per 5 ms frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Fade {
+    value: f32,
+    step: f32,
+    frames_left: u32,
+    clock: usize,
+    stop_at_end: bool,
+}
+
+impl Fade {
+    const NONE: Self = Self {
+        value: 1.0,
+        step: 0.0,
+        frames_left: 0,
+        clock: 0,
+        stop_at_end: false,
+    };
+
+    fn to(&mut self, target: f32, ms: u32, stop_at_end: bool) {
+        let frames = (ms / 5).max(1);
+        self.step = (target - self.value) / frames as f32;
+        self.frames_left = frames;
+        self.clock = 0;
+        self.stop_at_end = stop_at_end;
+    }
+}
+
+#[derive(Debug)]
+struct Active {
+    seq: Sequencer<Vec<u8>, Arc<ResolvedBank>>,
+    paused: bool,
+    countdown: usize,
+    accum: f64,
+    started: bool,
+    last_any: bool,
+    idle: u32,
+    volume: f32,
+    pitch: f32,
+    pan: f32,
+    fade: Fade,
+}
+
+impl Active {
+    fn mix(&self) -> SoundMix {
+        SoundMix {
+            gain: self.volume * self.fade.value,
+            pitch: f64::from(self.pitch),
+            pan: math::roundf(self.pan.clamp(-1.0, 1.0) * 64.0) as i32,
+            paused: self.paused,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Slot {
+    generation: u16,
+    sound: Option<Active>,
+    stopped: Option<(i32, Stats)>,
+}
+
+/// Plays sounds of one archive, owned or borrowed, into an interleaved stereo buffer.
+#[derive(Debug)]
+pub struct Engine<A = SoundArchive> {
+    archive: A,
+    config: EngineConfig,
+    mixer: Mixer,
+    slots: Vec<Slot>,
+    banks: Vec<(Vec<ItemId>, Arc<ResolvedBank>)>,
+    peak_voices: usize,
+}
+
+impl<A: Borrow<SoundArchive>> Engine<A> {
+    /// An engine for `archive` with nothing playing.
+    pub fn new(archive: A, config: EngineConfig) -> Self {
+        let sounds = config.sounds.clamp(1, 0xffff);
+        let mut mixer = Mixer::new(config.sample_rate, config.voices);
+        mixer.set_master_gain(config.master_gain);
+        mixer.set_interpolation(config.interpolation);
+        mixer.set_sounds(sounds);
+        let slots = (0..sounds)
+            .map(|_| Slot {
+                generation: 0,
+                sound: None,
+                stopped: None,
+            })
+            .collect();
+        Self {
+            archive,
+            config,
+            mixer,
+            slots,
+            banks: Vec::new(),
+            peak_voices: 0,
+        }
+    }
+
+    /// The archive sounds are played from.
+    pub fn archive(&self) -> &SoundArchive {
+        self.archive.borrow()
+    }
+
+    /// The settings the engine was made with.
+    pub fn config(&self) -> &EngineConfig {
+        &self.config
+    }
+
+    /// Starts sound `index` of the archive.
+    pub fn play(&mut self, index: u32) -> Result<Handle, RenderError> {
+        self.play_with(index, PlayOptions::default())
+    }
+
+    /// Starts sound `index` of the archive with `options`.
+    pub fn play_with(&mut self, index: u32, options: PlayOptions) -> Result<Handle, RenderError> {
+        let archive = self.archive.borrow();
+        let sound = archive
+            .sound(index)
+            .ok_or(RenderError::NoSuchSound(index))?;
+        if sound.kind() != SoundKind::Sequence {
+            return Err(RenderError::NotSequence(index));
+        }
+        let info = archive
+            .sequence(index)
+            .ok_or(RenderError::NotSequence(index))?;
+        let ids = sequence_banks(info, self.config.banks);
+        let start = info.start_offset();
+        let mask = options
+            .note_mask
+            .unwrap_or_else(|| note_mask_from_track_mask(sound.track_mask()));
+        let bytes = archive
+            .file_data(sound.file_id)
+            .map_err(RenderError::Sequence)?;
+        let file = Sequence::from_bytes(bytes).map_err(RenderError::Sequence)?;
+        let (data, endian) = (file.data().to_vec(), file.data_endian());
+        let bank = self.bank(ids, index)?;
+        let mut seq = Sequencer::new(data, endian, bank);
+        seq.set_note_mask(mask);
+        seq.set_seed(self.config.seed);
+        seq.start(start);
+        let slot = self.free_slot().ok_or(RenderError::NoFreeSound)?;
+        let mut fade = Fade::NONE;
+        if options.fade_in_ms > 0 {
+            fade.value = 0.0;
+            fade.to(1.0, options.fade_in_ms, false);
+        }
+        let active = Active {
+            seq,
+            paused: false,
+            countdown: 0,
+            accum: 0.0,
+            started: false,
+            last_any: false,
+            idle: 0,
+            volume: 1.0,
+            pitch: 1.0,
+            pan: 0.0,
+            fade,
+        };
+        self.mixer.kill(slot);
+        self.mixer.set_mix(slot, active.mix());
+        let s = &mut self.slots[slot];
+        s.generation = s.generation.wrapping_add(1);
+        s.sound = Some(active);
+        s.stopped = None;
+        Ok(Handle::new(slot, s.generation))
+    }
+
+    /// The shared, resolved banks `ids`, loading them on first use.
+    fn bank(&mut self, ids: Vec<ItemId>, index: u32) -> Result<Arc<ResolvedBank>, RenderError> {
+        if ids.is_empty() {
+            return Err(RenderError::NoBank(index));
+        }
+        if let Some((_, b)) = self.banks.iter().find(|(k, _)| *k == ids) {
+            return Ok(Arc::clone(b));
+        }
+        let bank = Arc::new(
+            ResolvedBank::resolve(self.archive.borrow(), &ids).map_err(RenderError::Bank)?,
+        );
+        self.banks.push((ids, Arc::clone(&bank)));
+        Ok(bank)
+    }
+
+    /// A slot with nothing playing, the oldest stopped sound being reused last.
+    fn free_slot(&self) -> Option<usize> {
+        let free = |s: &&Slot| s.sound.is_none();
+        let index = self
+            .slots
+            .iter()
+            .position(|s| free(&s) && s.stopped.is_none());
+        index.or_else(|| self.slots.iter().position(|s| free(&s)))
+    }
+
+    fn active(&self, h: Handle) -> Option<&Active> {
+        let s = self.slots.get(h.slot())?;
+        (s.generation == h.generation()).then_some(s.sound.as_ref())?
+    }
+
+    fn active_mut(&mut self, h: Handle) -> Option<&mut Active> {
+        let s = self.slots.get_mut(h.slot())?;
+        (s.generation == h.generation()).then_some(s.sound.as_mut())?
+    }
+
+    /// Runs `f` on the sound of `h` and applies its new mix; returns false if `h` refers to nothing.
+    fn update(&mut self, h: Handle, f: impl FnOnce(&mut Active)) -> bool {
+        let Some(a) = self.active_mut(h) else {
+            return false;
+        };
+        f(a);
+        let mix = a.mix();
+        self.mixer.set_mix(h.slot(), mix);
+        true
+    }
+
+    /// What the sound of `h` is doing.
+    pub fn state(&self, h: Handle) -> SoundState {
+        match self.active(h) {
+            Some(a) if a.paused => SoundState::Paused,
+            Some(_) => SoundState::Playing,
+            None => SoundState::Stopped,
+        }
+    }
+
+    /// True while the sound of `h` is playing or paused.
+    pub fn is_active(&self, h: Handle) -> bool {
+        self.active(h).is_some()
+    }
+
+    /// Number of sounds playing or paused.
+    pub fn active_sounds(&self) -> usize {
+        self.slots.iter().filter(|s| s.sound.is_some()).count()
+    }
+
+    /// Stops the sound of `h`, at once when `fade_ms` is 0.
+    pub fn stop(&mut self, h: Handle, fade_ms: u32) {
+        if fade_ms == 0 {
+            if self.active(h).is_some() {
+                self.end(h.slot());
+            }
+            return;
+        }
+        self.update(h, |a| a.fade.to(0.0, fade_ms, true));
+    }
+
+    /// Stops every sound at once.
+    pub fn stop_all(&mut self) {
+        for i in 0..self.slots.len() {
+            if self.slots[i].sound.is_some() {
+                self.end(i);
+            }
+        }
+    }
+
+    /// Holds the sound of `h` where it is.
+    pub fn pause(&mut self, h: Handle) {
+        self.update(h, |a| a.paused = true);
+    }
+
+    /// Carries on a paused sound.
+    pub fn resume(&mut self, h: Handle) {
+        self.update(h, |a| a.paused = false);
+    }
+
+    /// Fades the sound of `h` to full volume over `ms` milliseconds.
+    pub fn fade_in(&mut self, h: Handle, ms: u32) {
+        self.update(h, |a| a.fade.to(1.0, ms, false));
+    }
+
+    /// Fades the sound of `h` out over `ms` milliseconds, then stops it.
+    pub fn fade_out(&mut self, h: Handle, ms: u32) {
+        self.stop(h, ms.max(1));
+    }
+
+    /// Sets the linear volume of the sound of `h`, where 1 is unchanged.
+    pub fn set_volume(&mut self, h: Handle, volume: f32) {
+        self.update(h, |a| a.volume = volume.max(0.0));
+    }
+
+    /// Sets the pitch ratio of the sound of `h`, where 2 is an octave up.
+    pub fn set_pitch(&mut self, h: Handle, pitch: f32) {
+        self.update(h, |a| a.pitch = pitch.max(0.0));
+    }
+
+    /// Sets the pan of the sound of `h` from -1 (left) to 1 (right).
+    pub fn set_pan(&mut self, h: Handle, pan: f32) {
+        self.update(h, |a| a.pan = pan);
+    }
+
+    /// Tempo of the sequence of `h` in beats per minute, also after it has stopped until its slot is reused.
+    pub fn tempo(&self, h: Handle) -> Option<i32> {
+        self.sequence_info(h).map(|(t, _)| t)
+    }
+
+    /// Note statistics of the sequence of `h`, also after it has stopped until its slot is reused.
+    pub fn stats(&self, h: Handle) -> Option<Stats> {
+        self.sequence_info(h).map(|(_, s)| s)
+    }
+
+    fn sequence_info(&self, h: Handle) -> Option<(i32, Stats)> {
+        let s = self.slots.get(h.slot())?;
+        if s.generation != h.generation() {
+            return None;
+        }
+        match &s.sound {
+            Some(a) => Some((a.seq.tempo(), *a.seq.stats())),
+            None => s.stopped,
+        }
+    }
+
+    /// Most voices sounding at once so far.
+    pub fn peak_voices(&self) -> usize {
+        self.peak_voices
+    }
+
+    /// Number of sounding voices.
+    pub fn active_voices(&self) -> usize {
+        self.mixer.active_voices()
+    }
+
+    fn end(&mut self, slot: usize) {
+        self.mixer.kill(slot);
+        let s = &mut self.slots[slot];
+        if let Some(a) = s.sound.take() {
+            s.stopped = Some((a.seq.tempo(), *a.seq.stats()));
+        }
+    }
+
+    /// Plays every tick that is due and returns the frames until the next tick or fade step.
+    pub(crate) fn advance(&mut self) -> usize {
+        let rate = f64::from(self.config.sample_rate);
+        let frame_len = self.mixer.frame_len().max(1);
+        let mut next = usize::MAX;
+        for i in 0..self.slots.len() {
+            let Some(a) = self.slots[i].sound.as_mut() else {
+                continue;
+            };
+            if a.paused {
+                continue;
+            }
+            let mut ended = false;
+            while a.countdown == 0 {
+                if a.started {
+                    if !a.last_any && self.mixer.owner_voices(i) == 0 {
+                        a.idle += 1;
+                        if a.idle > 4 {
+                            ended = true;
+                            break;
+                        }
+                    } else {
+                        a.idle = 0;
+                    }
+                }
+                self.mixer.set_owner(i);
+                a.last_any = a.seq.tick(&mut self.mixer);
+                a.started = true;
+                self.peak_voices = self.peak_voices.max(self.mixer.active_voices());
+                // A tempo of 0 counts as 1 so a tick never lasts forever.
+                let bpm = f64::from(a.seq.tempo()).max(1.0);
+                a.accum += rate * 60.0 / (bpm * f64::from(a.seq.timebase()));
+                let n = a.accum as usize;
+                a.accum -= n as f64;
+                a.countdown = n;
+            }
+            if !ended && a.fade.frames_left > 0 && a.fade.clock == 0 {
+                a.fade.value += a.fade.step;
+                a.fade.frames_left -= 1;
+                a.fade.clock = frame_len;
+                if a.fade.frames_left == 0 {
+                    a.fade.value = if a.fade.step < 0.0 { 0.0 } else { 1.0 };
+                    ended = a.fade.stop_at_end;
+                }
+                let mix = a.mix();
+                self.mixer.set_mix(i, mix);
+            }
+            if ended {
+                self.end(i);
+                continue;
+            }
+            next = next.min(a.countdown);
+            if a.fade.frames_left > 0 {
+                next = next.min(a.fade.clock);
+            }
+        }
+        next
+    }
+
+    /// Mixes `out` without running ticks; `out` must not reach past the next tick.
+    pub(crate) fn mix(&mut self, out: &mut [f32]) {
+        let n = out.len() / 2;
+        let slots = &self.slots;
+        self.mixer.render_with(
+            |owner| slots[owner].sound.as_ref().map(|a| a.seq.bank()),
+            out,
+        );
+        for a in self.slots.iter_mut().filter_map(|s| s.sound.as_mut()) {
+            if !a.paused {
+                a.countdown -= n;
+                a.fade.clock = a.fade.clock.saturating_sub(n);
+            }
+        }
+    }
+
+    /// Fills interleaved stereo `out` with the next stretch of audio.
+    pub fn render(&mut self, out: &mut [f32]) {
+        out.fill(0.0);
+        let frames = out.len() / 2;
+        let mut pos = 0;
+        while pos < frames {
+            let n = self.advance().min(frames - pos);
+            self.mix(&mut out[pos * 2..(pos + n) * 2]);
+            pos += n;
+        }
+        if let Some(mode) = self.config.master {
+            master::apply(out, mode, self.config.sample_rate);
+        }
+    }
+}

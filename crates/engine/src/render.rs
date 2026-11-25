@@ -2,17 +2,16 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use core::borrow::Borrow;
 use core::fmt;
 
-use sarkit_format::seq::Sequence;
-use sarkit_format::{SoundArchive, SoundKind};
+use sarkit_format::SoundArchive;
 
 use crate::bank::{BankError, BankSelection, ResolvedBank, sequence_banks};
+use crate::engine::{Engine, EngineConfig, Handle, PlayOptions};
 use crate::master::{self, MasterMode};
 use crate::mixer::{DEFAULT_MASTER_GAIN, DEFAULT_VOICES, Mixer};
 use crate::resample::Interpolation;
-use crate::seq::{DEFAULT_SEED, Sequencer, Stats, note_mask_from_track_mask};
+use crate::seq::{DEFAULT_SEED, Stats};
 use crate::voice::Note;
 
 /// Settings of an offline render.
@@ -55,6 +54,27 @@ impl Default for RenderOptions {
 }
 
 impl RenderOptions {
+    /// Engine settings with the same voices, gain, interpolation, seed and banks.
+    pub fn config(&self, master: Option<MasterMode>) -> EngineConfig {
+        EngineConfig {
+            sample_rate: self.sample_rate,
+            voices: self.voices,
+            master_gain: self.master_gain,
+            interpolation: self.interpolation,
+            master,
+            seed: self.seed,
+            banks: self.banks,
+            ..EngineConfig::default()
+        }
+    }
+
+    fn play(&self) -> PlayOptions {
+        PlayOptions {
+            note_mask: self.note_mask,
+            ..PlayOptions::default()
+        }
+    }
+
     fn mixer(&self) -> Mixer {
         let mut mixer = Mixer::new(self.sample_rate, self.voices);
         mixer.set_master_gain(self.master_gain);
@@ -96,6 +116,8 @@ pub enum RenderError {
     Bank(BankError),
     /// The sequence file could not be read.
     Sequence(sarkit_format::Error),
+    /// Every sound slot is in use.
+    NoFreeSound,
 }
 
 impl fmt::Display for RenderError {
@@ -106,148 +128,53 @@ impl fmt::Display for RenderError {
             RenderError::NoBank(i) => write!(f, "sequence {i} references no bank"),
             RenderError::Bank(e) => write!(f, "{e}"),
             RenderError::Sequence(e) => write!(f, "sequence file: {e}"),
+            RenderError::NoFreeSound => write!(f, "too many sounds playing"),
         }
     }
 }
 
 impl core::error::Error for RenderError {}
 
-/// Plays sequence `data` from `start` until it ends or `options.seconds` pass, then applies the master stage.
-pub fn render_sequence(
-    data: &[u8],
-    endian: sarkit_format::Endian,
-    bank: &ResolvedBank,
-    start: u32,
-    note_mask: u32,
-    options: &RenderOptions,
-) -> Rendered {
-    let rate = options.sample_rate;
-    let mut mixer = options.mixer();
-    let mut player = Sequencer::new(data, endian, bank);
-    player.set_note_mask(note_mask);
-    player.set_seed(options.seed);
-    player.start(start);
-    let max = (options.seconds * f64::from(rate)) as i64;
-    let mut out = Vec::new();
-    let (mut total, mut accum, mut idle) = (0i64, 0.0f64, 0);
-    let (mut tempo, mut peak_voices) = (0, 0);
-    while total < max {
-        let any = player.tick(&mut mixer);
-        peak_voices = peak_voices.max(mixer.active_voices());
-        tempo = player.tempo();
-        // A tempo of 0 counts as 1 so a tick never lasts forever.
-        let bpm = f64::from(player.tempo()).max(1.0);
-        accum += f64::from(rate) * 60.0 / (bpm * f64::from(player.timebase()));
-        let n = accum as usize;
-        accum -= n as f64;
-        if n > 0 {
-            let base = out.len();
-            out.resize(base + n * 2, 0.0);
-            mixer.render(bank, &mut out[base..]);
-            total += n as i64;
-        }
-        if !any && mixer.active_voices() == 0 {
-            idle += 1;
-            if idle > 4 {
-                break;
-            }
-        } else {
-            idle = 0;
-        }
-    }
-    master::apply(&mut out, options.master, rate);
-    Rendered {
-        samples: out,
-        tempo,
-        peak_voices,
-        stats: *player.stats(),
-    }
-}
-
 /// A sequence played block by block, for output that asks for audio as it goes.
-#[derive(Debug, Clone)]
-pub struct Live<D, B> {
-    player: Sequencer<D, B>,
-    mixer: Mixer,
-    pending: Vec<f32>,
-    read: usize,
-    accum: f64,
-    idle: u32,
-    ended: bool,
+#[derive(Debug)]
+pub struct Live {
+    engine: Engine,
+    handle: Handle,
 }
 
-impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Live<D, B> {
-    /// Starts sequence `data` at `start`; the master stage is a hard clamp, since the limiter needs the whole buffer.
-    pub fn new(
-        data: D,
-        endian: sarkit_format::Endian,
-        bank: B,
-        start: u32,
-        note_mask: u32,
-        options: &RenderOptions,
-    ) -> Self {
-        let mut player = Sequencer::new(data, endian, bank);
-        player.set_note_mask(note_mask);
-        player.set_seed(options.seed);
-        player.start(start);
-        Self {
-            player,
-            mixer: options.mixer(),
-            pending: Vec::with_capacity(16384),
-            read: 0,
-            accum: 0.0,
-            idle: 0,
-            ended: false,
-        }
-    }
-
+impl Live {
     /// True once the sequence has ended and every voice has faded out.
     pub fn ended(&self) -> bool {
-        self.ended && self.read >= self.pending.len()
+        !self.engine.is_active(self.handle)
     }
 
     /// Tempo in beats per minute.
     pub fn tempo(&self) -> i32 {
-        self.player.tempo()
+        self.engine.tempo(self.handle).unwrap_or(0)
+    }
+
+    /// The engine that plays the sequence.
+    pub fn engine(&mut self) -> &mut Engine {
+        &mut self.engine
     }
 
     /// Fills interleaved stereo `out` and returns the samples written, which fall short only once the sequence has ended.
     pub fn fill(&mut self, out: &mut [f32]) -> usize {
-        let mut written = 0;
-        while written < out.len() {
-            if self.read < self.pending.len() {
-                let n = (self.pending.len() - self.read).min(out.len() - written);
-                out[written..written + n].copy_from_slice(&self.pending[self.read..self.read + n]);
-                self.read += n;
-                written += n;
-            } else if self.ended {
+        out.fill(0.0);
+        let frames = out.len() / 2;
+        let mut pos = 0;
+        while pos < frames {
+            let n = self.engine.advance();
+            if !self.engine.is_active(self.handle) {
                 break;
-            } else {
-                self.step();
             }
+            let n = n.min(frames - pos);
+            self.engine.mix(&mut out[pos * 2..(pos + n) * 2]);
+            pos += n;
         }
-        written
-    }
-
-    /// Plays one tick into the pending buffer.
-    fn step(&mut self) {
-        let rate = self.mixer.sample_rate();
-        let any = self.player.tick(&mut self.mixer);
-        let bpm = f64::from(self.player.tempo()).max(1.0);
-        self.accum += f64::from(rate) * 60.0 / (bpm * f64::from(self.player.timebase()));
-        let n = self.accum as usize;
-        self.accum -= n as f64;
-        self.pending.clear();
-        self.pending.resize(n * 2, 0.0);
-        self.read = 0;
-        self.mixer.render(self.player.bank(), &mut self.pending);
-        master::apply(&mut self.pending, MasterMode::Hard, rate);
-        if !any && self.mixer.active_voices() == 0 {
-            self.idle += 1;
-            self.ended = self.idle > 4;
-        } else {
-            self.idle = 0;
-        }
+        let rate = self.engine.config().sample_rate;
+        master::apply(&mut out[..pos * 2], MasterMode::Hard, rate);
+        pos * 2
     }
 }
 
@@ -297,59 +224,37 @@ pub fn render_sound(
     index: u32,
     options: &RenderOptions,
 ) -> Result<Rendered, RenderError> {
-    let sound = archive
-        .sound(index)
-        .ok_or(RenderError::NoSuchSound(index))?;
-    if sound.kind() != SoundKind::Sequence {
-        return Err(RenderError::NotSequence(index));
+    let mut engine = Engine::new(archive, options.config(None));
+    let handle = engine.play_with(index, options.play())?;
+    let max = (options.seconds * f64::from(options.sample_rate)) as usize;
+    let mut out = Vec::new();
+    let mut total = 0;
+    while total < max {
+        let n = engine.advance();
+        if !engine.is_active(handle) {
+            break;
+        }
+        let base = out.len();
+        out.resize(base + n * 2, 0.0);
+        engine.mix(&mut out[base..]);
+        total += n;
     }
-    let seq_info = archive
-        .sequence(index)
-        .ok_or(RenderError::NotSequence(index))?;
-    let bank = sound_bank(archive, index, options.banks)?;
-    let bytes = archive
-        .file_data(sound.file_id)
-        .map_err(RenderError::Sequence)?;
-    let seq = Sequence::from_bytes(bytes).map_err(RenderError::Sequence)?;
-    let mask = options
-        .note_mask
-        .unwrap_or_else(|| note_mask_from_track_mask(sound.track_mask()));
-    Ok(render_sequence(
-        seq.data(),
-        seq.data_endian(),
-        &bank,
-        seq_info.start_offset(),
-        mask,
-        options,
-    ))
+    master::apply(&mut out, options.master, options.sample_rate);
+    Ok(Rendered {
+        samples: out,
+        tempo: engine.tempo(handle).unwrap_or(0),
+        peak_voices: engine.peak_voices(),
+        stats: engine.stats(handle).unwrap_or_default(),
+    })
 }
 
-/// Starts live playback of sequence sound `index` of `archive`, owning a copy of its data and banks.
+/// Starts live playback of sequence sound `index` of `archive`, owning a copy of the archive.
 pub fn live_sound(
     archive: &SoundArchive,
     index: u32,
     options: &RenderOptions,
-) -> Result<Live<Vec<u8>, ResolvedBank>, RenderError> {
-    let sound = archive
-        .sound(index)
-        .ok_or(RenderError::NoSuchSound(index))?;
-    let seq_info = archive
-        .sequence(index)
-        .ok_or(RenderError::NotSequence(index))?;
-    let bank = sound_bank(archive, index, options.banks)?;
-    let bytes = archive
-        .file_data(sound.file_id)
-        .map_err(RenderError::Sequence)?;
-    let seq = Sequence::from_bytes(bytes).map_err(RenderError::Sequence)?;
-    let mask = options
-        .note_mask
-        .unwrap_or_else(|| note_mask_from_track_mask(sound.track_mask()));
-    Ok(Live::new(
-        seq.data().to_vec(),
-        seq.data_endian(),
-        bank,
-        seq_info.start_offset(),
-        mask,
-        options,
-    ))
+) -> Result<Live, RenderError> {
+    let mut engine = Engine::new(archive.clone(), options.config(Some(MasterMode::Hard)));
+    let handle = engine.play_with(index, options.play())?;
+    Ok(Live { engine, handle })
 }

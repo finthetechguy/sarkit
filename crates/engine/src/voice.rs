@@ -4,6 +4,7 @@ use crate::bank::{DecodedWave, Region};
 use crate::biquad::Biquad;
 use crate::envelope::{Envelope, EnvelopeParams, Phase, db_to_linear};
 use crate::math;
+use crate::mixer::SoundMix;
 use crate::resample::{Interpolation, Resampler};
 use core::f32::consts::TAU;
 
@@ -127,6 +128,7 @@ pub struct Note {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Voice {
     pub(crate) wave: usize,
+    pub(crate) owner: usize,
     pub(crate) track: usize,
     pub(crate) key: i32,
     pub(crate) released: bool,
@@ -154,6 +156,7 @@ pub struct Voice {
     filter: Biquad,
     porta: Portamento,
     porta_elapsed: i32,
+    pub(crate) controls: Controls,
 }
 
 /// Resampling step for `key` on a wave rooted at `base_note`.
@@ -185,6 +188,7 @@ impl Voice {
         wave_index: usize,
         wave: &DecodedWave,
         sample_rate: u32,
+        mix: &SoundMix,
     ) -> Self {
         let base_note = i32::from(region.base_note);
         let e = region.envelope;
@@ -198,6 +202,7 @@ impl Voice {
         );
         let mut voice = Self {
             wave: wave_index,
+            owner: 0,
             track: note.track,
             key: note.key,
             released: false,
@@ -234,14 +239,15 @@ impl Voice {
             filter: Biquad::new(note.controls.filter_kind, note.controls.filter_value),
             porta: Portamento::default(),
             porta_elapsed: 0,
+            controls: note.controls,
         };
         voice.set_portamento(note.portamento);
-        voice.apply(note.controls);
+        voice.apply(note.controls, mix);
         voice
     }
 
     /// Moves a sounding voice to the tied `note`, keeping its wave, position and envelope.
-    pub(crate) fn tie(&mut self, note: &Note, region: &Region, sample_rate: u32) {
+    pub(crate) fn tie(&mut self, note: &Note, region: &Region, sample_rate: u32, mix: &SoundMix) {
         self.key = note.key;
         self.base_step = base_step(
             note.key + note.transpose,
@@ -252,7 +258,7 @@ impl Voice {
         self.base_amp = base_amp(note.velocity, region);
         self.gate_left = -1;
         self.set_portamento(note.portamento);
-        self.apply(note.controls);
+        self.apply(note.controls, mix);
     }
 
     fn set_portamento(&mut self, p: Portamento) {
@@ -264,11 +270,12 @@ impl Voice {
         self.porta_elapsed = 0;
     }
 
-    /// Applies live track controls.
-    pub(crate) fn apply(&mut self, c: Controls) {
-        self.step = self.base_step * math::pow(2.0, f64::from(c.bend) / 12.0);
-        self.live_amp = self.base_amp * c.gain;
-        self.live_pan = (self.region_pan + (c.pan - 64)).clamp(0, 127);
+    /// Applies live track controls and the sound's mix.
+    pub(crate) fn apply(&mut self, c: Controls, mix: &SoundMix) {
+        self.controls = c;
+        self.step = self.base_step * math::pow(2.0, f64::from(c.bend) / 12.0) * mix.pitch;
+        self.live_amp = self.base_amp * c.gain * mix.gain;
+        self.live_pan = (self.region_pan + (c.pan - 64) + mix.pan).clamp(0, 127);
         (self.amp_l, self.amp_r) = pan_gains(self.live_amp, self.live_pan as f32);
         self.lfo = c.lfo;
         self.filter.set(c.filter_kind, c.filter_value);

@@ -13,6 +13,30 @@ pub const DEFAULT_VOICES: usize = 64;
 /// Default gain applied to the whole mix.
 pub const DEFAULT_MASTER_GAIN: f32 = 1.1;
 
+/// Volume, pitch and pan applied to every voice of one sound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SoundMix {
+    /// Linear gain.
+    pub gain: f32,
+    /// Pitch ratio.
+    pub pitch: f64,
+    /// Pan offset in pan steps.
+    pub pan: i32,
+    /// True while the sound is paused.
+    pub paused: bool,
+}
+
+impl Default for SoundMix {
+    fn default() -> Self {
+        Self {
+            gain: 1.0,
+            pitch: 1.0,
+            pan: 0,
+            paused: false,
+        }
+    }
+}
+
 /// The voice pool and its output settings.
 #[derive(Debug, Clone)]
 pub struct Mixer {
@@ -22,6 +46,8 @@ pub struct Mixer {
     interpolation: Interpolation,
     resampler: Resampler,
     voices: Vec<Option<Voice>>,
+    owner: usize,
+    mixes: Vec<SoundMix>,
 }
 
 impl Mixer {
@@ -34,7 +60,55 @@ impl Mixer {
             interpolation: Interpolation::default(),
             resampler: Resampler::new(),
             voices: vec![None; voices],
+            owner: 0,
+            mixes: vec![SoundMix::default()],
         }
+    }
+
+    /// Makes room for `count` sounds, each with its own mix.
+    pub(crate) fn set_sounds(&mut self, count: usize) {
+        self.mixes = vec![SoundMix::default(); count.max(1)];
+    }
+
+    /// Sets the sound that later note and track calls act on.
+    pub(crate) fn set_owner(&mut self, owner: usize) {
+        self.owner = owner;
+    }
+
+    /// Five milliseconds in output frames.
+    pub(crate) fn frame_len(&self) -> usize {
+        self.frame_len as usize
+    }
+
+    /// Sets the mix of sound `owner` and applies it to the sound's voices.
+    pub(crate) fn set_mix(&mut self, owner: usize, mix: SoundMix) {
+        if self.mixes[owner] == mix {
+            return;
+        }
+        self.mixes[owner] = mix;
+        for v in self.voices.iter_mut().flatten() {
+            if v.owner == owner {
+                v.apply(v.controls, &mix);
+            }
+        }
+    }
+
+    /// Ends every voice of sound `owner` at once.
+    pub(crate) fn kill(&mut self, owner: usize) {
+        for slot in &mut self.voices {
+            if slot.as_ref().is_some_and(|v| v.owner == owner) {
+                *slot = None;
+            }
+        }
+    }
+
+    /// Number of sounding voices of sound `owner`.
+    pub(crate) fn owner_voices(&self, owner: usize) -> usize {
+        self.voices
+            .iter()
+            .flatten()
+            .filter(|v| v.owner == owner)
+            .count()
     }
 
     /// Output sample rate in Hz.
@@ -60,17 +134,19 @@ impl Mixer {
         let Some(wave) = bank.wave(index).filter(|w| !w.samples.is_empty()) else {
             return;
         };
+        let mix = self.mixes[self.owner];
         if note.tie {
             let rate = self.sample_rate;
             let held = self
                 .sounding()
                 .find(|v| !v.released && v.track == note.track);
             if let Some(v) = held {
-                v.tie(note, region, rate);
+                v.tie(note, region, rate, &mix);
                 return;
             }
         }
-        let voice = Voice::new(note, region, index, wave, self.sample_rate);
+        let mut voice = Voice::new(note, region, index, wave, self.sample_rate, &mix);
+        voice.owner = self.owner;
         let slot = self.alloc();
         self.voices[slot] = Some(voice);
     }
@@ -93,8 +169,13 @@ impl Mixer {
         best
     }
 
+    /// Sounding voices of the current owner.
     fn sounding(&mut self) -> impl Iterator<Item = &mut Voice> {
-        self.voices.iter_mut().flatten()
+        let owner = self.owner;
+        self.voices
+            .iter_mut()
+            .flatten()
+            .filter(move |v| v.owner == owner)
     }
 
     /// Releases the held notes of `key` on `track`.
@@ -117,9 +198,10 @@ impl Mixer {
 
     /// Applies live controls to every voice of `track`.
     pub fn update_track(&mut self, track: usize, controls: Controls) {
+        let mix = self.mixes[self.owner];
         for v in self.sounding() {
             if v.track == track {
-                v.apply(controls);
+                v.apply(controls, &mix);
             }
         }
     }
@@ -139,18 +221,32 @@ impl Mixer {
 
     /// Adds every voice into interleaved stereo `out`, then scales all of `out` by the master gain.
     pub fn render(&mut self, bank: &ResolvedBank, out: &mut [f32]) {
+        self.render_with(|_| Some(bank), out);
+    }
+
+    /// Like [`Mixer::render`], with the bank of each sound given by `banks`; paused sounds are skipped.
+    pub(crate) fn render_with<'a>(
+        &mut self,
+        banks: impl Fn(usize) -> Option<&'a ResolvedBank>,
+        out: &mut [f32],
+    ) {
         for slot in &mut self.voices {
             let Some(v) = slot else { continue };
-            let alive = bank.wave(v.wave).is_some_and(|wave| {
-                v.render(
-                    wave,
-                    &self.resampler,
-                    self.interpolation,
-                    self.frame_len,
-                    self.sample_rate,
-                    out,
-                )
-            });
+            if self.mixes[v.owner].paused {
+                continue;
+            }
+            let alive = banks(v.owner)
+                .and_then(|b| b.wave(v.wave))
+                .is_some_and(|wave| {
+                    v.render(
+                        wave,
+                        &self.resampler,
+                        self.interpolation,
+                        self.frame_len,
+                        self.sample_rate,
+                        out,
+                    )
+                });
             if !alive {
                 *slot = None;
             }
@@ -165,8 +261,11 @@ impl Mixer {
         self.voices.iter().flatten().count()
     }
 
-    /// True if `track` has a sounding voice.
+    /// True if `track` of the current owner has a sounding voice.
     pub fn track_has_voice(&self, track: usize) -> bool {
-        self.voices.iter().flatten().any(|v| v.track == track)
+        self.voices
+            .iter()
+            .flatten()
+            .any(|v| v.owner == self.owner && v.track == track)
     }
 }

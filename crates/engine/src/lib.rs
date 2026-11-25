@@ -9,6 +9,7 @@ extern crate std;
 
 pub mod bank;
 pub mod biquad;
+pub mod engine;
 pub mod envelope;
 pub mod master;
 mod math;
@@ -19,6 +20,7 @@ pub mod seq;
 pub mod voice;
 
 pub use bank::{BankSelection, DecodedWave, Program, Region, ResolvedBank};
+pub use engine::{Engine, EngineConfig, Handle, PlayOptions, SoundState};
 pub use master::MasterMode;
 pub use mixer::Mixer;
 pub use render::{
