@@ -1,12 +1,52 @@
 //! One sounding note: a wave read at a pitch, shaped by an envelope and split into stereo.
 
 use crate::bank::{DecodedWave, Region};
+use crate::biquad::Biquad;
 use crate::envelope::{Envelope, EnvelopeParams, Phase, db_to_linear};
 use crate::math;
 use crate::resample::{Interpolation, Resampler};
+use core::f32::consts::TAU;
 
 /// Pan angle at full right, one `f32` step below `FRAC_PI_2`.
 const PAN_ANGLE: f32 = f32::from_bits(0x3fc9_0fda);
+
+/// LFO target.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum LfoTarget {
+    /// Pitch, in semitones.
+    #[default]
+    Pitch,
+    /// Volume, at 6 dB per unit.
+    Volume,
+    /// Pan, in pan steps.
+    Pan,
+    /// A target with no effect.
+    Other(u8),
+}
+
+impl From<u8> for LfoTarget {
+    fn from(kind: u8) -> Self {
+        match kind {
+            0 => Self::Pitch,
+            1 => Self::Volume,
+            2 => Self::Pan,
+            other => Self::Other(other),
+        }
+    }
+}
+
+/// LFO settings, whose output is `depth × sin(2π × phase) × range`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Lfo {
+    /// Depth, as the raw value divided by 128.
+    pub depth: f32,
+    /// Speed in Hz.
+    pub speed: f32,
+    /// What the LFO moves.
+    pub target: LfoTarget,
+    /// Range multiplier.
+    pub range: i32,
+}
 
 /// Live track controls applied to every voice of the track.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -17,6 +57,12 @@ pub struct Controls {
     pub pan: i32,
     /// Pitch bend in semitones.
     pub bend: f32,
+    /// LFO settings.
+    pub lfo: Lfo,
+    /// Biquad filter kind.
+    pub filter_kind: u8,
+    /// Biquad filter value from 0 to 1, where 0 turns the filter off.
+    pub filter_value: f32,
 }
 
 impl Default for Controls {
@@ -25,8 +71,20 @@ impl Default for Controls {
             gain: 1.0,
             pan: 64,
             bend: 0.0,
+            lfo: Lfo::default(),
+            filter_kind: 0,
+            filter_value: 0.0,
         }
     }
+}
+
+/// A pitch glide that starts `start` semitones away and reaches the note after `frames` frames.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Portamento {
+    /// Starting offset in semitones.
+    pub start: f32,
+    /// Length in 5 ms frames, where 0 means no glide.
+    pub frames: i32,
 }
 
 /// Envelope parameters that replace the region's own when set.
@@ -43,7 +101,7 @@ pub struct EnvelopeOverrides {
 }
 
 /// Everything a note-on needs besides the region.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Note {
     /// Track that plays the note.
     pub track: usize,
@@ -59,6 +117,10 @@ pub struct Note {
     pub controls: Controls,
     /// Track envelope overrides.
     pub envelope: EnvelopeOverrides,
+    /// Reuse the track's sounding voice without a new attack.
+    pub tie: bool,
+    /// Pitch glide into the note.
+    pub portamento: Portamento,
 }
 
 /// A sounding voice.
@@ -70,17 +132,49 @@ pub struct Voice {
     pub(crate) released: bool,
     pub(crate) gate_left: i64,
     pub(crate) env: Envelope,
+    wave_rate: u32,
+    base_note: i32,
     pos: f64,
     looped: bool,
     step: f64,
     base_step: f64,
     base_amp: f32,
     region_pan: i32,
+    live_amp: f32,
+    live_pan: i32,
     amp_l: f32,
     amp_r: f32,
     cur_gain: f32,
     gain_step: f32,
     frame_left: i32,
+    lfo: Lfo,
+    lfo_phase: f32,
+    lfo_step_mul: f32,
+    lfo_gain_mul: f32,
+    filter: Biquad,
+    porta: Portamento,
+    porta_elapsed: i32,
+}
+
+/// Resampling step for `key` on a wave rooted at `base_note`.
+fn base_step(key: i32, base_note: i32, wave_rate: u32, sample_rate: u32) -> f64 {
+    let semis = f64::from(key - base_note);
+    math::pow(2.0, semis / 12.0) * f64::from(wave_rate) / f64::from(sample_rate)
+}
+
+/// Velocity is squared, while region volume stays linear.
+fn base_amp(velocity: u8, region: &Region) -> f32 {
+    let vel = f32::from(velocity) / 127.0;
+    vel * vel * (f32::from(region.volume) / 127.0)
+}
+
+/// Left and right gains for `amp` at `pan` from 0 to 127.
+fn pan_gains(amp: f32, pan: f32) -> (f32, f32) {
+    let pf = pan / 127.0;
+    (
+        amp * math::cosf(pf * PAN_ANGLE),
+        amp * math::sinf(pf * PAN_ANGLE),
+    )
 }
 
 impl Voice {
@@ -92,11 +186,7 @@ impl Voice {
         wave: &DecodedWave,
         sample_rate: u32,
     ) -> Self {
-        let semis = f64::from(note.key + note.transpose - i32::from(region.base_note));
-        let base_step =
-            math::pow(2.0, semis / 12.0) * f64::from(wave.sample_rate) / f64::from(sample_rate);
-        // Velocity is squared, while region volume stays linear.
-        let vel = f32::from(note.velocity) / 127.0;
+        let base_note = i32::from(region.base_note);
         let e = region.envelope;
         let o = note.envelope;
         let params = EnvelopeParams::new(
@@ -111,32 +201,108 @@ impl Voice {
             track: note.track,
             key: note.key,
             released: false,
-            gate_left: if note.gate > 0 { note.gate } else { -1 },
+            gate_left: if note.gate > 0 && !note.tie {
+                note.gate
+            } else {
+                -1
+            },
             env: Envelope::new(params),
+            wave_rate: wave.sample_rate,
+            base_note,
             pos: 0.0,
             looped: false,
             step: 0.0,
-            base_step,
-            base_amp: vel * vel * (f32::from(region.volume) / 127.0),
+            base_step: base_step(
+                note.key + note.transpose,
+                base_note,
+                wave.sample_rate,
+                sample_rate,
+            ),
+            base_amp: base_amp(note.velocity, region),
             region_pan: i32::from(region.pan),
+            live_amp: 0.0,
+            live_pan: 64,
             amp_l: 0.0,
             amp_r: 0.0,
             cur_gain: 0.0,
             gain_step: 0.0,
             frame_left: 0,
+            lfo: Lfo::default(),
+            lfo_phase: 0.0,
+            lfo_step_mul: 1.0,
+            lfo_gain_mul: 1.0,
+            filter: Biquad::new(note.controls.filter_kind, note.controls.filter_value),
+            porta: Portamento::default(),
+            porta_elapsed: 0,
         };
+        voice.set_portamento(note.portamento);
         voice.apply(note.controls);
         voice
     }
 
-    /// Applies live track controls to the pitch and the stereo gains.
+    /// Moves a sounding voice to the tied `note`, keeping its wave, position and envelope.
+    pub(crate) fn tie(&mut self, note: &Note, region: &Region, sample_rate: u32) {
+        self.key = note.key;
+        self.base_step = base_step(
+            note.key + note.transpose,
+            self.base_note,
+            self.wave_rate,
+            sample_rate,
+        );
+        self.base_amp = base_amp(note.velocity, region);
+        self.gate_left = -1;
+        self.set_portamento(note.portamento);
+        self.apply(note.controls);
+    }
+
+    fn set_portamento(&mut self, p: Portamento) {
+        self.porta = if p.frames > 0 && p.start != 0.0 {
+            p
+        } else {
+            Portamento::default()
+        };
+        self.porta_elapsed = 0;
+    }
+
+    /// Applies live track controls.
     pub(crate) fn apply(&mut self, c: Controls) {
         self.step = self.base_step * math::pow(2.0, f64::from(c.bend) / 12.0);
-        let amp = self.base_amp * c.gain;
-        let pan = (self.region_pan + (c.pan - 64)).clamp(0, 127);
-        let pf = pan as f32 / 127.0;
-        self.amp_l = amp * math::cosf(pf * PAN_ANGLE);
-        self.amp_r = amp * math::sinf(pf * PAN_ANGLE);
+        self.live_amp = self.base_amp * c.gain;
+        self.live_pan = (self.region_pan + (c.pan - 64)).clamp(0, 127);
+        (self.amp_l, self.amp_r) = pan_gains(self.live_amp, self.live_pan as f32);
+        self.lfo = c.lfo;
+        self.filter.set(c.filter_kind, c.filter_value);
+    }
+
+    /// Advances the LFO and the glide by one frame.
+    fn modulate(&mut self, frame_len: i32, sample_rate: u32) {
+        self.lfo_step_mul = 1.0;
+        self.lfo_gain_mul = 1.0;
+        let lfo = self.lfo;
+        if lfo.depth != 0.0 && lfo.range != 0 {
+            self.lfo_phase += lfo.speed * (frame_len as f32 / sample_rate as f32);
+            self.lfo_phase -= math::floorf(self.lfo_phase);
+            let value = lfo.depth * math::sinf(TAU * self.lfo_phase) * lfo.range as f32;
+            match lfo.target {
+                LfoTarget::Pitch => self.lfo_step_mul = math::powf(2.0, value / 12.0),
+                LfoTarget::Volume => self.lfo_gain_mul = db_to_linear(value * 60.0),
+                LfoTarget::Pan => {
+                    let pan = (self.live_pan as f32 + value).clamp(0.0, 127.0);
+                    (self.amp_l, self.amp_r) = pan_gains(self.live_amp, pan);
+                }
+                LfoTarget::Other(_) => {}
+            }
+        }
+        if self.porta.frames > 0 {
+            if self.porta_elapsed < self.porta.frames {
+                let left = (self.porta.frames - self.porta_elapsed) as f32;
+                let offset = self.porta.start * left / self.porta.frames as f32;
+                self.lfo_step_mul *= math::powf(2.0, offset / 12.0);
+                self.porta_elapsed += 1;
+            } else {
+                self.porta.frames = 0;
+            }
+        }
     }
 
     /// Starts the release.
@@ -163,6 +329,7 @@ impl Voice {
         resampler: &Resampler,
         mode: Interpolation,
         frame_len: i32,
+        sample_rate: u32,
         out: &mut [f32],
     ) -> bool {
         let loop_end = if wave.looped {
@@ -176,20 +343,22 @@ impl Voice {
                 if !self.env.step() {
                     return false;
                 }
-                // The gain ramps linearly to the new envelope level over one frame.
-                let target = db_to_linear(self.env.value());
+                self.modulate(frame_len, sample_rate);
+                // The gain ramps linearly to the new level over one frame.
+                let target = db_to_linear(self.env.value()) * self.lfo_gain_mul;
                 self.gain_step = (target - self.cur_gain) / frame_len as f32;
                 self.frame_left = frame_len;
             }
             let idx = self.pos as usize;
             let frac = (self.pos - idx as f64) as f32;
-            let sample = resampler.read(mode, wave, idx, frac, self.step, self.looped);
-            let g = self.cur_gain * sample;
+            let step = self.step * f64::from(self.lfo_step_mul);
+            let sample = resampler.read(mode, wave, idx, frac, step, self.looped);
+            let g = self.cur_gain * self.filter.process(sample);
             frame[0] += g * self.amp_l;
             frame[1] += g * self.amp_r;
             self.cur_gain += self.gain_step;
             self.frame_left -= 1;
-            self.pos += self.step;
+            self.pos += step;
             if self.pos >= loop_end {
                 if wave.looped && loop_end > loop_start {
                     self.pos -= loop_end - loop_start;

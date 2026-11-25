@@ -1,7 +1,7 @@
 //! Single held or gated notes from corpus banks render the same float mix as the reference.
 
 use sarkit_engine::bank::{BankSelection, ResolvedBank, sequence_banks};
-use sarkit_engine::{Interpolation, Mixer, Note};
+use sarkit_engine::{Controls, Interpolation, Lfo, LfoTarget, Mixer, Note, Portamento};
 use sarkit_format::SoundArchive;
 use sarkit_testkit::require_corpus;
 
@@ -16,8 +16,7 @@ fn render(bank: &ResolvedBank, program: usize, key: i32, mode: Interpolation, ga
         velocity: 110,
         transpose: 0,
         gate,
-        controls: Default::default(),
-        envelope: Default::default(),
+        ..Default::default()
     };
     mixer.note_on(bank, region, &note);
     let mut out = vec![0.0f32; 48000 * 2];
@@ -27,6 +26,10 @@ fn render(bank: &ResolvedBank, program: usize, key: i32, mode: Interpolation, ga
             mixer.tick_gates();
         }
     }
+    hash(&out)
+}
+
+fn hash(out: &[f32]) -> u64 {
     out.iter()
         .flat_map(|s| s.to_bits().to_le_bytes())
         .fold(0xcbf2_9ce4_8422_2325, |h, b| {
@@ -108,6 +111,153 @@ fn single_notes_match_reference() {
         let hash = render(&bank, program, key, mode, gate);
         if hash != expected {
             failed.push(format!("{sound} program {program} key {key}: {hash:#018x}"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Plays a scripted scenario of LFO, glide, filter, stealing or tie on program 2 of the mset bank.
+fn scenario(bank: &ResolvedBank, number: u32) -> u64 {
+    let mut mixer = Mixer::new(48000, if number == 7 { 2 } else { 64 });
+    let base = Controls {
+        gain: 0.8,
+        pan: 70,
+        ..Default::default()
+    };
+    let lfo = |depth, speed, kind: u8, range| Lfo {
+        depth,
+        speed,
+        target: LfoTarget::from(kind),
+        range,
+    };
+    let on = |mixer: &mut Mixer, track, key: i32, controls: Controls, tie, glide: (f32, i32)| {
+        let Some((region, _)) = bank.find(2, key as u8) else {
+            return;
+        };
+        let note = Note {
+            track,
+            key,
+            velocity: 100,
+            controls,
+            tie,
+            portamento: Portamento {
+                start: glide.0,
+                frames: glide.1,
+            },
+            ..Default::default()
+        };
+        mixer.note_on(bank, region, &note);
+    };
+    let filtered = |kind, value| Controls {
+        filter_kind: kind,
+        filter_value: value,
+        ..base
+    };
+    match number {
+        1 => on(
+            &mut mixer,
+            0,
+            60,
+            Controls {
+                lfo: lfo(0.5, 6.25, 0, 1),
+                ..base
+            },
+            false,
+            (0.0, 0),
+        ),
+        2 => on(
+            &mut mixer,
+            0,
+            60,
+            Controls {
+                lfo: lfo(0.8, 3.0, 1, 2),
+                ..base
+            },
+            false,
+            (0.0, 0),
+        ),
+        3 => {
+            let l = lfo(10.0 / 128.0, 16.0 * 0.39062, 2, 30);
+            on(
+                &mut mixer,
+                0,
+                60,
+                Controls { lfo: l, ..base },
+                false,
+                (0.0, 0),
+            );
+        }
+        4 => on(&mut mixer, 0, 60, base, false, (12.0, 40)),
+        5 => on(&mut mixer, 0, 60, filtered(1, 0.6), false, (0.0, 0)),
+        6 => on(&mut mixer, 0, 60, filtered(3, 0.6), false, (0.0, 0)),
+        _ => on(&mut mixer, 0, 60, base, false, (0.0, 0)),
+    }
+    let mut out = vec![0.0f32; 48000 * 2];
+    for b in 0..187 {
+        if b == 50 {
+            match number {
+                8 => on(&mut mixer, 0, 67, base, true, (-7.0, 10)),
+                7 => on(&mut mixer, 1, 62, base, false, (0.0, 0)),
+                5 | 6 => {
+                    let kind = if number == 5 { 2 } else { 4 };
+                    mixer.update_track(
+                        0,
+                        Controls {
+                            bend: 0.5,
+                            ..filtered(kind, 0.3)
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        if number == 7 && b == 60 {
+            mixer.release_track(0);
+            on(&mut mixer, 2, 64, base, false, (0.0, 0));
+        }
+        if number == 7 && b == 70 {
+            on(&mut mixer, 3, 65, base, false, (0.0, 0));
+        }
+        if b == 120 {
+            let c = Controls {
+                gain: 0.5,
+                pan: 40,
+                bend: -1.0,
+                lfo: lfo(0.3, 5.0, 0, 2),
+                filter_kind: 5,
+                filter_value: 0.9,
+            };
+            mixer.update_track(0, c);
+        }
+        let start = b * 256;
+        let end = (start + 256).min(48000);
+        mixer.render(bank, &mut out[start * 2..end * 2]);
+    }
+    hash(&out)
+}
+
+#[test]
+fn modulation_scenarios_match_reference() {
+    let dir = require_corpus!();
+    let ar = SoundArchive::from_bytes(&std::fs::read(dir.join("mset.bcsar")).unwrap()).unwrap();
+    let (index, _) = ar.sound_by_name("BGM_CTR_MSET").unwrap();
+    let banks = sequence_banks(ar.sequence(index).unwrap(), BankSelection::Primary);
+    let bank = ResolvedBank::resolve(&ar, &banks).unwrap();
+    let expected = [
+        0x7695_3ee5_d2f2_71c2,
+        0x3d6c_682d_1a64_3b80,
+        0x05ae_6f7b_dc17_c556,
+        0xc740_6279_abc8_1513,
+        0xc216_1da6_930c_f7a4,
+        0xab99_7ed7_1693_322f,
+        0xba7b_1546_928e_4b92,
+        0xa400_9bd0_b8b3_c773,
+    ];
+    let mut failed = Vec::new();
+    for (number, want) in (1..).zip(expected) {
+        let got = scenario(&bank, number);
+        if got != want {
+            failed.push(format!("scenario {number}: {got:#018x}"));
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");

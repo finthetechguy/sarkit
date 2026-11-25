@@ -60,6 +60,16 @@ impl Mixer {
         let Some(wave) = bank.wave(index).filter(|w| !w.samples.is_empty()) else {
             return;
         };
+        if note.tie {
+            let rate = self.sample_rate;
+            let held = self
+                .sounding()
+                .find(|v| !v.released && v.track == note.track);
+            if let Some(v) = held {
+                v.tie(note, region, rate);
+                return;
+            }
+        }
         let voice = Voice::new(note, region, index, wave, self.sample_rate);
         let slot = self.alloc();
         self.voices[slot] = Some(voice);
@@ -137,6 +147,7 @@ impl Mixer {
                     &self.resampler,
                     self.interpolation,
                     self.frame_len,
+                    self.sample_rate,
                     out,
                 )
             });

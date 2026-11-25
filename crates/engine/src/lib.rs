@@ -8,6 +8,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod bank;
+pub mod biquad;
 pub mod envelope;
 mod math;
 pub mod mixer;
@@ -17,4 +18,4 @@ pub mod voice;
 pub use bank::{BankSelection, DecodedWave, Program, Region, ResolvedBank};
 pub use mixer::Mixer;
 pub use resample::Interpolation;
-pub use voice::{Controls, EnvelopeOverrides, Note};
+pub use voice::{Controls, EnvelopeOverrides, Lfo, LfoTarget, Note, Portamento};

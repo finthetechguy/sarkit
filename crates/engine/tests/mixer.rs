@@ -34,8 +34,7 @@ fn note(track: usize, key: i32, gate: i64) -> Note {
         velocity: 127,
         transpose: 0,
         gate,
-        controls: Controls::default(),
-        envelope: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -116,7 +115,7 @@ fn pan_and_gain_controls() {
         Controls {
             gain: 0.5,
             pan: 0,
-            bend: 0.0,
+            ..Default::default()
         },
     );
     let out = render(&mut mixer, &bank, 4800);
