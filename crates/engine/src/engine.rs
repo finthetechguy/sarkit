@@ -310,9 +310,13 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         if let Some((_, b)) = self.banks.iter().find(|(k, _)| *k == ids) {
             return Ok(Arc::clone(b));
         }
-        let bank = Arc::new(
-            ResolvedBank::resolve(self.archive.borrow(), &ids).map_err(RenderError::Bank)?,
-        );
+        let files = self
+            .files
+            .0
+            .as_deref_mut()
+            .map(|f| f as &mut dyn FileSource);
+        let bank = ResolvedBank::resolve_with(self.archive.borrow(), &ids, files);
+        let bank = Arc::new(bank.map_err(RenderError::Bank)?);
         self.banks.push((ids, Arc::clone(&bank)));
         Ok(bank)
     }

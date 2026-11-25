@@ -218,19 +218,29 @@ fn variables_read_back() {
     assert_eq!(e.global_variable(16), None);
 }
 
-/// The synthetic archive with the sequence file moved out to `seq/short.bcseq`.
-fn external_archive() -> (SoundArchive, Vec<u8>) {
+/// `ar` with each file in `moved` stored outside the archive at its path, and those files in memory.
+fn move_out(ar: SoundArchive, moved: &[(u32, &str)]) -> (SoundArchive, MemorySource) {
     use sarkit_format::sar::info::FileLocation;
-    let ar = archive();
-    let file_id = ar.sound(0).unwrap().file_id;
-    let data = ar.file_data(file_id).unwrap().to_vec();
     let mut info = ar.info().clone();
-    info.files[file_id as usize].location = FileLocation::External(b"seq/short.bcseq\0".to_vec());
     let mut files = ar.files().clone();
-    files.slots[file_id as usize] = None;
+    let mut source = MemorySource::new();
+    for &(id, path) in moved {
+        source.insert(path, ar.file_data(id).unwrap().to_vec());
+        let mut raw = path.as_bytes().to_vec();
+        raw.push(0);
+        info.files[id as usize].location = FileLocation::External(raw);
+        files.slots[id as usize] = None;
+    }
     let ar =
         SoundArchive::from_parts(ar.header().clone(), ar.strg().cloned(), info, files).unwrap();
-    (ar, data)
+    (ar, source)
+}
+
+/// The synthetic archive with the sequence file moved out to `seq/short.bcseq`.
+fn external_archive() -> (SoundArchive, MemorySource) {
+    let ar = archive();
+    let file_id = ar.sound(0).unwrap().file_id;
+    move_out(ar, &[(file_id, "seq/short.bcseq")])
 }
 
 #[test]
@@ -239,7 +249,7 @@ fn external_file_plays_from_the_file_source() {
     plain.play(0).unwrap();
     let expected = render(&mut plain, 24000);
 
-    let (ar, data) = external_archive();
+    let (ar, files) = external_archive();
     let config = EngineConfig {
         master: None,
         ..EngineConfig::default()
@@ -248,8 +258,46 @@ fn external_file_plays_from_the_file_source() {
     let err = e.play(0).unwrap_err().to_string();
     assert_eq!(err, "missing external file: seq/short.bcseq");
 
-    let mut files = MemorySource::new();
-    files.insert("seq/short.bcseq", data);
+    let mut e = Engine::new(ar, config);
+    e.set_file_source(Box::new(files));
+    e.play(0).unwrap();
+    assert_eq!(render(&mut e, 24000), expected);
+}
+
+#[test]
+fn external_bank_and_wave_archive_load_from_the_file_source() {
+    use sarkit_engine::bank::{BankSelection, sequence_banks};
+    use sarkit_format::ItemId;
+    use sarkit_format::common::item_type;
+
+    let mut plain = engine();
+    plain.play(0).unwrap();
+    let expected = render(&mut plain, 24000);
+
+    let ar = archive();
+    let bank = sequence_banks(ar.sequence(0).unwrap(), BankSelection::Primary)[0];
+    let bank_file = ar.bank(bank).unwrap().file_id;
+    let warc_file = ar
+        .wave_archive_file(ItemId::new(item_type::WAVE_ARCHIVE, 0))
+        .unwrap();
+    let (ar, files) = move_out(
+        ar,
+        &[
+            (bank_file, "bank/sine.bcbnk"),
+            (warc_file, "wave/sine.bcwar"),
+        ],
+    );
+    let config = EngineConfig {
+        master: None,
+        ..EngineConfig::default()
+    };
+    let mut e = Engine::new(ar.clone(), config);
+    let err = e.play(0).unwrap_err().to_string();
+    assert!(
+        err.ends_with("missing external file: bank/sine.bcbnk"),
+        "{err}"
+    );
+
     let mut e = Engine::new(ar, config);
     e.set_file_source(Box::new(files));
     e.play(0).unwrap();
