@@ -21,11 +21,11 @@ pub enum LfoTarget {
     /// Pan, in pan steps.
     Pan,
     /// A target with no effect.
-    Other(u8),
+    Other(i32),
 }
 
-impl From<u8> for LfoTarget {
-    fn from(kind: u8) -> Self {
+impl From<i32> for LfoTarget {
+    fn from(kind: i32) -> Self {
         match kind {
             0 => Self::Pitch,
             1 => Self::Volume,

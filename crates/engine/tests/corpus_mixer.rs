@@ -124,7 +124,7 @@ fn scenario(bank: &ResolvedBank, number: u32) -> u64 {
         pan: 70,
         ..Default::default()
     };
-    let lfo = |depth, speed, kind: u8, range| Lfo {
+    let lfo = |depth, speed, kind: i32, range| Lfo {
         depth,
         speed,
         target: LfoTarget::from(kind),

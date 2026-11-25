@@ -13,9 +13,11 @@ pub mod envelope;
 mod math;
 pub mod mixer;
 pub mod resample;
+pub mod seq;
 pub mod voice;
 
 pub use bank::{BankSelection, DecodedWave, Program, Region, ResolvedBank};
 pub use mixer::Mixer;
 pub use resample::Interpolation;
+pub use seq::Sequencer;
 pub use voice::{Controls, EnvelopeOverrides, Lfo, LfoTarget, Note, Portamento};
