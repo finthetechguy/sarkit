@@ -8,9 +8,9 @@ use std::time::Duration;
 use sarkit_format::SoundArchive;
 use sarkit_output::Output;
 
-use crate::render::{Engine, Seed, Tracks, sequence_index};
+use crate::render::{Engine, Seed, Tracks, sound_index};
 
-/// Plays sequence `sound` on the default output device until it ends or Ctrl-C is pressed.
+/// Plays `sound`, of any kind, on the default output device until it ends or Ctrl-C is pressed.
 pub(crate) fn run(
     archive: &SoundArchive,
     path: &Path,
@@ -19,7 +19,7 @@ pub(crate) fn run(
     tracks: &Tracks,
     seed: Option<Seed>,
 ) -> Result<String, String> {
-    let index = sequence_index(archive, sound)?;
+    let index = sound_index(archive, sound)?;
     let mut options = engine.options();
     options.note_mask = tracks.mask()?;
     if let Some(Seed(s)) = seed {

@@ -119,6 +119,8 @@ pub struct StreamReader {
     block_len: usize,
     pos: u32,
     error: Option<FileError>,
+    loop_limit: Option<u32>,
+    passes: u32,
 }
 
 impl core::fmt::Debug for StreamReader {
@@ -178,7 +180,15 @@ impl StreamReader {
             block_len: 0,
             pos: 0,
             error: None,
+            loop_limit: None,
+            passes: 0,
         })
+    }
+
+    /// Ends a looping stream once it reaches the loop end for the `passes`-th time; `None` loops forever.
+    pub fn set_loop_limit(&mut self, passes: Option<u32>) {
+        self.loop_limit = passes;
+        self.passes = 0;
     }
 
     /// Stream settings.
@@ -317,7 +327,13 @@ impl StreamReader {
             if info.loop_flag == 0 || info.loop_start >= info.loop_end {
                 return None;
             }
+            self.passes = self.passes.saturating_add(1);
+            if self.loop_limit.is_some_and(|n| self.passes >= n) {
+                return None;
+            }
+            let passes = self.passes;
             self.seek(info.loop_start);
+            self.passes = passes;
             if self.error.is_some() {
                 return None;
             }
@@ -478,6 +494,11 @@ impl StreamVoice {
     /// The reader, for its position and errors.
     pub(crate) fn reader(&self) -> &StreamReader {
         &self.reader
+    }
+
+    /// Ends a looping stream after `passes` passes; `None` loops forever.
+    pub(crate) fn set_loop_limit(&mut self, passes: Option<u32>) {
+        self.reader.set_loop_limit(passes);
     }
 
     /// Moves playback to `sample`.

@@ -23,6 +23,9 @@ pub(crate) struct Engine {
     /// Load every bank the sequence lists, not only the first.
     #[arg(long)]
     all_banks: bool,
+    /// Stop a looping stream after it plays to the loop end this many times.
+    #[arg(long)]
+    loops: Option<u32>,
 }
 
 /// Output settings shared by `render` and `testnote`.
@@ -152,6 +155,7 @@ impl Engine {
             } else {
                 BankSelection::Primary
             },
+            loops: self.loops,
             ..RenderOptions::default()
         }
     }
@@ -183,6 +187,14 @@ impl Output {
     }
 }
 
+/// Index of the sound named `sound`, of any kind.
+pub(crate) fn sound_index(archive: &SoundArchive, sound: &str) -> Result<u32, String> {
+    archive
+        .sound_by_name(sound)
+        .map(|(index, _)| index)
+        .ok_or_else(|| format!("no sound named `{sound}`"))
+}
+
 pub(crate) fn sequence_index(archive: &SoundArchive, sound: &str) -> Result<u32, String> {
     let (index, _) = archive
         .sound_by_name(sound)
@@ -206,7 +218,7 @@ fn peak_and_rms(samples: &[f32]) -> (f64, f64) {
     (peak, rms)
 }
 
-/// Renders sequence `sound` to a WAV file.
+/// Renders `sound`, of any kind, to a WAV file.
 pub(crate) fn run(
     archive: &SoundArchive,
     path: &Path,
@@ -215,7 +227,7 @@ pub(crate) fn run(
     tracks: &Tracks,
     seed: Option<Seed>,
 ) -> Result<String, String> {
-    let index = sequence_index(archive, sound)?;
+    let index = sound_index(archive, sound)?;
     let mut options = output.options();
     options.note_mask = tracks.mask()?;
     if let Some(Seed(s)) = seed {
@@ -231,6 +243,14 @@ pub(crate) fn run(
         .filter(|&t| s.track_notes[t] > 0)
         .map(|t| format!("t{t}={}", s.track_notes[t]))
         .collect();
+    if archive.sequence(index).is_none() {
+        return Ok(format!(
+            "{}: {} frames ({:.1} s), peak {peak:.3}, rms {rms:.3}\n",
+            output.out.display(),
+            r.frames(),
+            r.frames() as f64 / f64::from(options.sample_rate),
+        ));
+    }
     let mut text = format!(
         "{}: {} frames ({:.1} s), tempo {}, peak {peak:.3}, rms {rms:.3}, peak voices {}\n",
         output.out.display(),

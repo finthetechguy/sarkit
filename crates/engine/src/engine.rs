@@ -107,6 +107,8 @@ pub struct PlayOptions {
     pub note_mask: Option<u32>,
     /// Fade-in length in milliseconds.
     pub fade_in_ms: u32,
+    /// For a looping stream, how many times it plays to the loop end before stopping; `None` loops forever.
+    pub loops: Option<u32>,
 }
 
 /// A volume ramp moved once per 5 ms frame.
@@ -387,8 +389,9 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         options: PlayOptions,
     ) -> Result<Handle, RenderError> {
         let mask = options.note_mask.unwrap_or(u32::MAX);
-        let voice =
+        let mut voice =
             StreamVoice::new(source, mask, self.config.sample_rate).map_err(RenderError::Stream)?;
+        voice.set_loop_limit(options.loops);
         self.start(Body::Stream(voice), options)
     }
 
@@ -680,14 +683,15 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             match &mut a.body {
                 Body::Stream(v) => {
                     ended = v.ended();
-                    a.countdown = usize::MAX;
+                    // Streams and wave sounds are checked once per frame so they end on time.
+                    a.countdown = frame_len;
                 }
                 Body::Wave(w) => {
                     self.mixer.set_owner(i);
                     w.step(&mut self.mixer);
                     self.peak_voices = self.peak_voices.max(self.mixer.active_voices());
                     ended = w.all_started() && self.mixer.owner_voices(i) == 0;
-                    a.countdown = w.frames_to_next();
+                    a.countdown = w.frames_to_next().min(frame_len);
                 }
                 Body::Seq(seq) => {
                     while a.countdown == 0 {

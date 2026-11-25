@@ -59,11 +59,11 @@ enum Cmd {
         #[arg(long, value_parser = parse_offset)]
         from: Option<u32>,
     },
-    /// Render a sequence sound to a WAV file.
+    /// Render a sequence, stream or wave sound to a WAV file.
     Render {
         /// The `.bcsar` file.
         archive: PathBuf,
-        /// Name of a sequence sound.
+        /// Name of the sound.
         sound: String,
         #[command(flatten)]
         output: render::Output,
@@ -82,11 +82,11 @@ enum Cmd {
         #[command(flatten)]
         options: export::Options,
     },
-    /// Play a sequence sound on the default audio device until it ends or Ctrl-C is pressed.
+    /// Play a sequence, stream or wave sound on the default audio device until it ends or Ctrl-C is pressed.
     Play {
         /// The `.bcsar` file.
         archive: PathBuf,
-        /// Name of a sequence sound.
+        /// Name of the sound.
         sound: String,
         #[command(flatten)]
         engine: render::Engine,

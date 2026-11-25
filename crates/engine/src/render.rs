@@ -39,6 +39,8 @@ pub struct RenderOptions {
     pub note_mask: Option<u32>,
     /// Which of the sequence's banks to load.
     pub banks: BankSelection,
+    /// For a looping stream, how many times it plays to the loop end; `None` loops until `seconds`.
+    pub loops: Option<u32>,
 }
 
 impl Default for RenderOptions {
@@ -53,6 +55,7 @@ impl Default for RenderOptions {
             seed: DEFAULT_SEED,
             note_mask: None,
             banks: BankSelection::Primary,
+            loops: None,
         }
     }
 }
@@ -75,6 +78,7 @@ impl RenderOptions {
     fn play(&self) -> PlayOptions {
         PlayOptions {
             note_mask: self.note_mask,
+            loops: self.loops,
             ..PlayOptions::default()
         }
     }
@@ -234,7 +238,7 @@ pub fn sound_bank(
     ResolvedBank::resolve(archive, &banks).map_err(RenderError::Bank)
 }
 
-/// Renders sequence sound `index` of `archive`.
+/// Renders sound `index` of `archive`: a sequence, stream or wave sound.
 pub fn render_sound(
     archive: &SoundArchive,
     index: u32,
