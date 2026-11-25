@@ -1,0 +1,252 @@
+//! The `render` and `testnote` commands.
+
+use std::path::{Path, PathBuf};
+
+use sarkit_convert::wav::{self, WavFormat};
+use sarkit_engine::bank::BankSelection;
+use sarkit_engine::render::{self, RenderOptions};
+use sarkit_engine::{Interpolation, MasterMode};
+use sarkit_format::SoundArchive;
+
+/// Output settings shared by `render` and `testnote`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct Output {
+    /// WAV file to write.
+    #[arg(short, long)]
+    out: PathBuf,
+    /// Seconds to render at most.
+    #[arg(long, default_value_t = 30.0)]
+    secs: f64,
+    /// Gain applied to the mix before the master stage.
+    #[arg(long, default_value_t = 1.1)]
+    gain: f32,
+    /// How waves are read between samples.
+    #[arg(long, value_enum, default_value_t = Interp::Sinc)]
+    interp: Interp,
+    /// How peaks are kept within full scale.
+    #[arg(long, value_enum, default_value_t = Limiter::Limit)]
+    limiter: Limiter,
+    /// Add triangular dither before rounding to 16 bits.
+    #[arg(long, conflicts_with = "float")]
+    dither: bool,
+    /// Write 32-bit float samples instead of 16-bit.
+    #[arg(long)]
+    float: bool,
+    /// Size of the voice pool.
+    #[arg(long, default_value_t = 64)]
+    voices: usize,
+    /// Load every bank the sequence lists, not only the first.
+    #[arg(long)]
+    all_banks: bool,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub(crate) enum Interp {
+    /// Windowed sinc.
+    Sinc,
+    /// Two-point linear.
+    Linear,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub(crate) enum Limiter {
+    /// Look-ahead brickwall limiter.
+    Limit,
+    /// Clamp to full scale.
+    Hard,
+    /// Soft clip with `tanh`.
+    Tanh,
+}
+
+/// Track selection for `render`.
+#[derive(Debug, clap::Args)]
+pub(crate) struct Tracks {
+    /// Play only this track.
+    #[arg(long, conflicts_with_all = ["tracks", "all_tracks"])]
+    solo: Option<u8>,
+    /// Play only these tracks, such as `0,1,2`.
+    #[arg(long, value_delimiter = ',', conflicts_with = "all_tracks")]
+    tracks: Option<Vec<u8>>,
+    /// Play every track, ignoring the sound's track mask.
+    #[arg(long)]
+    all_tracks: bool,
+    /// Mute these tracks, such as `3,4`.
+    #[arg(long, value_delimiter = ',')]
+    mute: Vec<u8>,
+}
+
+impl Tracks {
+    /// The note mask, or `None` to use the sound's own track mask.
+    fn mask(&self) -> Result<Option<u32>, String> {
+        let bit = |t: u8| {
+            if t < 16 {
+                Ok(1u32 << t)
+            } else {
+                Err(format!("track {t} is not between 0 and 15"))
+            }
+        };
+        let mut mask = if let Some(t) = self.solo {
+            Some(bit(t)?)
+        } else if let Some(list) = &self.tracks {
+            Some(
+                list.iter()
+                    .try_fold(0, |m, &t| Ok::<_, String>(m | bit(t)?))?,
+            )
+        } else if self.all_tracks || !self.mute.is_empty() {
+            Some(u32::MAX)
+        } else {
+            None
+        };
+        if let Some(m) = &mut mask {
+            for &t in &self.mute {
+                *m &= !bit(t)?;
+            }
+        }
+        Ok(mask)
+    }
+}
+
+fn parse_seed(s: &str) -> Result<u32, String> {
+    if s == "time" {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?;
+        return Ok(now.as_nanos() as u32);
+    }
+    let r = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16),
+        None => s.parse(),
+    };
+    r.map_err(|e| format!("`{s}` is not a seed: {e}"))
+}
+
+/// Seed of random arguments: a number such as `42` or `0x1234`, or `time`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Seed(pub(crate) u32);
+
+impl std::str::FromStr for Seed {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        parse_seed(s).map(Seed)
+    }
+}
+
+impl Output {
+    fn options(&self) -> RenderOptions {
+        RenderOptions {
+            seconds: self.secs,
+            master_gain: self.gain,
+            voices: self.voices,
+            interpolation: match self.interp {
+                Interp::Sinc => Interpolation::Sinc,
+                Interp::Linear => Interpolation::Linear,
+            },
+            master: match self.limiter {
+                Limiter::Limit => MasterMode::Limit,
+                Limiter::Hard => MasterMode::Hard,
+                Limiter::Tanh => MasterMode::Tanh,
+            },
+            banks: if self.all_banks {
+                BankSelection::All
+            } else {
+                BankSelection::Primary
+            },
+            ..RenderOptions::default()
+        }
+    }
+
+    fn write(&self, samples: &[f32], rate: u32) -> Result<(), String> {
+        let format = if self.float {
+            WavFormat::Float32
+        } else if self.dither {
+            WavFormat::Pcm16Dither
+        } else {
+            WavFormat::Pcm16
+        };
+        let bytes = wav::to_bytes(samples, rate, 2, format);
+        std::fs::write(&self.out, bytes).map_err(|e| format!("{}: {e}", self.out.display()))
+    }
+}
+
+fn sequence_index(archive: &SoundArchive, sound: &str) -> Result<u32, String> {
+    let (index, _) = archive
+        .sound_by_name(sound)
+        .ok_or_else(|| format!("no sound named `{sound}`"))?;
+    archive
+        .sequence(index)
+        .map(|_| index)
+        .ok_or_else(|| format!("`{sound}` is not a sequence sound"))
+}
+
+fn peak_and_rms(samples: &[f32]) -> (f64, f64) {
+    let peak = samples
+        .iter()
+        .fold(0.0f64, |m, &s| m.max(f64::from(s.abs())));
+    let sum: f64 = samples.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+    let rms = if samples.is_empty() {
+        0.0
+    } else {
+        (sum / samples.len() as f64).sqrt()
+    };
+    (peak, rms)
+}
+
+/// Renders sequence `sound` to a WAV file.
+pub(crate) fn run(
+    archive: &SoundArchive,
+    sound: &str,
+    output: &Output,
+    tracks: &Tracks,
+    seed: Option<Seed>,
+) -> Result<String, String> {
+    let index = sequence_index(archive, sound)?;
+    let mut options = output.options();
+    options.note_mask = tracks.mask()?;
+    if let Some(Seed(s)) = seed {
+        options.seed = s;
+    }
+    let r = render::render_sound(archive, index, &options).map_err(|e| e.to_string())?;
+    output.write(&r.samples, options.sample_rate)?;
+    let (peak, rms) = peak_and_rms(&r.samples);
+    let s = &r.stats;
+    let per_track: Vec<String> = (0..16)
+        .filter(|&t| s.track_notes[t] > 0)
+        .map(|t| format!("t{t}={}", s.track_notes[t]))
+        .collect();
+    let mut text = format!(
+        "{}: {} frames ({:.1} s), tempo {}, peak {peak:.3}, rms {rms:.3}, peak voices {}\n",
+        output.out.display(),
+        r.frames(),
+        r.frames() as f64 / f64::from(options.sample_rate),
+        r.tempo,
+        r.peak_voices,
+    );
+    text += &format!("notes per track: {}\n", per_track.join(" "));
+    text += &format!("notes: {} played, {} with no region", s.attempts, s.misses);
+    if s.missing_programs != 0 {
+        let missing: Vec<String> = (0..32)
+            .filter(|p| s.missing_programs & (1 << p) != 0)
+            .map(|p| p.to_string())
+            .collect();
+        text += &format!(" (programs {})", missing.join(" "));
+    }
+    text.push('\n');
+    Ok(text)
+}
+
+/// Renders one held note of `program` at `key`, using the banks of sequence `sound`.
+pub(crate) fn test_note(
+    archive: &SoundArchive,
+    sound: &str,
+    program: usize,
+    key: u8,
+    output: &Output,
+) -> Result<String, String> {
+    let index = sequence_index(archive, sound)?;
+    let options = output.options();
+    let bank = render::sound_bank(archive, index, options.banks).map_err(|e| e.to_string())?;
+    let samples = render::render_test_note(&bank, program, key, &options)
+        .ok_or_else(|| format!("program {program} has no region for key {key}"))?;
+    output.write(&samples, options.sample_rate)?;
+    Ok(format!("{}: one note\n", Path::new(&output.out).display()))
+}

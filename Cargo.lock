@@ -162,6 +162,7 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "sarkit-convert",
+ "sarkit-engine",
  "sarkit-format",
  "sarkit-testkit",
  "serde_json",

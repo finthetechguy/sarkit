@@ -5,6 +5,7 @@
 mod census;
 mod disasm;
 mod extract;
+mod render;
 mod report;
 
 use std::path::PathBuf;
@@ -55,6 +56,33 @@ enum Cmd {
         /// Start at this offset into the sequence data instead, such as `0x1a0`.
         #[arg(long, value_parser = parse_offset)]
         from: Option<u32>,
+    },
+    /// Render a sequence sound to a WAV file.
+    Render {
+        /// The `.bcsar` file.
+        archive: PathBuf,
+        /// Name of a sequence sound.
+        sound: String,
+        #[command(flatten)]
+        output: render::Output,
+        #[command(flatten)]
+        tracks: render::Tracks,
+        /// Seed of random arguments, such as `42` or `0x1234`, or `time` for a new one each run.
+        #[arg(long)]
+        seed: Option<render::Seed>,
+    },
+    /// Render one held note from the banks of a sequence sound, at velocity 110.
+    Testnote {
+        /// The `.bcsar` file.
+        archive: PathBuf,
+        /// Name of the sequence sound whose banks to use.
+        sound: String,
+        /// Program number.
+        program: usize,
+        /// MIDI key.
+        key: u8,
+        #[command(flatten)]
+        output: render::Output,
     },
     /// Count how each sequence command is used across a folder of archives.
     Census {
@@ -113,6 +141,34 @@ fn run(cli: Cli) -> Result<(), String> {
         emit(&disasm::run(&open(archive)?, sound, *from)?);
         return Ok(());
     }
+    if let Cmd::Render {
+        archive,
+        sound,
+        output,
+        tracks,
+        seed,
+    } = &cli.command
+    {
+        emit(&render::run(&open(archive)?, sound, output, tracks, *seed)?);
+        return Ok(());
+    }
+    if let Cmd::Testnote {
+        archive,
+        sound,
+        program,
+        key,
+        output,
+    } = &cli.command
+    {
+        emit(&render::test_note(
+            &open(archive)?,
+            sound,
+            *program,
+            *key,
+            output,
+        )?);
+        return Ok(());
+    }
     if let Cmd::Census { dir, json } = &cli.command {
         emit(&census::run(dir, *json)?);
         return Ok(());
@@ -120,7 +176,11 @@ fn run(cli: Cli) -> Result<(), String> {
     let (target, sound) = match &cli.command {
         Cmd::Info(t) | Cmd::List(t) => (t, None),
         Cmd::Tree { target, sound } => (target, sound.as_deref()),
-        Cmd::Extract { .. } | Cmd::Disasm { .. } | Cmd::Census { .. } => {
+        Cmd::Extract { .. }
+        | Cmd::Disasm { .. }
+        | Cmd::Census { .. }
+        | Cmd::Render { .. }
+        | Cmd::Testnote { .. } => {
             unreachable!("handled above")
         }
     };
@@ -130,7 +190,11 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Info(_) => report::info(&archive, &name, target.json),
         Cmd::List(_) => report::list(&archive, &name, target.json),
         Cmd::Tree { .. } => report::tree(&archive, sound, target.json)?,
-        Cmd::Extract { .. } | Cmd::Disasm { .. } | Cmd::Census { .. } => {
+        Cmd::Extract { .. }
+        | Cmd::Disasm { .. }
+        | Cmd::Census { .. }
+        | Cmd::Render { .. }
+        | Cmd::Testnote { .. } => {
             unreachable!("handled above")
         }
     };

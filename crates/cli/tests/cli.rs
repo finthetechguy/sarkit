@@ -165,3 +165,72 @@ fn census() {
         "{text}"
     );
 }
+
+fn temp_wav(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    dir.join(name)
+}
+
+#[test]
+fn render_writes_a_wav() {
+    let path = fixture();
+    let path = path.to_str().unwrap();
+    let (ok, _, err) = run(&["list", path]);
+    assert!(ok, "{err}");
+    let sound = synthetic_sequence(path);
+    let out = temp_wav("render.wav");
+    let out_s = out.to_str().unwrap();
+    let (ok, text, err) = run(&["render", path, &sound, "-o", out_s, "--secs", "2"]);
+    assert!(ok, "{err}");
+    assert!(text.contains("notes:"), "{text}");
+    let bytes = std::fs::read(&out).unwrap();
+    assert_eq!(&bytes[..4], b"RIFF");
+    assert!(bytes.len() > 44 && bytes[44..].iter().any(|&b| b != 0));
+
+    let (ok, _, err) = run(&[
+        "render", path, &sound, "-o", out_s, "--secs", "1", "--float", "--mute", "0",
+    ]);
+    assert!(ok, "{err}");
+    let bytes = std::fs::read(&out).unwrap();
+    assert_eq!(&bytes[20..22], &[3, 0]);
+    assert!(
+        bytes[44..].iter().all(|&b| b == 0),
+        "muted track still plays"
+    );
+
+    let (ok, _, err) = run(&["render", path, &sound, "-o", out_s, "--solo", "16"]);
+    assert!(!ok && err.contains("track 16"), "{err}");
+    let (ok, _, err) = run(&["render", path, "NO_SUCH_SOUND", "-o", out_s]);
+    assert!(!ok && err.contains("NO_SUCH_SOUND"), "{err}");
+}
+
+#[test]
+fn testnote_writes_a_wav() {
+    let path = fixture();
+    let path = path.to_str().unwrap();
+    let sound = synthetic_sequence(path);
+    let out = temp_wav("note.wav");
+    let out_s = out.to_str().unwrap();
+    let (ok, _, err) = run(&[
+        "testnote", path, &sound, "0", "60", "-o", out_s, "--secs", "0.5",
+    ]);
+    assert!(ok, "{err}");
+    let bytes = std::fs::read(&out).unwrap();
+    assert_eq!(bytes.len(), 44 + 24000 * 4);
+    let (ok, _, err) = run(&["testnote", path, &sound, "5", "60", "-o", out_s]);
+    assert!(!ok && err.contains("program 5"), "{err}");
+}
+
+/// Name of the synthetic archive's sequence sound.
+fn synthetic_sequence(path: &str) -> String {
+    let v = json(&["list", "--json", path]);
+    v["sounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == "sequence")
+        .unwrap()["name"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
