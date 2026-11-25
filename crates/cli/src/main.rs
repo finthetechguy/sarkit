@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod census;
+mod decode;
 mod disasm;
 mod export;
 mod extract;
@@ -108,6 +109,14 @@ enum Cmd {
         key: u8,
         #[command(flatten)]
         output: render::Output,
+    },
+    /// Decode a `.bcwav` or `.bcstm` file to a 16-bit WAV at its own rate, once from start to end.
+    Decode {
+        /// The wave or stream file.
+        file: PathBuf,
+        /// WAV file to write.
+        #[arg(short, long)]
+        out: PathBuf,
     },
     /// Count how each sequence command is used across a folder of archives.
     Census {
@@ -228,6 +237,10 @@ fn run(cli: Cli) -> Result<(), String> {
         )?);
         return Ok(());
     }
+    if let Cmd::Decode { file, out } = &cli.command {
+        emit(&decode::run(file, out)?);
+        return Ok(());
+    }
     if let Cmd::Census { dir, json } = &cli.command {
         emit(&census::run(dir, *json)?);
         return Ok(());
@@ -237,6 +250,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Tree { target, sound } => (target, sound.as_deref()),
         Cmd::Extract { .. }
         | Cmd::Disasm { .. }
+        | Cmd::Decode { .. }
         | Cmd::Census { .. }
         | Cmd::Render { .. }
         | Cmd::Play { .. }
@@ -253,6 +267,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Tree { .. } => report::tree(&archive, sound, target.json)?,
         Cmd::Extract { .. }
         | Cmd::Disasm { .. }
+        | Cmd::Decode { .. }
         | Cmd::Census { .. }
         | Cmd::Render { .. }
         | Cmd::Play { .. }

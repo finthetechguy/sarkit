@@ -1,4 +1,4 @@
-//! WAV output of interleaved float samples, as 16-bit PCM or 32-bit float.
+//! WAV output of interleaved samples, as 16-bit PCM or 32-bit float.
 
 use std::io::{self, Write};
 
@@ -51,7 +51,34 @@ pub fn write<W: Write>(
         WavFormat::Float32 => (3, 4),
         _ => (1, 2),
     };
-    let data_len = (samples.len() as u32).wrapping_mul(u32::from(bytes));
+    let mut out = header(samples.len(), sample_rate, channels, tag, bytes);
+    let mut dither = Dither(1);
+    for &s in samples {
+        match format {
+            WavFormat::Float32 => out.extend_from_slice(&s.to_le_bytes()),
+            WavFormat::Pcm16 => out.extend_from_slice(&to_pcm16(s * 32767.0).to_le_bytes()),
+            WavFormat::Pcm16Dither => {
+                let a = dither.next();
+                let d = a - dither.next();
+                out.extend_from_slice(&to_pcm16(s * 32767.0 + d).to_le_bytes());
+            }
+        }
+    }
+    w.write_all(&out)
+}
+
+/// The WAV file of 16-bit `samples` (interleaved over `channels`), written unchanged.
+pub fn pcm16_to_bytes(samples: &[i16], sample_rate: u32, channels: u16) -> Vec<u8> {
+    let mut out = header(samples.len(), sample_rate, channels, 1, 2);
+    for s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+/// The 44-byte header of a WAV file holding `count` samples of `bytes` bytes each.
+fn header(count: usize, sample_rate: u32, channels: u16, tag: u16, bytes: u16) -> Vec<u8> {
+    let data_len = (count as u32).wrapping_mul(u32::from(bytes));
     let mut out = Vec::with_capacity(44 + data_len as usize);
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&36u32.wrapping_add(data_len).to_le_bytes());
@@ -66,19 +93,7 @@ pub fn write<W: Write>(
     out.extend_from_slice(&(bytes * 8).to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
-    let mut dither = Dither(1);
-    for &s in samples {
-        match format {
-            WavFormat::Float32 => out.extend_from_slice(&s.to_le_bytes()),
-            WavFormat::Pcm16 => out.extend_from_slice(&to_pcm16(s * 32767.0).to_le_bytes()),
-            WavFormat::Pcm16Dither => {
-                let a = dither.next();
-                let d = a - dither.next();
-                out.extend_from_slice(&to_pcm16(s * 32767.0 + d).to_le_bytes());
-            }
-        }
-    }
-    w.write_all(&out)
+    out
 }
 
 /// The WAV file of `samples` as bytes.
@@ -102,6 +117,18 @@ mod tests {
         assert_eq!(to_pcm16(-40000.0), -32768);
         assert_eq!(to_pcm16(f32::NAN), -32768);
         assert_eq!(to_pcm16(f32::INFINITY), -32768);
+    }
+
+    #[test]
+    fn pcm16_samples_are_written_unchanged() {
+        let bytes = pcm16_to_bytes(&[-32768, 1, 32767], 32000, 1);
+        assert_eq!(bytes.len(), 50);
+        assert_eq!(&bytes[22..24], &1u16.to_le_bytes());
+        assert_eq!(&bytes[44..], &[0x00, 0x80, 0x01, 0x00, 0xff, 0x7f]);
+        assert_eq!(
+            bytes[..44],
+            to_bytes(&[0.0; 3], 32000, 1, WavFormat::Pcm16)[..44]
+        );
     }
 
     #[test]

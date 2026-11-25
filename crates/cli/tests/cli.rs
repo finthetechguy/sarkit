@@ -273,3 +273,79 @@ fn export_writes_midi_and_soundfont() {
     let (ok, _, _) = run(&["export", path, &sound, "-o", base_s, "--midi-format", "2"]);
     assert!(!ok);
 }
+
+fn synthetic(name: &str) -> PathBuf {
+    fixture().with_file_name(name)
+}
+
+/// Runs `decode` on a synthetic file and returns the WAV's rate, channel count and samples.
+fn decode(name: &str) -> (u32, u16, Vec<i16>) {
+    let out = std::env::temp_dir().join(format!("sarkit-decode-{}-{name}.wav", std::process::id()));
+    let (ok, _, err) = run(&[
+        "decode",
+        synthetic(name).to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    let bytes = std::fs::read(&out).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    assert_eq!(&bytes[..4], b"RIFF");
+    assert_eq!(u16::from_le_bytes([bytes[34], bytes[35]]), 16);
+    let channels = u16::from_le_bytes([bytes[22], bytes[23]]);
+    let rate = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+    let samples = bytes[44..]
+        .chunks(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect();
+    (rate, channels, samples)
+}
+
+#[test]
+fn decode_writes_the_exact_samples() {
+    use sarkit_engine::bank::DecodedWave;
+    use sarkit_format::{Endian, Wave};
+
+    // PCM16 samples come out as stored.
+    let bytes = std::fs::read(synthetic("sine_pcm16.bcwav")).unwrap();
+    let wave = Wave::from_bytes(&bytes).unwrap();
+    let raw = wave.samples(0).unwrap();
+    let stored: Vec<i16> = raw[..wave.loop_end as usize * 2]
+        .chunks(2)
+        .map(|b| match wave.header.endian {
+            Endian::Little => i16::from_le_bytes([b[0], b[1]]),
+            Endian::Big => i16::from_be_bytes([b[0], b[1]]),
+        })
+        .collect();
+    assert_eq!(decode("sine_pcm16.bcwav"), (wave.sample_rate, 1, stored));
+
+    // DSP ADPCM matches the engine's wave decoder.
+    let bytes = std::fs::read(synthetic("sine_dsp.bcwav")).unwrap();
+    let engine = DecodedWave::decode(&bytes).unwrap();
+    assert_eq!(
+        decode("sine_dsp.bcwav"),
+        (engine.sample_rate, 1, engine.samples)
+    );
+
+    // A looping stream is decoded once, to its loop end.
+    let bytes = std::fs::read(synthetic("sine.bcstm")).unwrap();
+    let stream = sarkit_format::Stream::from_bytes(&bytes).unwrap();
+    let (rate, length) = (stream.info.sample_rate, stream.info.loop_end as usize);
+    let reader =
+        sarkit_engine::StreamReader::new(Box::new(sarkit_engine::MemoryStream::new(stream)), &[0])
+            .unwrap();
+    let once: Vec<i16> = reader.take(length).map(|[s, _]| s).collect();
+    assert_eq!(decode("sine.bcstm"), (rate, 1, once));
+}
+
+#[test]
+fn decode_refuses_other_files() {
+    let out = std::env::temp_dir().join("sarkit-decode-refused.wav");
+    let (ok, _, err) = run(&[
+        "decode",
+        fixture().to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(!ok && err.contains("not a wave or stream file"), "{err}");
+}
