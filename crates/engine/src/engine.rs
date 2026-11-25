@@ -7,7 +7,7 @@ use core::borrow::Borrow;
 use core::fmt;
 
 use sarkit_format::seq::Sequence;
-use sarkit_format::{ItemId, SoundArchive, SoundKind};
+use sarkit_format::{ItemId, SoundArchive, SoundKind, Stream};
 
 use crate::bank::{BankSelection, ResolvedBank, sequence_banks};
 use crate::master::{self, MasterMode};
@@ -17,6 +17,9 @@ use crate::render::RenderError;
 use crate::resample::Interpolation;
 use crate::seq::{DEFAULT_SEED, Sequencer, Stats, TrackMute, note_mask_from_track_mask};
 use crate::source::{FileSource, LoadError, load_file};
+use crate::stream::{
+    MemoryStream, StreamError, StreamReader, StreamSource, StreamVoice, track_channels,
+};
 
 /// Default number of sounds that can play at once.
 pub const DEFAULT_SOUNDS: usize = 16;
@@ -134,9 +137,18 @@ impl Fade {
     }
 }
 
+type Seq = Sequencer<Vec<u8>, Arc<ResolvedBank>>;
+
+/// What a sound plays.
+#[derive(Debug)]
+enum Body {
+    Seq(Seq),
+    Stream(StreamVoice),
+}
+
 #[derive(Debug)]
 struct Active {
-    seq: Sequencer<Vec<u8>, Arc<ResolvedBank>>,
+    body: Body,
     paused: bool,
     countdown: usize,
     accum: f64,
@@ -151,6 +163,47 @@ struct Active {
 }
 
 impl Active {
+    fn new(body: Body, fade_in_ms: u32) -> Self {
+        let mut fade = Fade::NONE;
+        if fade_in_ms > 0 {
+            fade.value = 0.0;
+            fade.to(1.0, fade_in_ms, false);
+        }
+        Self {
+            body,
+            paused: false,
+            countdown: 0,
+            accum: 0.0,
+            started: false,
+            last_any: false,
+            idle: 0,
+            volume: 1.0,
+            pitch: 1.0,
+            pan: 0.0,
+            tempo_ratio: 1.0,
+            fade,
+        }
+    }
+
+    fn seq(&self) -> Option<&Seq> {
+        match &self.body {
+            Body::Seq(s) => Some(s),
+            Body::Stream(_) => None,
+        }
+    }
+
+    fn seq_mut(&mut self) -> Option<&mut Seq> {
+        match &mut self.body {
+            Body::Seq(s) => Some(s),
+            Body::Stream(_) => None,
+        }
+    }
+
+    /// Tempo and statistics of a sequence.
+    fn summary(&self) -> Option<(i32, Stats)> {
+        self.seq().map(|s| (s.tempo(), *s.stats()))
+    }
+
     fn mix(&self) -> SoundMix {
         SoundMix {
             gain: self.volume * self.fade.value,
@@ -245,8 +298,24 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         let sound = archive
             .sound(index)
             .ok_or(RenderError::NoSuchSound(index))?;
-        if sound.kind() != SoundKind::Sequence {
-            return Err(RenderError::NotSequence(index));
+        match sound.kind() {
+            SoundKind::Sequence => {}
+            SoundKind::Stream => {
+                let file_id = sound.file_id;
+                let files = self
+                    .files
+                    .0
+                    .as_deref_mut()
+                    .map(|f| f as &mut dyn FileSource);
+                let bytes = match load_file(archive, files, file_id) {
+                    Ok(b) => b,
+                    Err(LoadError::Format(e)) => return Err(RenderError::StreamFile(e)),
+                    Err(e) => return Err(RenderError::External(e)),
+                };
+                let stream = Stream::from_bytes(&bytes).map_err(RenderError::StreamFile)?;
+                return self.play_stream(Box::new(MemoryStream::new(stream)), options);
+            }
+            _ => return Err(RenderError::NotSequence(index)),
         }
         let info = archive
             .sequence(index)
@@ -273,28 +342,31 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         seq.set_note_mask(mask);
         seq.set_seed(self.config.seed);
         seq.start(start);
+        self.start(Body::Seq(seq), options)
+    }
+
+    /// Plays track 0 of a stream file from `source`, which need not belong to the archive.
+    pub fn play_stream(
+        &mut self,
+        source: Box<dyn StreamSource>,
+        options: PlayOptions,
+    ) -> Result<Handle, RenderError> {
+        let channels =
+            track_channels(&*source, 0).ok_or(RenderError::Stream(StreamError::Invalid))?;
+        let (volume, pan) = source
+            .tracks()
+            .first()
+            .map_or((127, 64), |t| (t.volume, t.pan));
+        let reader = StreamReader::new(source, &channels).map_err(RenderError::Stream)?;
+        let voice = StreamVoice::new(reader, self.config.sample_rate, volume, pan);
+        self.start(Body::Stream(voice), options)
+    }
+
+    fn start(&mut self, body: Body, options: PlayOptions) -> Result<Handle, RenderError> {
         let slot = self.free_slot().ok_or(RenderError::NoFreeSound)?;
-        let mut fade = Fade::NONE;
-        if options.fade_in_ms > 0 {
-            fade.value = 0.0;
-            fade.to(1.0, options.fade_in_ms, false);
-        }
-        let active = Active {
-            seq,
-            paused: false,
-            countdown: 0,
-            accum: 0.0,
-            started: false,
-            last_any: false,
-            idle: 0,
-            volume: 1.0,
-            pitch: 1.0,
-            pan: 0.0,
-            tempo_ratio: 1.0,
-            fade,
-        };
+        let mut active = Active::new(body, options.fade_in_ms);
         self.mixer.kill(slot);
-        self.mixer.set_mix(slot, active.mix());
+        apply_mix(&mut self.mixer, slot, &mut active);
         let s = &mut self.slots[slot];
         s.generation = s.generation.wrapping_add(1);
         s.sound = Some(active);
@@ -343,12 +415,15 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
 
     /// Runs `f` on the sound of `h` and applies its new mix; returns false if `h` refers to nothing.
     fn update(&mut self, h: Handle, f: impl FnOnce(&mut Active)) -> bool {
-        let Some(a) = self.active_mut(h) else {
+        let s = self.slots.get_mut(h.slot());
+        let Some(a) = s
+            .filter(|s| s.generation == h.generation())
+            .and_then(|s| s.sound.as_mut())
+        else {
             return false;
         };
         f(a);
-        let mix = a.mix();
-        self.mixer.set_mix(h.slot(), mix);
+        apply_mix(&mut self.mixer, h.slot(), a);
         true
     }
 
@@ -426,9 +501,24 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         self.update(h, |a| a.pan = pan);
     }
 
+    /// Moves the stream of `h` to `sample`; other sounds are left as they are.
+    pub fn seek(&mut self, h: Handle, sample: u32) {
+        if let Some(Body::Stream(v)) = self.active_mut(h).map(|a| &mut a.body) {
+            v.seek(sample);
+        }
+    }
+
+    /// The next sample the stream of `h` reads.
+    pub fn stream_position(&self, h: Handle) -> Option<u32> {
+        match &self.active(h)?.body {
+            Body::Stream(v) => Some(v.reader().position()),
+            Body::Seq(_) => None,
+        }
+    }
+
     /// Ticks the sequence of `h` has played so far.
     pub fn ticks(&self, h: Handle) -> Option<i64> {
-        Some(self.active(h)?.seq.ticks())
+        Some(self.active(h)?.seq()?.ticks())
     }
 
     /// Sets how fast the sequence of `h` runs, where 2 is twice as fast.
@@ -445,31 +535,34 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             .filter(|s| s.generation == h.generation())
             .and_then(|s| s.sound.as_mut())
         {
-            a.seq.set_track_mute(tracks, mute, mixer);
+            if let Some(seq) = a.seq_mut() {
+                seq.set_track_mute(tracks, mute, mixer);
+            }
         }
     }
 
     /// Sets a linear volume on the tracks of `h` whose bits are set in `tracks`.
     pub fn set_track_volume(&mut self, h: Handle, tracks: u32, volume: f32) {
-        if let Some(a) = self.active_mut(h) {
-            a.seq.set_track_volume(tracks, volume);
+        if let Some(seq) = self.active_mut(h).and_then(Active::seq_mut) {
+            seq.set_track_volume(tracks, volume);
         }
     }
 
     /// Player variable `index` (0 to 15) of the sequence of `h`.
     pub fn variable(&self, h: Handle, index: usize) -> Option<i16> {
-        self.active(h)?.seq.variable(index)
+        self.active(h)?.seq()?.variable(index)
     }
 
     /// Sets player variable `index` (0 to 15) of the sequence of `h`; returns false if there is no such variable.
     pub fn set_variable(&mut self, h: Handle, index: usize, value: i16) -> bool {
         self.active_mut(h)
-            .is_some_and(|a| a.seq.set_variable(index, value))
+            .and_then(Active::seq_mut)
+            .is_some_and(|s| s.set_variable(index, value))
     }
 
     /// Variable `index` (0 to 15) of `track` in the sequence of `h`.
     pub fn track_variable(&self, h: Handle, track: usize, index: usize) -> Option<i16> {
-        self.active(h)?.seq.track_variable(track, index)
+        self.active(h)?.seq()?.track_variable(track, index)
     }
 
     /// Sets variable `index` (0 to 15) of `track` in the sequence of `h`; returns false if there is no such variable.
@@ -481,7 +574,8 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         value: i16,
     ) -> bool {
         self.active_mut(h)
-            .is_some_and(|a| a.seq.set_track_variable(track, index, value))
+            .and_then(Active::seq_mut)
+            .is_some_and(|s| s.set_track_variable(track, index, value))
     }
 
     /// Global variable `index` (0 to 15), shared by every sequence.
@@ -510,7 +604,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             return None;
         }
         match &s.sound {
-            Some(a) => Some((a.seq.tempo(), *a.seq.stats())),
+            Some(a) => a.summary(),
             None => s.stopped,
         }
     }
@@ -529,7 +623,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         self.mixer.kill(slot);
         let s = &mut self.slots[slot];
         if let Some(a) = s.sound.take() {
-            s.stopped = Some((a.seq.tempo(), *a.seq.stats()));
+            s.stopped = a.summary();
         }
     }
 
@@ -546,30 +640,38 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                 continue;
             }
             let mut ended = false;
-            while a.countdown == 0 {
-                if a.started {
-                    if !a.last_any && self.mixer.owner_voices(i) == 0 {
-                        a.idle += 1;
-                        if a.idle > 4 {
-                            ended = true;
-                            break;
+            match &mut a.body {
+                Body::Stream(v) => {
+                    ended = v.ended();
+                    a.countdown = usize::MAX;
+                }
+                Body::Seq(seq) => {
+                    while a.countdown == 0 {
+                        if a.started {
+                            if !a.last_any && self.mixer.owner_voices(i) == 0 {
+                                a.idle += 1;
+                                if a.idle > 4 {
+                                    ended = true;
+                                    break;
+                                }
+                            } else {
+                                a.idle = 0;
+                            }
                         }
-                    } else {
-                        a.idle = 0;
+                        self.mixer.set_owner(i);
+                        *seq.globals_mut() = self.globals;
+                        a.last_any = seq.tick(&mut self.mixer);
+                        self.globals = *seq.globals();
+                        a.started = true;
+                        self.peak_voices = self.peak_voices.max(self.mixer.active_voices());
+                        // A tempo of 0 counts as 1 so a tick never lasts forever.
+                        let bpm = f64::from(seq.tempo()).max(1.0);
+                        a.accum += rate * 60.0 / (bpm * f64::from(seq.timebase()) * a.tempo_ratio);
+                        let n = a.accum as usize;
+                        a.accum -= n as f64;
+                        a.countdown = n;
                     }
                 }
-                self.mixer.set_owner(i);
-                *a.seq.globals_mut() = self.globals;
-                a.last_any = a.seq.tick(&mut self.mixer);
-                self.globals = *a.seq.globals();
-                a.started = true;
-                self.peak_voices = self.peak_voices.max(self.mixer.active_voices());
-                // A tempo of 0 counts as 1 so a tick never lasts forever.
-                let bpm = f64::from(a.seq.tempo()).max(1.0);
-                a.accum += rate * 60.0 / (bpm * f64::from(a.seq.timebase()) * a.tempo_ratio);
-                let n = a.accum as usize;
-                a.accum -= n as f64;
-                a.countdown = n;
             }
             if !ended && a.fade.frames_left > 0 && a.fade.clock == 0 {
                 a.fade.value += a.fade.step;
@@ -579,8 +681,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                     a.fade.value = if a.fade.step < 0.0 { 0.0 } else { 1.0 };
                     ended = a.fade.stop_at_end;
                 }
-                let mix = a.mix();
-                self.mixer.set_mix(i, mix);
+                apply_mix(&mut self.mixer, i, a);
             }
             if ended {
                 self.end(i);
@@ -597,14 +698,19 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
     /// Mixes `out` without running ticks; `out` must not reach past the next tick.
     pub(crate) fn mix(&mut self, out: &mut [f32]) {
         let n = out.len() / 2;
+        for a in self.slots.iter_mut().filter_map(|s| s.sound.as_mut()) {
+            if let (Body::Stream(v), false) = (&mut a.body, a.paused) {
+                v.render(out);
+            }
+        }
         let slots = &self.slots;
         self.mixer.render_with(
-            |owner| slots[owner].sound.as_ref().map(|a| a.seq.bank()),
+            |owner| slots[owner].sound.as_ref()?.seq().map(|s| s.bank()),
             out,
         );
         for a in self.slots.iter_mut().filter_map(|s| s.sound.as_mut()) {
             if !a.paused {
-                a.countdown -= n;
+                a.countdown = a.countdown.saturating_sub(n);
                 a.fade.clock = a.fade.clock.saturating_sub(n);
             }
         }
@@ -623,5 +729,14 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         if let Some(mode) = self.config.master {
             master::apply(out, mode, self.config.sample_rate);
         }
+    }
+}
+
+/// Applies the mix of sound `slot` to its voices or its stream.
+fn apply_mix(mixer: &mut Mixer, slot: usize, a: &mut Active) {
+    let mix = a.mix();
+    mixer.set_mix(slot, mix);
+    if let Body::Stream(v) = &mut a.body {
+        v.apply(&mix);
     }
 }

@@ -110,3 +110,29 @@ fn global_variable_changes_branch() {
     assert!(peak > 0.01, "{peak}");
     assert_eq!(after, Some(0));
 }
+
+#[test]
+fn external_stream_sound_plays() {
+    let dir = require_corpus!();
+    let ar = SoundArchive::from_bytes(&std::fs::read(dir.join("TetrisAxis/simple.bcsar")).unwrap())
+        .unwrap();
+    let (index, _) = ar.sound_by_name("STRM_MARIOKART").unwrap();
+    let mut engine = Engine::new(&ar, EngineConfig::default());
+    let err = engine.play(index).unwrap_err().to_string();
+    assert_eq!(err, "missing external file: stream/STRM_MARIOKART.bcstm");
+
+    // The real stream is not in the corpus, so the synthetic one stands in at its path.
+    let sine = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/synthetic/sine.bcstm"
+    );
+    let mut files = sarkit_engine::MemorySource::new();
+    files.insert("stream/STRM_MARIOKART.bcstm", std::fs::read(sine).unwrap());
+    engine.set_file_source(Box::new(files));
+    let h = engine.play(index).unwrap();
+    let mut out = vec![0.0; 48000 * 2];
+    engine.render(&mut out);
+    let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    assert!(peak > 0.1, "{peak}");
+    assert!(engine.is_active(h));
+}

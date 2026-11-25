@@ -14,6 +14,7 @@ use crate::mixer::{DEFAULT_MASTER_GAIN, DEFAULT_VOICES, Mixer};
 use crate::resample::Interpolation;
 use crate::seq::{DEFAULT_SEED, Stats};
 use crate::source::{FileSource, LoadError};
+use crate::stream::StreamError;
 use crate::voice::Note;
 
 /// Settings of an offline render.
@@ -122,6 +123,10 @@ pub enum RenderError {
     NoFreeSound,
     /// A file stored outside the archive could not be read.
     External(LoadError),
+    /// The stream file could not be read.
+    StreamFile(sarkit_format::Error),
+    /// The stream cannot be played.
+    Stream(StreamError),
 }
 
 impl fmt::Display for RenderError {
@@ -134,6 +139,8 @@ impl fmt::Display for RenderError {
             RenderError::Sequence(e) => write!(f, "sequence file: {e}"),
             RenderError::NoFreeSound => write!(f, "too many sounds playing"),
             RenderError::External(e) => write!(f, "{e}"),
+            RenderError::StreamFile(e) => write!(f, "stream file: {e}"),
+            RenderError::Stream(e) => write!(f, "{e}"),
         }
     }
 }

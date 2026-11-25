@@ -172,7 +172,7 @@ fn base_amp(velocity: u8, region: &Region) -> f32 {
 }
 
 /// Left and right gains for `amp` at `pan` from 0 to 127.
-fn pan_gains(amp: f32, pan: f32) -> (f32, f32) {
+pub(crate) fn pan_gains(amp: f32, pan: f32) -> (f32, f32) {
     let pf = pan / 127.0;
     (
         amp * math::cosf(pf * PAN_ANGLE),
