@@ -1,45 +1,25 @@
-//! Float functions that `core` lacks, taken from the platform with `std` and from `libm` without it.
+//! Float functions that `core` lacks, always taken from the pure-Rust `libm`.
+//!
+//! The platform maths library differs between systems in the last bit, so it is never used, and renders match on every
+//! platform. Rust does not fuse a multiply and an add on its own, and `mul_add` is a disallowed method, so no result
+//! depends on whether the target has FMA.
 
-#[cfg(feature = "std")]
-use libm as _;
+pub(crate) use libm::{ceil, cos, floorf, pow, roundf, sin};
 
-#[cfg(feature = "std")]
-mod imp {
-    pub(crate) fn powf(x: f32, y: f32) -> f32 {
-        x.powf(y)
-    }
-    pub(crate) fn pow(x: f64, y: f64) -> f64 {
-        x.powf(y)
-    }
-    pub(crate) fn sinf(x: f32) -> f32 {
-        x.sin()
-    }
-    pub(crate) fn cosf(x: f32) -> f32 {
-        x.cos()
-    }
-    pub(crate) fn floorf(x: f32) -> f32 {
-        x.floor()
-    }
-    pub(crate) fn roundf(x: f32) -> f32 {
-        x.round()
-    }
-    pub(crate) fn tanhf(x: f32) -> f32 {
-        x.tanh()
-    }
-    pub(crate) fn sin(x: f64) -> f64 {
-        x.sin()
-    }
-    pub(crate) fn cos(x: f64) -> f64 {
-        x.cos()
-    }
-    pub(crate) fn ceil(x: f64) -> f64 {
-        x.ceil()
-    }
+// The `f32` functions work in `f64` and round once, which gives the correctly rounded result in all but very rare cases.
+
+pub(crate) fn powf(x: f32, y: f32) -> f32 {
+    libm::pow(f64::from(x), f64::from(y)) as f32
 }
 
-#[cfg(not(feature = "std"))]
-mod imp {
-    pub(crate) use libm::{ceil, cos, cosf, floorf, pow, powf, roundf, sin, sinf, tanhf};
+pub(crate) fn sinf(x: f32) -> f32 {
+    libm::sin(f64::from(x)) as f32
 }
 
-pub(crate) use imp::*;
+pub(crate) fn cosf(x: f32) -> f32 {
+    libm::cos(f64::from(x)) as f32
+}
+
+pub(crate) fn tanhf(x: f32) -> f32 {
+    libm::tanh(f64::from(x)) as f32
+}

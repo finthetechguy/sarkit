@@ -1,0 +1,5 @@
+# A fused multiply-add rounds differently from a multiply and an add, so renders would depend on the target.
+disallowed-methods = [
+  { path = "f32::mul_add", reason = "results must not depend on FMA support" },
+  { path = "f64::mul_add", reason = "results must not depend on FMA support" },
+]

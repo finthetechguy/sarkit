@@ -12,7 +12,7 @@ categories = ["multimedia::audio", "no-std"]
 
 [features]
 default = ["std"]
-# Uses the platform maths library instead of `libm`.
+# Links `std`; the maths always comes from `libm`, so output is the same either way.
 std = []
 
 [dependencies]

@@ -26,6 +26,7 @@ unreachable_pub = "warn"
 [workspace.lints.clippy]
 dbg_macro = "warn"
 todo = "warn"
+disallowed_methods = "deny"
 
 [profile.release]
 debug = 1

@@ -1,4 +1,6 @@
-//! A sweep of envelope parameters matches the reference values to the bit.
+//! A sweep of envelope parameters matches pinned values to the bit.
+//!
+//! The hash came from the reference and was re-pinned for the correctly rounded `powf` in `db_to_linear`.
 
 use std::fmt::Write;
 
@@ -73,5 +75,5 @@ fn sweep_matches_reference() {
             }
         }
     }
-    assert_eq!(hash, 0xe3bc_16eb_0f34_2aff);
+    assert_eq!(hash, 0xc982_d4e6_27f9_b898);
 }
