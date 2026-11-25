@@ -5,5 +5,6 @@
 pub mod midi;
 pub mod mml;
 pub mod plan;
+pub mod sf2;
 pub mod smf;
 pub mod wav;
