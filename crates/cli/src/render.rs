@@ -209,6 +209,7 @@ fn peak_and_rms(samples: &[f32]) -> (f64, f64) {
 /// Renders sequence `sound` to a WAV file.
 pub(crate) fn run(
     archive: &SoundArchive,
+    path: &Path,
     sound: &str,
     output: &Output,
     tracks: &Tracks,
@@ -220,7 +221,9 @@ pub(crate) fn run(
     if let Some(Seed(s)) = seed {
         options.seed = s;
     }
-    let r = render::render_sound(archive, index, &options).map_err(|e| e.to_string())?;
+    let files = Box::new(sarkit_output::DirSource::beside(path));
+    let r = render::render_sound_with(archive, index, &options, Some(files))
+        .map_err(|e| e.to_string())?;
     output.write(&r.samples, options.sample_rate)?;
     let (peak, rms) = peak_and_rms(&r.samples);
     let s = &r.stats;

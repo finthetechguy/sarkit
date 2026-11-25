@@ -13,6 +13,8 @@ use sarkit_format::sar::info::SequenceSoundInfo;
 use sarkit_format::wav::{AdpcmInfo, Codec};
 use sarkit_format::{Bank, Endian, ItemId, SoundArchive, Wave, WaveArchive};
 
+use crate::source::{FileSource, LoadError, load_file, reborrow};
+
 /// Wave index values at or above this mean "no wave".
 const NO_WAVE: u32 = 0xF000;
 
@@ -217,6 +219,8 @@ pub enum BankError {
     NoSuchBank(ItemId),
     /// The bank file could not be read.
     Format(ItemId, sarkit_format::Error),
+    /// The bank is in a separate file that could not be read.
+    External(ItemId, LoadError),
 }
 
 impl fmt::Display for BankError {
@@ -224,6 +228,7 @@ impl fmt::Display for BankError {
         match self {
             BankError::NoSuchBank(id) => write!(f, "bank {} not found", id.index()),
             BankError::Format(id, e) => write!(f, "bank {}: {e}", id.index()),
+            BankError::External(id, e) => write!(f, "bank {}: {e}", id.index()),
         }
     }
 }
@@ -233,21 +238,41 @@ impl core::error::Error for BankError {}
 impl ResolvedBank {
     /// Loads `banks` from `archive` and decodes every wave they use; bank IDs not in the archive are skipped.
     pub fn resolve(archive: &SoundArchive, banks: &[ItemId]) -> Result<Self, BankError> {
+        Self::resolve_with(archive, banks, None)
+    }
+
+    /// Like [`ResolvedBank::resolve`], reading files stored outside the archive from `files`.
+    pub fn resolve_with(
+        archive: &SoundArchive,
+        banks: &[ItemId],
+        mut files: Option<&mut dyn FileSource>,
+    ) -> Result<Self, BankError> {
         let mut parsed = Vec::new();
         for &id in banks {
             let Some(info) = archive.bank(id) else {
                 continue;
             };
-            let data = archive
-                .file_data(info.file_id)
-                .map_err(|e| BankError::Format(id, e))?;
-            parsed.push(Bank::from_bytes(data).map_err(|e| BankError::Format(id, e))?);
+            let data = match load_file(archive, reborrow(&mut files), info.file_id) {
+                Ok(data) => data,
+                Err(LoadError::Format(e)) => return Err(BankError::Format(id, e)),
+                Err(e) => return Err(BankError::External(id, e)),
+            };
+            parsed.push(Bank::from_bytes(&data).map_err(|e| BankError::Format(id, e))?);
         }
-        Ok(Self::from_banks(archive, &parsed))
+        Ok(Self::from_banks_with(archive, &parsed, files))
     }
 
     /// Builds from parsed banks, in lookup order.
     pub fn from_banks(archive: &SoundArchive, banks: &[Bank]) -> Self {
+        Self::from_banks_with(archive, banks, None)
+    }
+
+    /// Like [`ResolvedBank::from_banks`], reading wave archives stored outside the archive from `files`.
+    pub fn from_banks_with(
+        archive: &SoundArchive,
+        banks: &[Bank],
+        mut files: Option<&mut dyn FileSource>,
+    ) -> Self {
         let mut out = ResolvedBank::default();
         let mut archives: BTreeMap<u32, Option<WaveArchive>> = BTreeMap::new();
         let warc_count = archive.info().wave_archives.len() as u32;
@@ -271,7 +296,8 @@ impl ResolvedBank {
                 let war = archives.entry(warc).or_insert_with(|| {
                     let file =
                         archive.wave_archive_file(ItemId::new(item_type::WAVE_ARCHIVE, warc))?;
-                    WaveArchive::from_bytes(archive.file_data(file).ok()?).ok()
+                    let data = load_file(archive, reborrow(&mut files), file).ok()?;
+                    WaveArchive::from_bytes(&data).ok()
                 });
                 let decoded = war
                     .as_ref()

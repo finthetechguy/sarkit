@@ -174,7 +174,14 @@ fn run(cli: Cli) -> Result<(), String> {
         seed,
     } = &cli.command
     {
-        emit(&render::run(&open(archive)?, sound, output, tracks, *seed)?);
+        emit(&render::run(
+            &open(archive)?,
+            archive,
+            sound,
+            output,
+            tracks,
+            *seed,
+        )?);
         return Ok(());
     }
     if let Cmd::Export {
@@ -194,7 +201,14 @@ fn run(cli: Cli) -> Result<(), String> {
         seed,
     } = &cli.command
     {
-        emit(&play::run(&open(archive)?, sound, engine, tracks, *seed)?);
+        emit(&play::run(
+            &open(archive)?,
+            archive,
+            sound,
+            engine,
+            tracks,
+            *seed,
+        )?);
         return Ok(());
     }
     if let Cmd::Testnote {

@@ -17,6 +17,7 @@ pub mod mixer;
 pub mod render;
 pub mod resample;
 pub mod seq;
+pub mod source;
 pub mod voice;
 
 pub use bank::{BankSelection, DecodedWave, Program, Region, ResolvedBank};
@@ -28,4 +29,5 @@ pub use render::{
 };
 pub use resample::Interpolation;
 pub use seq::{Sequencer, TrackMute};
+pub use source::{FileError, FileSource, LoadError, MemorySource};
 pub use voice::{Controls, EnvelopeOverrides, Lfo, LfoTarget, Note, Portamento};

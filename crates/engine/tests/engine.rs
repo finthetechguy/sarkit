@@ -1,6 +1,8 @@
 //! Runtime engine behaviour on the synthetic archive; needs no corpus.
 
-use sarkit_engine::{Engine, EngineConfig, Handle, PlayOptions, SoundState, TrackMute};
+use sarkit_engine::{
+    Engine, EngineConfig, Handle, MemorySource, PlayOptions, SoundState, TrackMute,
+};
 use sarkit_format::SoundArchive;
 
 fn archive() -> SoundArchive {
@@ -214,4 +216,42 @@ fn variables_read_back() {
     render(&mut e, 480);
     assert_eq!(e.global_variable(5), Some(9));
     assert_eq!(e.global_variable(16), None);
+}
+
+/// The synthetic archive with the sequence file moved out to `seq/short.bcseq`.
+fn external_archive() -> (SoundArchive, Vec<u8>) {
+    use sarkit_format::sar::info::FileLocation;
+    let ar = archive();
+    let file_id = ar.sound(0).unwrap().file_id;
+    let data = ar.file_data(file_id).unwrap().to_vec();
+    let mut info = ar.info().clone();
+    info.files[file_id as usize].location = FileLocation::External(b"seq/short.bcseq\0".to_vec());
+    let mut files = ar.files().clone();
+    files.slots[file_id as usize] = None;
+    let ar =
+        SoundArchive::from_parts(ar.header().clone(), ar.strg().cloned(), info, files).unwrap();
+    (ar, data)
+}
+
+#[test]
+fn external_file_plays_from_the_file_source() {
+    let mut plain = engine();
+    plain.play(0).unwrap();
+    let expected = render(&mut plain, 24000);
+
+    let (ar, data) = external_archive();
+    let config = EngineConfig {
+        master: None,
+        ..EngineConfig::default()
+    };
+    let mut e = Engine::new(ar.clone(), config);
+    let err = e.play(0).unwrap_err().to_string();
+    assert_eq!(err, "missing external file: seq/short.bcseq");
+
+    let mut files = MemorySource::new();
+    files.insert("seq/short.bcseq", data);
+    let mut e = Engine::new(ar, config);
+    e.set_file_source(Box::new(files));
+    e.play(0).unwrap();
+    assert_eq!(render(&mut e, 24000), expected);
 }

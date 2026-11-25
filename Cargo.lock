@@ -718,6 +718,8 @@ dependencies = [
  "cpal",
  "rtrb",
  "sarkit-engine",
+ "sarkit-format",
+ "sarkit-testkit",
 ]
 
 [[package]]

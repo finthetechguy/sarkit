@@ -285,3 +285,66 @@ mod tests {
         assert_eq!(out, [8192, -8192]);
     }
 }
+
+/// Files read from a folder, such as the one holding the archive; paths that leave the folder count as missing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirSource {
+    root: std::path::PathBuf,
+}
+
+impl DirSource {
+    /// Files under `root`.
+    pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// Files next to the archive at `archive`.
+    pub fn beside(archive: &std::path::Path) -> Self {
+        Self::new(archive.parent().unwrap_or(std::path::Path::new(".")))
+    }
+
+    fn path(&self, path: &str) -> Result<std::path::PathBuf, sarkit_engine::FileError> {
+        use std::path::Component;
+        let rel = std::path::Path::new(path);
+        if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(sarkit_engine::FileError::Missing);
+        }
+        Ok(self.root.join(rel))
+    }
+}
+
+fn file_error(e: &std::io::Error) -> sarkit_engine::FileError {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => sarkit_engine::FileError::Missing,
+        _ => sarkit_engine::FileError::Failed,
+    }
+}
+
+impl sarkit_engine::FileSource for DirSource {
+    fn size(&mut self, path: &str) -> Result<u64, sarkit_engine::FileError> {
+        let meta = std::fs::metadata(self.path(path)?).map_err(|e| file_error(&e))?;
+        Ok(meta.len())
+    }
+
+    fn read_at(
+        &mut self,
+        path: &str,
+        offset: u64,
+        out: &mut [u8],
+    ) -> Result<usize, sarkit_engine::FileError> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::fs::File::open(self.path(path)?).map_err(|e| file_error(&e))?;
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|e| file_error(&e))?;
+        let mut n = 0;
+        while n < out.len() {
+            match file.read(&mut out[n..]) {
+                Ok(0) => break,
+                Ok(k) => n += k,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(file_error(&e)),
+            }
+        }
+        Ok(n)
+    }
+}

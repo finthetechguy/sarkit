@@ -1,5 +1,6 @@
 //! Offline rendering of a whole sequence, or of one test note, to an interleaved stereo buffer.
 
+use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
@@ -12,6 +13,7 @@ use crate::master::{self, MasterMode};
 use crate::mixer::{DEFAULT_MASTER_GAIN, DEFAULT_VOICES, Mixer};
 use crate::resample::Interpolation;
 use crate::seq::{DEFAULT_SEED, Stats};
+use crate::source::{FileSource, LoadError};
 use crate::voice::Note;
 
 /// Settings of an offline render.
@@ -118,6 +120,8 @@ pub enum RenderError {
     Sequence(sarkit_format::Error),
     /// Every sound slot is in use.
     NoFreeSound,
+    /// A file stored outside the archive could not be read.
+    External(LoadError),
 }
 
 impl fmt::Display for RenderError {
@@ -129,6 +133,7 @@ impl fmt::Display for RenderError {
             RenderError::Bank(e) => write!(f, "{e}"),
             RenderError::Sequence(e) => write!(f, "sequence file: {e}"),
             RenderError::NoFreeSound => write!(f, "too many sounds playing"),
+            RenderError::External(e) => write!(f, "{e}"),
         }
     }
 }
@@ -224,7 +229,20 @@ pub fn render_sound(
     index: u32,
     options: &RenderOptions,
 ) -> Result<Rendered, RenderError> {
+    render_sound_with(archive, index, options, None)
+}
+
+/// Like [`render_sound`], reading files stored outside the archive from `files`.
+pub fn render_sound_with(
+    archive: &SoundArchive,
+    index: u32,
+    options: &RenderOptions,
+    files: Option<Box<dyn FileSource>>,
+) -> Result<Rendered, RenderError> {
     let mut engine = Engine::new(archive, options.config(None));
+    if let Some(files) = files {
+        engine.set_file_source(files);
+    }
     let handle = engine.play_with(index, options.play())?;
     let max = (options.seconds * f64::from(options.sample_rate)) as usize;
     let mut out = Vec::new();
@@ -254,7 +272,20 @@ pub fn live_sound(
     index: u32,
     options: &RenderOptions,
 ) -> Result<Live, RenderError> {
+    live_sound_with(archive, index, options, None)
+}
+
+/// Like [`live_sound`], reading files stored outside the archive from `files`.
+pub fn live_sound_with(
+    archive: &SoundArchive,
+    index: u32,
+    options: &RenderOptions,
+    files: Option<Box<dyn FileSource>>,
+) -> Result<Live, RenderError> {
     let mut engine = Engine::new(archive.clone(), options.config(Some(MasterMode::Hard)));
+    if let Some(files) = files {
+        engine.set_file_source(files);
+    }
     let handle = engine.play_with(index, options.play())?;
     Ok(Live { engine, handle })
 }

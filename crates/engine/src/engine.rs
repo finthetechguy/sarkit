@@ -1,8 +1,10 @@
 //! The runtime engine: plays many sounds of one archive at once, pulled by the host one buffer at a time.
 
+use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::borrow::Borrow;
+use core::fmt;
 
 use sarkit_format::seq::Sequence;
 use sarkit_format::{ItemId, SoundArchive, SoundKind};
@@ -14,6 +16,7 @@ use crate::mixer::{DEFAULT_MASTER_GAIN, DEFAULT_VOICES, Mixer, SoundMix};
 use crate::render::RenderError;
 use crate::resample::Interpolation;
 use crate::seq::{DEFAULT_SEED, Sequencer, Stats, TrackMute, note_mask_from_track_mask};
+use crate::source::{FileSource, LoadError, load_file};
 
 /// Default number of sounds that can play at once.
 pub const DEFAULT_SOUNDS: usize = 16;
@@ -175,6 +178,17 @@ pub struct Engine<A = SoundArchive> {
     banks: Vec<(Vec<ItemId>, Arc<ResolvedBank>)>,
     globals: [i16; 16],
     peak_voices: usize,
+    files: Files,
+}
+
+/// The engine's file source, shown by [`fmt::Debug`] only as present or not.
+#[derive(Default)]
+struct Files(Option<Box<dyn FileSource>>);
+
+impl fmt::Debug for Files {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0.is_some() { "Some(..)" } else { "None" })
+    }
 }
 
 impl<A: Borrow<SoundArchive>> Engine<A> {
@@ -200,7 +214,14 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             banks: Vec::new(),
             globals: [-1; 16],
             peak_voices: 0,
+            files: Files::default(),
         }
+    }
+
+    /// Sets where files stored outside the archive are read from.
+    pub fn set_file_source(&mut self, files: Box<dyn FileSource>) {
+        self.files = Files(Some(files));
+        self.banks.clear();
     }
 
     /// The archive sounds are played from.
@@ -235,10 +256,17 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         let mask = options
             .note_mask
             .unwrap_or_else(|| note_mask_from_track_mask(sound.track_mask()));
-        let bytes = archive
-            .file_data(sound.file_id)
-            .map_err(RenderError::Sequence)?;
-        let file = Sequence::from_bytes(bytes).map_err(RenderError::Sequence)?;
+        let files = self
+            .files
+            .0
+            .as_deref_mut()
+            .map(|f| f as &mut dyn FileSource);
+        let bytes = match load_file(archive, files, sound.file_id) {
+            Ok(b) => b,
+            Err(LoadError::Format(e)) => return Err(RenderError::Sequence(e)),
+            Err(e) => return Err(RenderError::External(e)),
+        };
+        let file = Sequence::from_bytes(&bytes).map_err(RenderError::Sequence)?;
         let (data, endian) = (file.data().to_vec(), file.data_endian());
         let bank = self.bank(ids, index)?;
         let mut seq = Sequencer::new(data, endian, bank);
