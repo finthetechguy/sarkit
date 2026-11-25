@@ -135,3 +135,6 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+pub mod sf2;
+pub mod smf;
