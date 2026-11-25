@@ -8,6 +8,15 @@ mod imp {
     pub(crate) fn powf(x: f32, y: f32) -> f32 {
         x.powf(y)
     }
+    pub(crate) fn pow(x: f64, y: f64) -> f64 {
+        x.powf(y)
+    }
+    pub(crate) fn sinf(x: f32) -> f32 {
+        x.sin()
+    }
+    pub(crate) fn cosf(x: f32) -> f32 {
+        x.cos()
+    }
     pub(crate) fn sin(x: f64) -> f64 {
         x.sin()
     }
@@ -21,7 +30,7 @@ mod imp {
 
 #[cfg(not(feature = "std"))]
 mod imp {
-    pub(crate) use libm::{ceil, cos, powf, sin};
+    pub(crate) use libm::{ceil, cos, cosf, pow, powf, sin, sinf};
 }
 
 pub(crate) use imp::*;

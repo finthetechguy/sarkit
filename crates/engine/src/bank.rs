@@ -160,7 +160,8 @@ pub struct Region {
 }
 
 impl Region {
-    fn silent(key_lo: u8, key_hi: u8) -> Self {
+    /// A region over `key_lo..=key_hi` with no wave and default settings.
+    pub fn silent(key_lo: u8, key_hi: u8) -> Self {
         Self {
             wave: None,
             key_lo,

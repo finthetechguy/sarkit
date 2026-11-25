@@ -1,0 +1,126 @@
+//! Voice pool behaviour on synthetic waves; needs no corpus.
+
+use sarkit_engine::bank::{DecodedWave, Program, Region, ResolvedBank};
+use sarkit_engine::{Controls, Mixer, Note};
+
+fn bank(looped: bool) -> ResolvedBank {
+    let samples: Vec<i16> = (0..480)
+        .map(|i| if i % 2 == 0 { 8192 } else { -8192 })
+        .collect();
+    let wave = DecodedWave {
+        sample_rate: 48000,
+        looped,
+        loop_start: 0,
+        loop_end: samples.len() as u32,
+        samples,
+    };
+    let mut region = Region::silent(0, 127);
+    region.wave = Some(0);
+    region.base_note = 60;
+    ResolvedBank {
+        waves: vec![Some(wave)],
+        wave_names: vec![None],
+        bank_bases: vec![0],
+        programs: vec![Some(Program {
+            regions: vec![region],
+        })],
+    }
+}
+
+fn note(track: usize, key: i32, gate: i64) -> Note {
+    Note {
+        track,
+        key,
+        velocity: 127,
+        transpose: 0,
+        gate,
+        controls: Controls::default(),
+        envelope: Default::default(),
+    }
+}
+
+fn play(mixer: &mut Mixer, bank: &ResolvedBank, n: &Note) {
+    let region = bank.find(0, n.key as u8).unwrap().0;
+    mixer.note_on(bank, region, n);
+}
+
+fn render(mixer: &mut Mixer, bank: &ResolvedBank, frames: usize) -> Vec<f32> {
+    let mut out = vec![0.0; frames * 2];
+    mixer.render(bank, &mut out);
+    out
+}
+
+#[test]
+fn one_shot_voice_ends_with_its_sample() {
+    let bank = bank(false);
+    let mut mixer = Mixer::new(48000, 4);
+    play(&mut mixer, &bank, &note(0, 60, 0));
+    render(&mut mixer, &bank, 479);
+    assert!(mixer.track_has_voice(0));
+    render(&mut mixer, &bank, 2);
+    assert_eq!(mixer.active_voices(), 0);
+}
+
+#[test]
+fn held_looped_voice_runs_until_released() {
+    let bank = bank(true);
+    let mut mixer = Mixer::new(48000, 4);
+    play(&mut mixer, &bank, &note(0, 60, 0));
+    render(&mut mixer, &bank, 48000);
+    assert_eq!(mixer.active_voices(), 1);
+    mixer.note_off(0, 61);
+    render(&mut mixer, &bank, 480);
+    assert_eq!(mixer.active_voices(), 1);
+    mixer.note_off(0, 60);
+    // Release 127 frees the voice on the next 5 ms frame.
+    render(&mut mixer, &bank, 480);
+    assert_eq!(mixer.active_voices(), 0);
+}
+
+#[test]
+fn gate_releases_after_its_ticks() {
+    let bank = bank(true);
+    let mut mixer = Mixer::new(48000, 4);
+    play(&mut mixer, &bank, &note(1, 60, 3));
+    for _ in 0..2 {
+        mixer.tick_gates();
+    }
+    render(&mut mixer, &bank, 480);
+    assert!(mixer.track_has_voice(1));
+    mixer.tick_gates();
+    render(&mut mixer, &bank, 480);
+    assert!(!mixer.track_has_voice(1));
+}
+
+#[test]
+fn stealing_prefers_released_voices() {
+    let bank = bank(true);
+    let mut mixer = Mixer::new(48000, 2);
+    play(&mut mixer, &bank, &note(0, 60, 0));
+    play(&mut mixer, &bank, &note(1, 60, 0));
+    mixer.release_track(0);
+    play(&mut mixer, &bank, &note(2, 60, 0));
+    assert_eq!(mixer.active_voices(), 2);
+    assert!(!mixer.track_has_voice(0));
+    assert!(mixer.track_has_voice(1) && mixer.track_has_voice(2));
+}
+
+#[test]
+fn pan_and_gain_controls() {
+    let bank = bank(true);
+    let mut mixer = Mixer::new(48000, 4);
+    mixer.set_master_gain(1.0);
+    play(&mut mixer, &bank, &note(0, 60, 0));
+    mixer.update_track(
+        0,
+        Controls {
+            gain: 0.5,
+            pan: 0,
+            bend: 0.0,
+        },
+    );
+    let out = render(&mut mixer, &bank, 4800);
+    assert!(out.chunks(2).all(|f| f[1] == 0.0));
+    let peak = out.chunks(2).map(|f| f[0].abs()).fold(0.0, f32::max);
+    assert!(peak > 0.1 && peak <= 0.125, "{peak}");
+}

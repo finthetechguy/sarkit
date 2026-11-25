@@ -10,6 +10,11 @@ extern crate std;
 pub mod bank;
 pub mod envelope;
 mod math;
+pub mod mixer;
 pub mod resample;
+pub mod voice;
 
 pub use bank::{BankSelection, DecodedWave, Program, Region, ResolvedBank};
+pub use mixer::Mixer;
+pub use resample::Interpolation;
+pub use voice::{Controls, EnvelopeOverrides, Note};
