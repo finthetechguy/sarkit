@@ -4,6 +4,10 @@ use alloc::vec::Vec;
 
 use crate::{Result, check_len};
 
+mod encode;
+
+pub use encode::{DspEncoder, DspEncoding, DspFrameState, design_coefficients, encode};
+
 /// Samples in one frame.
 pub const FRAME_SAMPLES: usize = 14;
 /// Bytes in one frame.

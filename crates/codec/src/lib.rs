@@ -1,4 +1,4 @@
-//! Sample codecs: PCM, DSP-ADPCM and IMA-ADPCM.
+//! Sample codecs: PCM, DSP-ADPCM and IMA-ADPCM, with decoders and encoders.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -11,7 +11,7 @@ pub mod pcm;
 
 use core::fmt;
 
-pub use dsp::{DspDecoder, DspHistory};
+pub use dsp::{DspDecoder, DspEncoder, DspHistory};
 pub use ima::{ImaDecoder, ImaState};
 
 /// Byte order of 16-bit samples.
