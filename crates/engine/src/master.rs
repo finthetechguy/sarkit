@@ -22,24 +22,37 @@ pub enum MasterMode {
 
 /// Applies `mode` in place to interleaved stereo `buf` at `sample_rate` Hz.
 pub fn apply(buf: &mut [f32], mode: MasterMode, sample_rate: u32) {
-    match mode {
-        MasterMode::Tanh => buf.iter_mut().for_each(|x| *x = math::tanhf(*x)),
-        MasterMode::Hard => buf.iter_mut().for_each(|x| *x = x.clamp(-1.0, 1.0)),
-        MasterMode::Limit => limit(buf, sample_rate),
-    }
+    Master::default().apply(buf, mode, sample_rate);
 }
 
-/// The limiter: the gain at each frame is the lowest gain any peak needs in the next 5 ms, and it recovers over 100 ms.
-fn limit(buf: &mut [f32], sample_rate: u32) {
-    let frames = buf.len() / 2;
-    if frames == 0 {
-        return;
+/// The master stage with buffers kept between calls, so it stops allocating once they are big enough.
+#[derive(Debug, Clone, Default)]
+pub struct Master {
+    wanted: Vec<f32>,
+    window: VecDeque<usize>,
+}
+
+impl Master {
+    /// Applies `mode` in place to interleaved stereo `buf` at `sample_rate` Hz.
+    pub fn apply(&mut self, buf: &mut [f32], mode: MasterMode, sample_rate: u32) {
+        match mode {
+            MasterMode::Tanh => buf.iter_mut().for_each(|x| *x = math::tanhf(*x)),
+            MasterMode::Hard => buf.iter_mut().for_each(|x| *x = x.clamp(-1.0, 1.0)),
+            MasterMode::Limit => self.limit(buf, sample_rate),
+        }
     }
-    let look_ahead = (sample_rate as usize / 200).max(1);
-    let recovery = 1.0 / (0.10 * sample_rate as f32);
-    let wanted: Vec<f32> = buf
-        .chunks_exact(2)
-        .map(|f| {
+
+    /// The limiter: the gain at each frame is the lowest gain any peak needs in the next 5 ms, and it recovers over 100 ms.
+    fn limit(&mut self, buf: &mut [f32], sample_rate: u32) {
+        let frames = buf.len() / 2;
+        if frames == 0 {
+            return;
+        }
+        let look_ahead = (sample_rate as usize / 200).max(1);
+        let recovery = 1.0 / (0.10 * sample_rate as f32);
+        let wanted = &mut self.wanted;
+        wanted.clear();
+        wanted.extend(buf.chunks_exact(2).map(|f| {
             let (l, r) = (f[0].abs(), f[1].abs());
             let p = if l > r { l } else { r };
             if p > LIMIT_THRESHOLD {
@@ -47,37 +60,38 @@ fn limit(buf: &mut [f32], sample_rate: u32) {
             } else {
                 1.0
             }
-        })
-        .collect();
-    // Indices of a sliding-window minimum, with increasing values from front to back.
-    let mut window: VecDeque<usize> = VecDeque::new();
-    let mut prev = 1.0f32;
-    let mut next = 0;
-    for (i, frame) in buf.chunks_exact_mut(2).enumerate() {
-        let hi = (i + look_ahead).min(frames - 1);
-        while next <= hi {
-            while window.back().is_some_and(|&b| wanted[b] >= wanted[next]) {
-                window.pop_back();
+        }));
+        // Indices of a sliding-window minimum, with increasing values from front to back.
+        let window = &mut self.window;
+        window.clear();
+        let mut prev = 1.0f32;
+        let mut next = 0;
+        for (i, frame) in buf.chunks_exact_mut(2).enumerate() {
+            let hi = (i + look_ahead).min(frames - 1);
+            while next <= hi {
+                while window.back().is_some_and(|&b| wanted[b] >= wanted[next]) {
+                    window.pop_back();
+                }
+                window.push_back(next);
+                next += 1;
             }
-            window.push_back(next);
-            next += 1;
-        }
-        while window.front().is_some_and(|&f| f < i) {
-            window.pop_front();
-        }
-        let lowest = wanted[window[0]];
-        let g = if lowest >= prev {
-            if prev + recovery < lowest {
-                prev + recovery
+            while window.front().is_some_and(|&f| f < i) {
+                window.pop_front();
+            }
+            let lowest = wanted[window[0]];
+            let g = if lowest >= prev {
+                if prev + recovery < lowest {
+                    prev + recovery
+                } else {
+                    lowest
+                }
             } else {
                 lowest
-            }
-        } else {
-            lowest
-        };
-        prev = g;
-        frame[0] *= g;
-        frame[1] *= g;
+            };
+            prev = g;
+            frame[0] *= g;
+            frame[1] *= g;
+        }
     }
 }
 

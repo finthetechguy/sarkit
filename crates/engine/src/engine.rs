@@ -11,7 +11,7 @@ use sarkit_format::seq::Sequence;
 use sarkit_format::{ItemId, SoundArchive, SoundKind, Stream};
 
 use crate::bank::{BankSelection, ResolvedBank, sequence_banks};
-use crate::master::{self, MasterMode};
+use crate::master::{Master, MasterMode};
 use crate::math;
 use crate::mixer::{DEFAULT_MASTER_GAIN, Mixer, SoundMix};
 use crate::quality::Quality;
@@ -260,6 +260,7 @@ pub struct Engine<A = SoundArchive> {
     globals: [i16; 16],
     peak_voices: usize,
     files: Files,
+    master: Master,
 }
 
 /// The engine's file source, shown by [`fmt::Debug`] only as present or not.
@@ -296,6 +297,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             globals: [-1; 16],
             peak_voices: 0,
             files: Files::default(),
+            master: Master::default(),
         }
     }
 
@@ -785,7 +787,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         }
         self.reap();
         if let Some(mode) = self.config.master {
-            master::apply(out, mode, self.config.sample_rate);
+            self.master.apply(out, mode, self.config.sample_rate);
         }
     }
 
