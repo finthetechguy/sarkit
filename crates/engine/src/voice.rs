@@ -106,7 +106,7 @@ pub struct EnvelopeOverrides {
 }
 
 /// Everything a note-on needs besides the region.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Note {
     /// Track that plays the note.
     pub track: usize,
@@ -130,9 +130,40 @@ pub struct Note {
     pub init_pan: i32,
     /// Keep the note sounding when its length runs out, until the damper is lifted.
     pub damper: bool,
+    /// Voice priority from 0 to 255; higher notes are kept when voices run out.
+    pub priority: u8,
+    /// Keep the priority once the note is released, instead of dropping it to 1.
+    pub release_priority_fix: bool,
     /// Pitch glide into the note.
     pub portamento: Portamento,
 }
+
+impl Default for Note {
+    fn default() -> Self {
+        Self {
+            track: 0,
+            key: 0,
+            velocity: 0,
+            transpose: 0,
+            gate: 0,
+            controls: Controls::default(),
+            envelope: EnvelopeOverrides::default(),
+            tie: false,
+            monophonic: false,
+            init_pan: 0,
+            damper: false,
+            priority: DEFAULT_PRIORITY,
+            release_priority_fix: false,
+            portamento: Portamento::default(),
+        }
+    }
+}
+
+/// Priority of a note with the default channel and track priorities, 64 each.
+pub const DEFAULT_PRIORITY: u8 = 128;
+
+/// Priority a released voice drops to.
+const RELEASED_PRIORITY: u8 = 1;
 
 /// A sounding voice.
 #[derive(Debug, Clone, PartialEq)]
@@ -148,6 +179,14 @@ pub struct Voice {
     pub(crate) damper: bool,
     /// Order in which voices started, for finding a track's latest.
     pub(crate) serial: u64,
+    /// Priority when voices run out.
+    pub(crate) priority: u8,
+    /// Keeps `priority` through the release.
+    pub(crate) release_priority_fix: bool,
+    /// When the voice took its current priority, for ordering voices of equal priority.
+    pub(crate) priority_order: u64,
+    /// Key group of the voice's region, 0 for none.
+    pub(crate) key_group: u8,
     pub(crate) env: Envelope,
     wave_rate: u32,
     base_note: i32,
@@ -232,6 +271,10 @@ impl Voice {
             },
             damper: note.damper,
             serial: 0,
+            priority: note.priority,
+            release_priority_fix: note.release_priority_fix,
+            priority_order: 0,
+            key_group: region.key_group,
             env: Envelope::new(params),
             wave_rate: wave.sample_rate,
             base_note,
@@ -357,10 +400,20 @@ impl Voice {
         }
     }
 
-    /// Starts the release.
-    pub(crate) fn release(&mut self) {
+    /// Starts the release; `order` is the mixer's clock, which places the voice after earlier releases.
+    pub(crate) fn release(&mut self, order: u64) {
         self.released = true;
         self.env.release();
+        if !self.release_priority_fix {
+            self.priority = RELEASED_PRIORITY;
+            self.priority_order = order;
+        }
+    }
+
+    /// Like [`Voice::release`], at release rate `release` instead of the note's own.
+    pub(crate) fn release_at(&mut self, release: u8, order: u64) {
+        self.release(order);
+        self.env.release_at(release);
     }
 
     /// How readily the voice is stolen, lowest first: released, then decaying or sustaining, then the rest.

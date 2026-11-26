@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use sarkit_convert::wav::{self, WavFormat};
 use sarkit_engine::bank::BankSelection;
 use sarkit_engine::render::{self, RenderOptions};
-use sarkit_engine::{Interpolation, MasterMode, Quality};
+use sarkit_engine::{Allocation, Interpolation, MasterMode, Quality};
 use sarkit_format::SoundArchive;
 
 /// Engine settings shared by `render`, `testnote` and `play`.
@@ -29,6 +29,17 @@ pub(crate) struct Engine {
     /// Stop a looping stream after it plays to the loop end this many times.
     #[arg(long)]
     loops: Option<u32>,
+    /// Which voice gives way when every voice is in use.
+    #[arg(long, value_enum, default_value_t = Steal::Priority)]
+    steal: Steal,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub(crate) enum Steal {
+    /// The console's rule: the lowest priority, oldest first, and a note that outranks none doesn't play.
+    Priority,
+    /// sarkit's earlier rule: the voice nearest silence, and every note plays.
+    Legacy,
 }
 
 /// Output settings shared by `render` and `testnote`.
@@ -175,6 +186,10 @@ impl Engine {
                 BankSelection::Primary
             },
             loops: self.loops,
+            allocation: match self.steal {
+                Steal::Priority => Allocation::Priority,
+                Steal::Legacy => Allocation::Legacy,
+            },
             ..base
         }
     }

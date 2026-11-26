@@ -56,6 +56,9 @@ pub(crate) struct WavePlayer {
     events: Vec<Event>,
     clock: u64,
     pitch: f32,
+    /// Priority of every note: the sound's channel priority + 64.
+    priority: u8,
+    release_priority_fix: bool,
 }
 
 impl WavePlayer {
@@ -158,6 +161,8 @@ impl WavePlayer {
             events,
             clock: 0,
             pitch: ws.info.pitch().unwrap_or(1.0),
+            priority: info.channel_priority().saturating_add(64),
+            release_priority_fix: info.release_priority_fix(),
         })
     }
 
@@ -180,6 +185,8 @@ impl WavePlayer {
                     track: e.track,
                     key: i32::from(KEY),
                     velocity: 127,
+                    priority: self.priority,
+                    release_priority_fix: self.release_priority_fix,
                     ..Note::default()
                 };
                 for r in &e.regions {

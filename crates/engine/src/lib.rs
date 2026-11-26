@@ -26,7 +26,7 @@ pub mod wave;
 pub use bank::{BankSelection, DecodedWave, Program, Region, ResolvedBank};
 pub use engine::{Engine, EngineConfig, Handle, PlayOptions, SoundState};
 pub use master::MasterMode;
-pub use mixer::Mixer;
+pub use mixer::{Allocation, Mixer};
 pub use quality::Quality;
 pub use render::{
     Live, RenderError, RenderOptions, Rendered, live_sound, render_sound, render_test_note,

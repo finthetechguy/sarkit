@@ -241,3 +241,78 @@ fn init_pan_offsets_the_region_pan() {
     assert!(out.chunks(2).all(|f| f[1] == 0.0));
     assert!(out.chunks(2).any(|f| f[0] != 0.0));
 }
+
+fn prio(track: usize, priority: u8) -> Note {
+    Note {
+        priority,
+        ..note(track, 60, 0)
+    }
+}
+
+#[test]
+fn a_note_that_outranks_no_voice_does_not_play() {
+    let bank = bank(true);
+    let mut mixer = Mixer::new(48000, 2);
+    play(&mut mixer, &bank, &prio(0, 100));
+    play(&mut mixer, &bank, &prio(1, 100));
+    play(&mut mixer, &bank, &prio(2, 99));
+    assert!(mixer.track_has_voice(0) && mixer.track_has_voice(1));
+    assert!(!mixer.track_has_voice(2));
+    // Equal priority is enough, and the oldest gives way.
+    play(&mut mixer, &bank, &prio(3, 100));
+    assert!(!mixer.track_has_voice(0));
+    assert!(mixer.track_has_voice(1) && mixer.track_has_voice(3));
+}
+
+#[test]
+fn released_voices_drop_to_priority_one_unless_fixed() {
+    let bank = bank(true);
+    let mut mixer = Mixer::new(48000, 2);
+    play(&mut mixer, &bank, &prio(0, 200));
+    play(&mut mixer, &bank, &prio(1, 100));
+    mixer.release_track(0);
+    play(&mut mixer, &bank, &prio(2, 2));
+    assert!(!mixer.track_has_voice(0));
+    assert!(mixer.track_has_voice(1) && mixer.track_has_voice(2));
+
+    let mut mixer = Mixer::new(48000, 2);
+    let fixed = Note {
+        release_priority_fix: true,
+        ..prio(0, 200)
+    };
+    play(&mut mixer, &bank, &fixed);
+    play(&mut mixer, &bank, &prio(1, 100));
+    mixer.release_track(0);
+    play(&mut mixer, &bank, &prio(2, 150));
+    // The released voice keeps 200, so the held 100 gives way.
+    assert!(mixer.track_has_voice(0) && mixer.track_has_voice(2));
+    assert!(!mixer.track_has_voice(1));
+}
+
+#[test]
+fn legacy_allocation_always_plays_the_note() {
+    let bank = bank(true);
+    let mut mixer = Mixer::new(48000, 2);
+    mixer.set_allocation(sarkit_engine::Allocation::Legacy);
+    play(&mut mixer, &bank, &prio(0, 200));
+    play(&mut mixer, &bank, &prio(1, 200));
+    play(&mut mixer, &bank, &prio(2, 0));
+    assert!(mixer.track_has_voice(2));
+}
+
+#[test]
+fn key_group_cuts_off_the_tracks_other_notes_in_it() {
+    let mut bank = bank(true);
+    let region = &mut bank.programs[0].as_mut().unwrap().regions[0];
+    region.key_group = 1;
+    region.envelope.release = 0;
+    let mut mixer = Mixer::new(48000, 4);
+    play(&mut mixer, &bank, &note(0, 60, 0));
+    play(&mut mixer, &bank, &note(1, 60, 0));
+    play(&mut mixer, &bank, &note(0, 62, 0));
+    // Release 126 is fast enough to end within 100 ms; the other track's note is left alone.
+    render(&mut mixer, &bank, 4800);
+    assert_eq!(mixer.active_voices(), 2);
+    mixer.note_off(0, 62);
+    assert!(mixer.track_has_voice(1));
+}

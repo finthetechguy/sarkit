@@ -10,7 +10,7 @@ use sarkit_format::SoundArchive;
 use crate::bank::{BankError, BankSelection, ResolvedBank, sequence_banks};
 use crate::engine::{Engine, EngineConfig, Handle, PlayOptions};
 use crate::master::{self, MasterMode};
-use crate::mixer::{DEFAULT_MASTER_GAIN, Mixer};
+use crate::mixer::{Allocation, DEFAULT_MASTER_GAIN, Mixer};
 use crate::quality::Quality;
 use crate::resample::Interpolation;
 use crate::seq::{DEFAULT_SEED, Stats};
@@ -42,6 +42,8 @@ pub struct RenderOptions {
     pub banks: BankSelection,
     /// For a looping stream, how many times it plays to the loop end; `None` loops until `seconds`.
     pub loops: Option<u32>,
+    /// How notes take voices when every voice is in use.
+    pub allocation: Allocation,
 }
 
 impl Default for RenderOptions {
@@ -64,6 +66,7 @@ impl RenderOptions {
             note_mask: None,
             banks: BankSelection::Primary,
             loops: None,
+            allocation: Allocation::default(),
         }
     }
 
@@ -77,6 +80,7 @@ impl RenderOptions {
             master,
             seed: self.seed,
             banks: self.banks,
+            allocation: self.allocation,
             ..EngineConfig::default()
         }
     }
@@ -93,6 +97,7 @@ impl RenderOptions {
         let mut mixer = Mixer::new(self.sample_rate, self.voices);
         mixer.set_master_gain(self.master_gain);
         mixer.set_interpolation(self.interpolation);
+        mixer.set_allocation(self.allocation);
         mixer
     }
 }

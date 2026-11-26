@@ -7,6 +7,9 @@ use crate::bank::{Region, ResolvedBank};
 use crate::resample::{Interpolation, Resampler};
 use crate::voice::{Controls, Note, Voice};
 
+/// Release rate of the notes a key group cuts off.
+const KEY_GROUP_RELEASE: u8 = 126;
+
 /// Default number of voices.
 pub const DEFAULT_VOICES: usize = 64;
 
@@ -37,6 +40,16 @@ impl Default for SoundMix {
     }
 }
 
+/// How a note finds a voice when every voice is in use.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Allocation {
+    /// As the console does: the lowest-priority voice, oldest first, gives way if its priority is not above the new note's; otherwise the note doesn't play.
+    #[default]
+    Priority,
+    /// sarkit's earlier rule: the voice nearest silence gives way, released voices first, then decaying ones; a note always plays.
+    Legacy,
+}
+
 /// The voice pool and its output settings.
 #[derive(Debug, Clone)]
 pub struct Mixer {
@@ -48,8 +61,9 @@ pub struct Mixer {
     voices: Vec<Option<Voice>>,
     owner: usize,
     mixes: Vec<SoundMix>,
-    /// Serial number of the next voice started.
+    /// Clock that orders voice starts and releases.
     serial: u64,
+    allocation: Allocation,
 }
 
 impl Mixer {
@@ -65,7 +79,20 @@ impl Mixer {
             owner: 0,
             mixes: vec![SoundMix::default()],
             serial: 0,
+            allocation: Allocation::default(),
         }
+    }
+
+    /// Sets how notes take voices when every voice is in use.
+    pub fn set_allocation(&mut self, allocation: Allocation) {
+        self.allocation = allocation;
+    }
+
+    /// The next value of the clock that orders starts and releases.
+    fn tick_order(&mut self) -> u64 {
+        let order = self.serial;
+        self.serial += 1;
+        order
     }
 
     /// Makes room for `count` sounds, each with its own mix.
@@ -129,7 +156,7 @@ impl Mixer {
         self.interpolation = mode;
     }
 
-    /// Starts `note` on `region`; does nothing if the region has no usable wave.
+    /// Starts `note` on `region`; does nothing if the region has no usable wave, or if no voice will give way to it.
     pub fn note_on(&mut self, bank: &ResolvedBank, region: &Region, note: &Note) {
         let Some(index) = region.wave else {
             return;
@@ -170,18 +197,50 @@ impl Mixer {
                 return;
             }
         }
+        let Some(slot) = self.alloc(note.priority) else {
+            return;
+        };
         let mut voice = Voice::new(note, region, index, wave, self.sample_rate, &mix);
         voice.owner = self.owner;
-        voice.serial = self.serial;
-        self.serial += 1;
-        let slot = self.alloc();
+        voice.serial = self.tick_order();
+        voice.priority_order = voice.serial;
         self.voices[slot] = Some(voice);
+        if region.key_group != 0 {
+            // A note in a key group cuts off the track's other notes in the same group.
+            let order = self.tick_order();
+            let (owner, group) = (self.owner, region.key_group);
+            for (i, v) in self.voices.iter_mut().enumerate() {
+                let Some(v) = v else { continue };
+                if i != slot && v.owner == owner && v.track == note.track && v.key_group == group {
+                    v.release_at(KEY_GROUP_RELEASE, order);
+                }
+            }
+        }
     }
 
-    /// A free slot, or else the most expendable voice, which is the one nearest silence among the lowest steal rank.
-    fn alloc(&mut self) -> usize {
+    /// A slot for a note of `priority`: a free one, or one whose voice gives way, or `None` if none will.
+    fn alloc(&mut self, priority: u8) -> Option<usize> {
         if let Some(free) = self.voices.iter().position(Option::is_none) {
-            return free;
+            return Some(free);
+        }
+        match self.allocation {
+            Allocation::Priority => {
+                let (slot, lowest) = self
+                    .voices
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, v)| Some((i, v.as_ref()?)))
+                    .min_by_key(|(_, v)| (v.priority, v.priority_order))?;
+                (lowest.priority <= priority).then_some(slot)
+            }
+            Allocation::Legacy => self.alloc_legacy(),
+        }
+    }
+
+    /// The most expendable voice, which is the one nearest silence among the lowest steal rank.
+    fn alloc_legacy(&self) -> Option<usize> {
+        if self.voices.is_empty() {
+            return None;
         }
         let mut best = 0;
         let mut best_key = None;
@@ -193,7 +252,7 @@ impl Mixer {
                 best_key = Some(key);
             }
         }
-        best
+        Some(best)
     }
 
     /// Sounding voices of the current owner.
@@ -207,9 +266,10 @@ impl Mixer {
 
     /// Releases the held notes of `key` on `track`.
     pub fn note_off(&mut self, track: usize, key: i32) {
+        let order = self.tick_order();
         for v in self.sounding() {
             if !v.released && v.track == track && v.key == key {
-                v.release();
+                v.release(order);
             }
         }
     }
@@ -229,9 +289,10 @@ impl Mixer {
 
     /// Releases every note of `track`.
     pub fn release_track(&mut self, track: usize) {
+        let order = self.tick_order();
         for v in self.sounding() {
             if !v.released && v.track == track {
-                v.release();
+                v.release(order);
             }
         }
     }
@@ -248,6 +309,7 @@ impl Mixer {
 
     /// Counts down note gates by one tick and releases the notes that reach 0, unless the damper holds them.
     pub fn tick_gates(&mut self) {
+        let order = self.tick_order();
         for v in self.sounding() {
             if v.released || v.gate_left < 0 {
                 continue;
@@ -256,7 +318,7 @@ impl Mixer {
                 v.gate_left -= 1;
             }
             if v.gate_left == 0 && !v.damper {
-                v.release();
+                v.release(order);
             }
         }
     }

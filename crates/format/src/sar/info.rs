@@ -17,6 +17,8 @@ pub mod option_bit {
     pub const SEQ_START_OFFSET: u32 = 0;
     /// Channel priority and release priority flag in a sequence sound.
     pub const SEQ_PRIORITY: u32 = 1;
+    /// Channel priority and release priority flag in a wave sound.
+    pub const WAVE_PRIORITY: u32 = 0;
     /// Offset of the extra data of a wave sound.
     pub const WAVE_EXTRA: u32 = 8;
     /// Player heap size of a player.
@@ -89,6 +91,38 @@ impl SequenceSoundInfo {
     pub fn start_offset(&self) -> u32 {
         self.options.get(option_bit::SEQ_START_OFFSET).unwrap_or(0)
     }
+
+    /// Priority of the sound's notes, added to each track's own; 64 when not set.
+    pub fn channel_priority(&self) -> u8 {
+        channel_priority(&self.options, option_bit::SEQ_PRIORITY)
+    }
+
+    /// True if released notes keep their priority; true when not set.
+    pub fn release_priority_fix(&self) -> bool {
+        release_priority_fix(&self.options, option_bit::SEQ_PRIORITY).unwrap_or(true)
+    }
+}
+
+impl WaveSoundInfo {
+    /// Priority of the sound's notes; 64 when not set.
+    pub fn channel_priority(&self) -> u8 {
+        channel_priority(&self.options, option_bit::WAVE_PRIORITY)
+    }
+
+    /// True if released notes keep their priority; false when not set.
+    pub fn release_priority_fix(&self) -> bool {
+        release_priority_fix(&self.options, option_bit::WAVE_PRIORITY).unwrap_or(false)
+    }
+}
+
+/// The low byte of option `bit`, or 64.
+fn channel_priority(options: &OptionParams, bit: u32) -> u8 {
+    options.get(bit).map_or(64, |v| v as u8)
+}
+
+/// Whether the second byte of option `bit` is non-zero.
+fn release_priority_fix(options: &OptionParams, bit: u32) -> Option<bool> {
+    options.get(bit).map(|v| (v >> 8) as u8 != 0)
 }
 
 /// Settings of a wave sound.

@@ -119,6 +119,8 @@ fn single_notes_match_reference() {
 /// Plays a scripted scenario of LFO, glide, filter, stealing or tie on program 2 of the mset bank.
 fn scenario(bank: &ResolvedBank, number: u32) -> u64 {
     let mut mixer = Mixer::new(48000, if number == 7 { 2 } else { 64 });
+    // The reference steals by the earlier nearest-silence rule.
+    mixer.set_allocation(sarkit_engine::Allocation::Legacy);
     let base = Controls {
         gain: 0.8,
         pan: 70,

@@ -148,6 +148,12 @@ impl Envelope {
         self.phase = Phase::Release;
     }
 
+    /// Starts the release from the current level at release rate `release` instead of the note's own.
+    pub fn release_at(&mut self, release: u8) {
+        self.params.release_per_frame = EnvelopeParams::new(0, 0, 0, release, 0).release_per_frame;
+        self.release();
+    }
+
     /// Advances one 5 ms frame; returns false once the release reaches the floor.
     pub fn step(&mut self) -> bool {
         let p = &self.params;

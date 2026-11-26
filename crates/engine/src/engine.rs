@@ -13,7 +13,7 @@ use sarkit_format::{ItemId, SoundArchive, SoundKind, Stream};
 use crate::bank::{BankSelection, ResolvedBank, sequence_banks};
 use crate::master::{Master, MasterMode};
 use crate::math;
-use crate::mixer::{DEFAULT_MASTER_GAIN, Mixer, SoundMix};
+use crate::mixer::{Allocation, DEFAULT_MASTER_GAIN, Mixer, SoundMix};
 use crate::quality::Quality;
 use crate::render::RenderError;
 use crate::resample::Interpolation;
@@ -44,6 +44,8 @@ pub struct EngineConfig {
     pub seed: u32,
     /// Which of a sequence's banks to load.
     pub banks: BankSelection,
+    /// How notes take voices when every voice is in use.
+    pub allocation: Allocation,
 }
 
 impl Default for EngineConfig {
@@ -64,6 +66,7 @@ impl EngineConfig {
             master: Some(MasterMode::Hard),
             seed: DEFAULT_SEED,
             banks: BankSelection::Primary,
+            allocation: Allocation::default(),
         }
     }
 }
@@ -280,6 +283,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         let mut mixer = Mixer::new(config.sample_rate, config.voices);
         mixer.set_master_gain(config.master_gain);
         mixer.set_interpolation(config.interpolation);
+        mixer.set_allocation(config.allocation);
         mixer.set_sounds(sounds);
         let slots = (0..sounds)
             .map(|_| Slot {
@@ -383,6 +387,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             .ok_or(RenderError::NotSequence(index))?;
         let ids = sequence_banks(info, self.config.banks);
         let start = info.start_offset();
+        let priority = (info.channel_priority(), info.release_priority_fix());
         let mask = options
             .note_mask
             .unwrap_or_else(|| note_mask_from_track_mask(sound.track_mask()));
@@ -401,6 +406,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         let bank = self.bank(ids, index)?;
         let mut seq = Sequencer::new(data, endian, bank);
         seq.set_note_mask(mask);
+        seq.set_priority(priority.0, priority.1);
         seq.set_seed(self.config.seed);
         seq.start(start);
         self.start(Body::Seq(seq), options)

@@ -117,6 +117,8 @@ pub enum Kind {
     Mute,
     /// Sustain pedal (`0xDF`).
     Damper,
+    /// Track priority (`0xC6`).
+    Priority,
     /// Any other command.
     Other,
 }
@@ -186,6 +188,7 @@ fn control_kind(op: u8) -> Kind {
         0xc0 => Kind::Pan,
         0xc1 => Kind::Volume,
         0xc2 => Kind::MainVolume,
+        0xc6 => Kind::Priority,
         0xc3 => Kind::Transpose,
         0xc4 => Kind::PitchBend,
         0xc5 => Kind::BendRange,
@@ -417,6 +420,8 @@ pub struct Track {
     /// Pan offset of new notes, from -64 to 63.
     init_pan: i32,
     damper: bool,
+    /// Added to the sound's channel priority for each note.
+    priority: u8,
     filter_kind: u8,
     filter_value: f32,
     user_volume: f32,
@@ -460,6 +465,7 @@ impl Track {
             main_send: 127,
             init_pan: 0,
             damper: false,
+            priority: 64,
             filter_kind: 0,
             filter_value: 0.0,
             user_volume: 1.0,
@@ -654,6 +660,10 @@ pub struct Sequencer<D, B> {
     rng: u32,
     /// Main volume (`0xC2`), shared by every track.
     main_volume: u8,
+    /// The sound's channel priority, added to each track's.
+    channel_priority: u8,
+    /// Released notes keep their priority.
+    release_priority_fix: bool,
     capture: Capture,
 }
 
@@ -675,6 +685,8 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
             seed: DEFAULT_SEED,
             rng: DEFAULT_SEED,
             main_volume: 127,
+            channel_priority: 64,
+            release_priority_fix: true,
             capture: Capture::default(),
         }
     }
@@ -698,6 +710,12 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
                 TrackMute::Off | TrackMute::NoStop => {}
             }
         }
+    }
+
+    /// Sets the sound's channel priority, added to each track's priority, and whether released notes keep their priority.
+    pub fn set_priority(&mut self, channel: u8, release_priority_fix: bool) {
+        self.channel_priority = channel;
+        self.release_priority_fix = release_priority_fix;
     }
 
     /// Sets a linear volume on the tracks whose bits are set in `tracks`, applied from the next tick.
@@ -1126,6 +1144,8 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
                         monophonic: t.monophonic,
                         init_pan: t.init_pan,
                         damper: t.damper,
+                        priority: self.channel_priority.saturating_add(t.priority),
+                        release_priority_fix: self.release_priority_fix,
                         portamento,
                     };
                     mixer.note_on(self.bank.borrow(), region, &note);
@@ -1183,6 +1203,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
             }
             Kind::VelocityRange => t.velocity_range = ev.value as u8,
             Kind::BankSelect => t.bank = ev.value as u8,
+            Kind::Priority => t.priority = ev.value as u8,
             Kind::MainSend => t.main_send = ev.value as u8,
             Kind::InitPan => t.init_pan = i32::from(ev.value as u8) - 64,
             Kind::Damper => {
