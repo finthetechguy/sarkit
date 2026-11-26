@@ -49,7 +49,7 @@ fn single_notes_match_reference() {
             60,
             Interpolation::Sinc,
             0,
-            0x7947_2f8c_1049_088du64,
+            0xb49e_a5ae_9388_7971u64,
         ),
         (
             "mset.bcsar",
@@ -59,7 +59,7 @@ fn single_notes_match_reference() {
             72,
             Interpolation::Linear,
             0,
-            0x5b3b_8f94_a10b_1b2d,
+            0xee4a_fafa_d55e_1039,
         ),
         (
             "mset.bcsar",
@@ -69,7 +69,7 @@ fn single_notes_match_reference() {
             35,
             Interpolation::Sinc,
             0,
-            0x752b_1f62_2e76_17f5,
+            0x416b_722b_5d0c_acc9,
         ),
         (
             "PhotosApp/PNOTE_Sound.bcsar",
@@ -79,7 +79,7 @@ fn single_notes_match_reference() {
             60,
             Interpolation::Sinc,
             30,
-            0xa53b_475a_9d08_f409,
+            0x0e96_d2d4_69fd_167d,
         ),
         (
             "PhotosApp/PNOTE_Sound.bcsar",
@@ -89,7 +89,7 @@ fn single_notes_match_reference() {
             84,
             Interpolation::Sinc,
             5,
-            0xbb19_5915_b984_8ea5,
+            0x9c20_064e_9579_32fd,
         ),
         (
             "MiiMaker/EditSound.bcsar",
@@ -99,7 +99,7 @@ fn single_notes_match_reference() {
             60,
             Interpolation::Sinc,
             0,
-            0x9174_3fee_324b_ba39,
+            0xf4d7_1b57_3ae7_e469,
         ),
     ];
     let mut failed = Vec::new();
@@ -249,15 +249,15 @@ fn modulation_scenarios_match_reference() {
     let banks = sequence_banks(ar.sequence(index).unwrap(), BankSelection::Primary);
     let bank = ResolvedBank::resolve(&ar, &banks).unwrap();
     let expected = [
-        0x13e7_552c_204b_c9df,
-        0x3348_8d4f_6bd7_aab5,
+        0xfccb_33cb_1484_a711,
+        0x884d_7add_3e4a_9a2b,
         // The volume LFO uses `powf`, now rounded correctly, where the reference's platform `powf` is off by one bit.
-        0x20b1_f084_e05f_be57,
-        0x02a0_e6af_5aaa_bfa1,
-        0x3fbf_55ba_b749_9c05,
-        0xfbc9_8faa_0579_396b,
-        0x4d40_52f7_04f5_0063,
-        0x69bf_189e_68a9_56bb,
+        0xc944_9d86_1922_af36,
+        0xa132_029e_bf72_0ad5,
+        0xa4cd_38ed_e2d9_c6b8,
+        0x3a5e_cf93_cc07_4648,
+        0xbc30_3395_7a9f_58f3,
+        0x024f_6b59_46e7_1e2e,
     ];
     let mut failed = Vec::new();
     for (number, want) in (1..).zip(expected) {

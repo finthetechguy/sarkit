@@ -211,8 +211,9 @@ pub struct Voice {
     live_pan: i32,
     amp_l: f32,
     amp_r: f32,
-    cur_gain: f32,
-    gain_step: f32,
+    /// The left and right gains the DSP is ramping through, and their steps per sample.
+    cur_gain: [f32; 2],
+    gain_step: [f32; 2],
     frame_left: i32,
     lfo: Lfo,
     lfo_phase: f32,
@@ -340,8 +341,8 @@ impl Voice {
             live_pan: 64,
             amp_l: 0.0,
             amp_r: 0.0,
-            cur_gain: 0.0,
-            gain_step: 0.0,
+            cur_gain: [0.0; 2],
+            gain_step: [0.0; 2],
             frame_left: 0,
             lfo: Lfo::default(),
             lfo_phase: 0.0,
@@ -517,20 +518,24 @@ impl Voice {
                     return false;
                 }
                 self.modulate();
-                // The gain ramps linearly to the new level until the next frame starts.
+                // The console hands the DSP one gain per side, the envelope times the volume and pan, and each
+                // ramps linearly to its new level until the next frame starts.
                 let left = (frame_left - i as i32).max(1);
-                let target = db_to_linear(self.env.value()) * self.lfo_gain_mul;
-                self.gain_step = (target - self.cur_gain) / left as f32;
+                let env = db_to_linear(self.env.value()) * self.lfo_gain_mul;
+                for (k, amp) in [self.amp_l, self.amp_r].into_iter().enumerate() {
+                    self.gain_step[k] = (env * amp - self.cur_gain[k]) / left as f32;
+                }
                 self.frame_left = left;
             }
             let idx = self.pos as usize;
             let frac = (self.pos - idx as f64) as f32;
             let step = self.step * f64::from(self.lfo_step_mul);
             let sample = resampler.read(mode, wave, idx, frac, step, self.looped);
-            let g = self.cur_gain * self.lowpass.process(self.filter.process(sample));
-            frame[0] += g * self.amp_l;
-            frame[1] += g * self.amp_r;
-            self.cur_gain += self.gain_step;
+            let v = self.lowpass.process(self.filter.process(sample));
+            frame[0] += v * self.cur_gain[0];
+            frame[1] += v * self.cur_gain[1];
+            self.cur_gain[0] += self.gain_step[0];
+            self.cur_gain[1] += self.gain_step[1];
             self.frame_left -= 1;
             self.pos += step;
             if self.pos >= loop_end {
