@@ -708,6 +708,7 @@ mod tests {
             waves: vec![wave(100, Some(20)), wave(50, None), None],
             wave_names: vec![Some("WARC_A_000".into()), None, None],
             bank_bases: vec![0],
+            other_banks: Vec::new(),
             programs: vec![
                 Some(Program {
                     regions: vec![a, b],
@@ -917,6 +918,7 @@ mod tests {
         let s = write(&bank(), &meta, None).unwrap();
         assert_eq!(pdta(&s.bytes)["INFO"], b"ifilisngINAMISFT");
         let empty = ResolvedBank {
+            other_banks: Vec::new(),
             programs: vec![Some(Program::default()), None],
             ..ResolvedBank::default()
         };

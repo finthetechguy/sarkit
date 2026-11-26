@@ -101,6 +101,8 @@ pub struct EnvelopeOverrides {
     pub sustain: Option<u8>,
     /// Release.
     pub release: Option<u8>,
+    /// Hold.
+    pub hold: Option<u8>,
 }
 
 /// Everything a note-on needs besides the region.
@@ -122,6 +124,12 @@ pub struct Note {
     pub envelope: EnvelopeOverrides,
     /// Reuse the track's sounding voice without a new attack.
     pub tie: bool,
+    /// Take over the track's sounding voice like a tie, but with the note's own length.
+    pub monophonic: bool,
+    /// Offset added to the region's pan, from -64 to 63.
+    pub init_pan: i32,
+    /// Keep the note sounding when its length runs out, until the damper is lifted.
+    pub damper: bool,
     /// Pitch glide into the note.
     pub portamento: Portamento,
 }
@@ -134,7 +142,12 @@ pub struct Voice {
     pub(crate) track: usize,
     pub(crate) key: i32,
     pub(crate) released: bool,
+    /// Ticks left before note-off: 0 once the length has run out, below 0 for no length.
     pub(crate) gate_left: i64,
+    /// Holds the note at the end of its length.
+    pub(crate) damper: bool,
+    /// Order in which voices started, for finding a track's latest.
+    pub(crate) serial: u64,
     pub(crate) env: Envelope,
     wave_rate: u32,
     base_note: i32,
@@ -204,7 +217,7 @@ impl Voice {
             o.decay.unwrap_or(e.decay),
             o.sustain.unwrap_or(e.sustain),
             o.release.unwrap_or(e.release),
-            e.hold,
+            o.hold.unwrap_or(e.hold),
         );
         let mut voice = Self {
             wave: wave_index,
@@ -217,6 +230,8 @@ impl Voice {
             } else {
                 -1
             },
+            damper: note.damper,
+            serial: 0,
             env: Envelope::new(params),
             wave_rate: wave.sample_rate,
             base_note,
@@ -230,7 +245,7 @@ impl Voice {
                 sample_rate,
             ),
             base_amp: base_amp(note.velocity, region),
-            region_pan: i32::from(region.pan),
+            region_pan: i32::from(region.pan) + note.init_pan,
             live_amp: 0.0,
             live_pan: 64,
             amp_l: 0.0,
@@ -264,7 +279,13 @@ impl Voice {
             sample_rate,
         );
         self.base_amp = base_amp(note.velocity, region);
-        self.gate_left = -1;
+        // A tied note has no length; a monophonic one keeps its own.
+        self.gate_left = if note.monophonic && !note.tie && note.gate > 0 {
+            note.gate
+        } else {
+            -1
+        };
+        self.damper = note.damper;
         self.set_portamento(note.portamento);
         self.apply(note.controls, mix);
     }

@@ -48,6 +48,8 @@ pub struct Mixer {
     voices: Vec<Option<Voice>>,
     owner: usize,
     mixes: Vec<SoundMix>,
+    /// Serial number of the next voice started.
+    serial: u64,
 }
 
 impl Mixer {
@@ -62,6 +64,7 @@ impl Mixer {
             voices: vec![None; voices],
             owner: 0,
             mixes: vec![SoundMix::default()],
+            serial: 0,
         }
     }
 
@@ -135,6 +138,28 @@ impl Mixer {
             return;
         };
         let mix = self.mixes[self.owner];
+        if note.monophonic && !note.tie {
+            let rate = self.sample_rate;
+            let owner = self.owner;
+            // The track's latest voice takes the note, unless it is already letting go.
+            let latest = self
+                .voices
+                .iter_mut()
+                .filter(|v| {
+                    v.as_ref()
+                        .is_some_and(|v| v.owner == owner && v.track == note.track)
+                })
+                .max_by_key(|v| v.as_ref().map_or(0, |v| v.serial));
+            if let Some(slot) = latest {
+                match slot {
+                    Some(v) if !v.released => {
+                        v.tie(note, region, rate, &mix);
+                        return;
+                    }
+                    _ => *slot = None,
+                }
+            }
+        }
         if note.tie {
             let rate = self.sample_rate;
             let held = self
@@ -147,6 +172,8 @@ impl Mixer {
         }
         let mut voice = Voice::new(note, region, index, wave, self.sample_rate, &mix);
         voice.owner = self.owner;
+        voice.serial = self.serial;
+        self.serial += 1;
         let slot = self.alloc();
         self.voices[slot] = Some(voice);
     }
@@ -219,15 +246,26 @@ impl Mixer {
         }
     }
 
-    /// Counts down note gates by one tick and releases the notes that reach 0.
+    /// Counts down note gates by one tick and releases the notes that reach 0, unless the damper holds them.
     pub fn tick_gates(&mut self) {
         for v in self.sounding() {
             if v.released || v.gate_left < 0 {
                 continue;
             }
-            v.gate_left -= 1;
-            if v.gate_left <= 0 {
+            if v.gate_left > 0 {
+                v.gate_left -= 1;
+            }
+            if v.gate_left == 0 && !v.damper {
                 v.release();
+            }
+        }
+    }
+
+    /// Presses or lifts the damper of `track`, for its sounding notes as well as new ones.
+    pub fn set_track_damper(&mut self, track: usize, on: bool) {
+        for v in self.sounding() {
+            if v.track == track {
+                v.damper = on;
             }
         }
     }

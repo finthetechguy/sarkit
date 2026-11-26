@@ -68,6 +68,7 @@ fn velocity_layers_pick_the_sample() {
         waves: vec![Some(wave(1)), Some(wave(2))],
         wave_names: vec![None, None],
         bank_bases: vec![0],
+        other_banks: Vec::new(),
         programs: vec![Some(program)],
     };
     for (vel, want) in [(0, 0), (63, 0), (64, 1), (100, 1), (127, 1)] {
@@ -78,4 +79,36 @@ fn velocity_layers_pick_the_sample() {
         );
     }
     assert_eq!(bank.find(0, 60).unwrap().0.wave, Some(0));
+}
+
+#[test]
+fn bank_select_reads_the_chosen_bank() {
+    use sarkit_engine::bank::{DecodedWave, Program, Region};
+    let wave = DecodedWave {
+        sample_rate: 32000,
+        looped: false,
+        loop_start: 0,
+        loop_end: 4,
+        samples: vec![1; 4],
+    };
+    let program = |wave| {
+        Some(Program {
+            regions: vec![Region {
+                wave: Some(wave),
+                ..Region::silent(0, 127)
+            }],
+        })
+    };
+    let bank = ResolvedBank {
+        waves: vec![Some(wave.clone()), Some(wave)],
+        wave_names: vec![None, None],
+        bank_bases: vec![0, 1],
+        other_banks: vec![vec![program(1)]],
+        programs: vec![program(0)],
+    };
+    let wave_of = |b| bank.find_layer_in(b, 0, 60, 100).unwrap().0.wave;
+    assert_eq!(wave_of(0), Some(0));
+    assert_eq!(wave_of(1), Some(1));
+    // A bank that isn't loaded falls back to the merged programs.
+    assert_eq!(wave_of(3), Some(0));
 }

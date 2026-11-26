@@ -101,6 +101,22 @@ pub enum Kind {
     MainVolume,
     /// LFO delay (`0xE0`).
     ModDelay,
+    /// Envelope hold override (`0xB1`).
+    EnvHold,
+    /// Monophonic switch (`0xB2`).
+    Monophonic,
+    /// Velocity scale (`0xB3`).
+    VelocityRange,
+    /// Which of the sound's banks new notes use (`0xB6`).
+    BankSelect,
+    /// Dry output level (`0xDB`).
+    MainSend,
+    /// Pan offset of new notes (`0xDC`).
+    InitPan,
+    /// Track mute (`0xDD`).
+    Mute,
+    /// Sustain pedal (`0xDF`).
+    Damper,
     /// Any other command.
     Other,
 }
@@ -161,6 +177,10 @@ fn split(arg: Arg) -> (i64, Source) {
 fn control_kind(op: u8) -> Kind {
     match op {
         0xb0 => Kind::Timebase,
+        0xb1 => Kind::EnvHold,
+        0xb2 => Kind::Monophonic,
+        0xb3 => Kind::VelocityRange,
+        0xb6 => Kind::BankSelect,
         0xb4 => Kind::BiquadType,
         0xb5 => Kind::BiquadValue,
         0xc0 => Kind::Pan,
@@ -184,6 +204,10 @@ fn control_kind(op: u8) -> Kind {
         0xd3 => Kind::Release,
         0xd4 => Kind::LoopStart,
         0xd5 => Kind::Expression,
+        0xdb => Kind::MainSend,
+        0xdc => Kind::InitPan,
+        0xdd => Kind::Mute,
+        0xdf => Kind::Damper,
         _ => Kind::Other,
     }
 }
@@ -383,6 +407,16 @@ pub struct Track {
     mod_range: i32,
     /// LFO delay in milliseconds.
     mod_delay: i32,
+    /// Envelope hold override; values above 127 leave the region's hold.
+    hold: i64,
+    monophonic: bool,
+    velocity_range: u8,
+    /// Index into the sound's bank list.
+    bank: u8,
+    main_send: u8,
+    /// Pan offset of new notes, from -64 to 63.
+    init_pan: i32,
+    damper: bool,
     filter_kind: u8,
     filter_value: f32,
     user_volume: f32,
@@ -419,6 +453,13 @@ impl Track {
             mod_type: 0,
             mod_range: 1,
             mod_delay: 0,
+            hold: 255,
+            monophonic: false,
+            velocity_range: 127,
+            bank: 0,
+            main_send: 127,
+            init_pan: 0,
+            damper: false,
             filter_kind: 0,
             filter_value: 0.0,
             user_volume: 1.0,
@@ -432,7 +473,14 @@ impl Track {
         let v = self.volume.value() / 127.0;
         let x = self.expression.value() / 127.0;
         let m = f32::from(main) / 127.0;
-        (v * v) * (x * x) * (m * m) * self.user_volume
+        // The main send scales the dry output; with no aux effects that is all of it.
+        let send = (f32::from(self.main_send) / 127.0).min(1.0);
+        (v * v) * (x * x) * (m * m) * self.user_volume * send
+    }
+
+    /// `velocity` scaled by the track's velocity range.
+    fn scaled_velocity(&self, velocity: u8) -> u8 {
+        (u32::from(velocity) * u32::from(self.velocity_range) / 127) as u8
     }
 
     fn pan_value(&self) -> i32 {
@@ -471,6 +519,7 @@ impl Track {
             decay: o(self.envelope[1]),
             sustain: o(self.envelope[2]),
             release: o(self.envelope[3]),
+            hold: (0..=127).contains(&self.hold).then_some(self.hold as u8),
         }
     }
 
@@ -1016,10 +1065,13 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
         match ev.kind {
             Kind::Note => {
                 let enabled = self.note_mask & !self.mute_mask & (1 << i) != 0;
+                let velocity = t.scaled_velocity(ev.velocity);
                 let found = if enabled {
-                    usize::try_from(t.program)
-                        .ok()
-                        .and_then(|p| self.bank.borrow().find_layer(p, ev.key, ev.velocity))
+                    usize::try_from(t.program).ok().and_then(|p| {
+                        self.bank
+                            .borrow()
+                            .find_layer_in(usize::from(t.bank), p, ev.key, velocity)
+                    })
                 } else {
                     None
                 };
@@ -1065,12 +1117,15 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
                     let note = Note {
                         track: i,
                         key: i32::from(ev.key),
-                        velocity: ev.velocity,
+                        velocity,
                         transpose: t.transpose,
                         gate: ev.gate,
                         controls: t.controls(self.main_volume),
                         envelope: t.envelope_overrides(),
                         tie: t.tie,
+                        monophonic: t.monophonic,
+                        init_pan: t.init_pan,
+                        damper: t.damper,
                         portamento,
                     };
                     mixer.note_on(self.bank.borrow(), region, &note);
@@ -1118,6 +1173,34 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
             Kind::MainVolume => self.main_volume = ev.value as u8,
             // 5 ms per unit.
             Kind::ModDelay => t.mod_delay = (ev.value as i32).wrapping_mul(5),
+            Kind::EnvHold => t.hold = i64::from(ev.value as i16),
+            Kind::Monophonic => {
+                // Turning it on lets go of the track's notes, as a tie switch does.
+                t.monophonic = ev.value != 0;
+                if t.monophonic {
+                    mixer.release_track(i);
+                }
+            }
+            Kind::VelocityRange => t.velocity_range = ev.value as u8,
+            Kind::BankSelect => t.bank = ev.value as u8,
+            Kind::MainSend => t.main_send = ev.value as u8,
+            Kind::InitPan => t.init_pan = i32::from(ev.value as u8) - 64,
+            Kind::Damper => {
+                t.damper = ev.value as u8 >= 64;
+                mixer.set_track_damper(i, t.damper);
+            }
+            Kind::Mute => {
+                let mute = match ev.value as u8 {
+                    0 => Some(TrackMute::Off),
+                    1 => Some(TrackMute::NoStop),
+                    2 => Some(TrackMute::Release),
+                    3 => Some(TrackMute::Stop),
+                    _ => None,
+                };
+                if let Some(mute) = mute {
+                    self.set_track_mute(1 << i, mute, mixer);
+                }
+            }
             Kind::BiquadType => t.filter_kind = u8::try_from(ev.value as i32).unwrap_or(u8::MAX),
             Kind::BiquadValue => t.filter_value = ev.value as f32 / 127.0,
             Kind::Transpose => t.transpose = i32::from(ev.value as i8),
@@ -1213,6 +1296,7 @@ mod tests {
             waves: vec![],
             wave_names: vec![],
             bank_bases: vec![],
+            other_banks: Vec::new(),
             programs: vec![],
         }
     }
@@ -1248,6 +1332,45 @@ mod tests {
         let mut again = run(&[0xc2, 64, 0xff], &bank);
         again.start(0);
         assert_eq!(again.main_volume, 127);
+    }
+
+    #[test]
+    fn timbre_commands_set_track_state() {
+        let bank = empty_bank();
+        let code = [
+            0xb1, 40, // env_hold
+            0xb3, 64, // velocity_range
+            0xb6, 2, // bank_select
+            0xdb, 100, // mainsend
+            0xdc, 0, // init_pan
+            0xdf, 64, // damper
+            0xb2, 1, // monophonic
+            0xff,
+        ];
+        let player = run(&code, &bank);
+        let t = &player.tracks[0];
+        assert_eq!(t.envelope_overrides().hold, Some(40));
+        assert_eq!(t.scaled_velocity(127), 64);
+        assert_eq!(t.scaled_velocity(100), 50);
+        assert_eq!(t.bank, 2);
+        assert_eq!(t.init_pan, -64);
+        assert!(t.damper && t.monophonic);
+        let send = 100.0f32 / 127.0;
+        assert_eq!(t.gain(127), send);
+        // The default hold of 255 leaves the region's.
+        assert_eq!(
+            run(&[0xff], &bank).tracks[0].envelope_overrides().hold,
+            None
+        );
+    }
+
+    #[test]
+    fn mute_command_masks_the_track() {
+        let bank = empty_bank();
+        assert_eq!(run(&[0xdd, 2, 0xff], &bank).mute_mask, 1);
+        assert_eq!(run(&[0xdd, 2, 0xdd, 0, 0xff], &bank).mute_mask, 0);
+        // Values past 3 are ignored.
+        assert_eq!(run(&[0xdd, 9, 0xff], &bank).mute_mask, 0);
     }
 
     #[test]

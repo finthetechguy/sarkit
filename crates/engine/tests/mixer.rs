@@ -21,6 +21,7 @@ fn bank(looped: bool) -> ResolvedBank {
         waves: vec![Some(wave)],
         wave_names: vec![None],
         bank_bases: vec![0],
+        other_banks: Vec::new(),
         programs: vec![Some(Program {
             regions: vec![region],
         })],
@@ -179,4 +180,64 @@ fn lfo_waits_for_its_delay() {
     assert_eq!(delayed[..split], plain[..split]);
     assert_ne!(delayed[split..], plain[split..]);
     assert_ne!(held(tremolo)[..split], plain[..split]);
+}
+
+#[test]
+fn damper_holds_notes_past_their_length() {
+    let bank = bank(true);
+    let mut mixer = Mixer::new(48000, 4);
+    let held = Note {
+        damper: true,
+        ..note(0, 60, 2)
+    };
+    play(&mut mixer, &bank, &held);
+    for _ in 0..5 {
+        mixer.tick_gates();
+    }
+    render(&mut mixer, &bank, 480);
+    assert!(mixer.track_has_voice(0));
+    // Lifting the damper releases the note on the next tick.
+    mixer.set_track_damper(0, false);
+    mixer.tick_gates();
+    render(&mut mixer, &bank, 480);
+    assert!(!mixer.track_has_voice(0));
+}
+
+#[test]
+fn monophonic_notes_take_over_the_sounding_voice() {
+    let bank = bank(true);
+    let mut mixer = Mixer::new(48000, 4);
+    let mono = |key, gate| Note {
+        monophonic: true,
+        ..note(0, key, gate)
+    };
+    play(&mut mixer, &bank, &mono(60, 0));
+    render(&mut mixer, &bank, 480);
+    play(&mut mixer, &bank, &mono(64, 2));
+    assert_eq!(mixer.active_voices(), 1);
+    // The taken-over voice follows the new note's length.
+    mixer.tick_gates();
+    mixer.tick_gates();
+    // A releasing voice stops, and the next note starts afresh.
+    play(&mut mixer, &bank, &mono(67, 0));
+    assert_eq!(mixer.active_voices(), 1);
+    render(&mut mixer, &bank, 4800);
+    assert!(mixer.track_has_voice(0));
+}
+
+#[test]
+fn init_pan_offsets_the_region_pan() {
+    let bank = bank(true);
+    let mut mixer = Mixer::new(48000, 4);
+    play(
+        &mut mixer,
+        &bank,
+        &Note {
+            init_pan: -64,
+            ..note(0, 60, 0)
+        },
+    );
+    let out = render(&mut mixer, &bank, 4800);
+    assert!(out.chunks(2).all(|f| f[1] == 0.0));
+    assert!(out.chunks(2).any(|f| f[0] != 0.0));
 }

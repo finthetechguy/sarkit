@@ -215,6 +215,8 @@ pub struct ResolvedBank {
     pub bank_bases: Vec<usize>,
     /// Programs by number, from the first bank that defines each one.
     pub programs: Vec<Option<Program>>,
+    /// Programs of each bank after the first, for `bank_select`: entry 0 is the second bank.
+    pub other_banks: Vec<Vec<Option<Program>>>,
 }
 
 /// A failure to resolve banks.
@@ -322,6 +324,20 @@ impl ResolvedBank {
                 })
             })
             .collect();
+        out.other_banks = banks
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(bi, bank)| {
+                let base = out.bank_bases[bi];
+                (0..bank.instruments.len())
+                    .map(|p| {
+                        let inst = bank.instruments.get(p)?;
+                        Some(out.program(bank, base, inst))
+                    })
+                    .collect()
+            })
+            .collect();
         out
     }
 
@@ -393,17 +409,45 @@ impl ResolvedBank {
         })
     }
 
+    /// Like [`ResolvedBank::find_layer`], reading `program` from the sound's bank number `bank` (`bank_select`).
+    ///
+    /// Bank 0, and any bank that is not loaded, uses the programs of every loaded bank, first one first.
+    pub fn find_layer_in(
+        &self,
+        bank: usize,
+        program: usize,
+        key: u8,
+        velocity: u8,
+    ) -> Option<(&Region, &DecodedWave)> {
+        let programs = match bank.checked_sub(1).and_then(|b| self.other_banks.get(b)) {
+            Some(programs) => programs,
+            None => &self.programs,
+        };
+        Self::find_in(programs, &self.waves, program, |r| {
+            (r.key_lo..=r.key_hi).contains(&key) && (r.vel_lo..=r.vel_hi).contains(&velocity)
+        })
+    }
+
     fn find_where(
         &self,
         program: usize,
         matches: impl Fn(&Region) -> bool,
     ) -> Option<(&Region, &DecodedWave)> {
-        let program = self.programs.get(program)?.as_ref()?;
+        Self::find_in(&self.programs, &self.waves, program, matches)
+    }
+
+    fn find_in<'a>(
+        programs: &'a [Option<Program>],
+        waves: &'a [Option<DecodedWave>],
+        program: usize,
+        matches: impl Fn(&Region) -> bool,
+    ) -> Option<(&'a Region, &'a DecodedWave)> {
+        let program = programs.get(program)?.as_ref()?;
         program.regions.iter().find_map(|r| {
             if !matches(r) {
                 return None;
             }
-            Some((r, self.waves[r.wave?].as_ref()?))
+            Some((r, waves[r.wave?].as_ref()?))
         })
     }
 
