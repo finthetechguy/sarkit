@@ -1,0 +1,44 @@
+//! Quality profiles, each a preset of interpolation, master stage and voice count.
+
+use crate::master::MasterMode;
+use crate::mixer::DEFAULT_VOICES;
+use crate::resample::Interpolation;
+
+/// Voices the 3DS DSP mixes at once.
+pub const HARDWARE_VOICES: usize = 24;
+
+/// A preset of the settings that trade sound quality for speed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Quality {
+    /// Windowed sinc, the look-ahead limiter and 64 voices.
+    #[default]
+    High,
+    /// Linear interpolation, a hard clamp and the hardware voice count, cheap enough for console CPUs.
+    Hardware,
+}
+
+impl Quality {
+    /// How waves are read between samples.
+    pub fn interpolation(self) -> Interpolation {
+        match self {
+            Self::High => Interpolation::Sinc,
+            Self::Hardware => Interpolation::Linear,
+        }
+    }
+
+    /// How peaks of an offline render are kept within full scale.
+    pub fn master(self) -> MasterMode {
+        match self {
+            Self::High => MasterMode::Limit,
+            Self::Hardware => MasterMode::Hard,
+        }
+    }
+
+    /// Size of the voice pool.
+    pub fn voices(self) -> usize {
+        match self {
+            Self::High => DEFAULT_VOICES,
+            Self::Hardware => HARDWARE_VOICES,
+        }
+    }
+}

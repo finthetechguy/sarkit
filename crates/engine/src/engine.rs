@@ -13,7 +13,8 @@ use sarkit_format::{ItemId, SoundArchive, SoundKind, Stream};
 use crate::bank::{BankSelection, ResolvedBank, sequence_banks};
 use crate::master::{self, MasterMode};
 use crate::math;
-use crate::mixer::{DEFAULT_MASTER_GAIN, DEFAULT_VOICES, Mixer, SoundMix};
+use crate::mixer::{DEFAULT_MASTER_GAIN, Mixer, SoundMix};
+use crate::quality::Quality;
 use crate::render::RenderError;
 use crate::resample::Interpolation;
 use crate::seq::{DEFAULT_SEED, Sequencer, Stats, TrackMute, note_mask_from_track_mask};
@@ -47,12 +48,19 @@ pub struct EngineConfig {
 
 impl Default for EngineConfig {
     fn default() -> Self {
+        Self::with_quality(Quality::High)
+    }
+}
+
+impl EngineConfig {
+    /// Default settings with the interpolation and voices of `quality`, keeping a hard clamp since the limiter needs a whole render to look ahead.
+    pub fn with_quality(quality: Quality) -> Self {
         Self {
             sample_rate: 48000,
-            voices: DEFAULT_VOICES,
+            voices: quality.voices(),
             sounds: DEFAULT_SOUNDS,
             master_gain: DEFAULT_MASTER_GAIN,
-            interpolation: Interpolation::Sinc,
+            interpolation: quality.interpolation(),
             master: Some(MasterMode::Hard),
             seed: DEFAULT_SEED,
             banks: BankSelection::Primary,

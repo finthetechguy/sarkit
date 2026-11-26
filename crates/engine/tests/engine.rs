@@ -303,3 +303,23 @@ fn external_bank_and_wave_archive_load_from_the_file_source() {
     e.play(0).unwrap();
     assert_eq!(render(&mut e, 24000), expected);
 }
+
+#[test]
+fn default_settings_are_high_quality() {
+    use sarkit_engine::{Interpolation, MasterMode, Quality, RenderOptions};
+    assert_eq!(
+        EngineConfig::default(),
+        EngineConfig::with_quality(Quality::High)
+    );
+    assert_eq!(
+        RenderOptions::default(),
+        RenderOptions::with_quality(Quality::High)
+    );
+    let hw = RenderOptions::with_quality(Quality::Hardware);
+    assert_eq!(hw.interpolation, Interpolation::Linear);
+    assert_eq!(hw.master, MasterMode::Hard);
+    assert_eq!(hw.voices, sarkit_engine::quality::HARDWARE_VOICES);
+    let config = EngineConfig::with_quality(Quality::Hardware);
+    assert_eq!(config.master, Some(MasterMode::Hard));
+    assert_eq!(config.voices, hw.voices);
+}

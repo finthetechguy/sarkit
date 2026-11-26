@@ -205,6 +205,45 @@ fn render_writes_a_wav() {
 }
 
 #[test]
+fn quality_sets_defaults_that_options_override() {
+    let path = fixture();
+    let path = path.to_str().unwrap();
+    let sound = synthetic_sequence(path);
+    let render = |name: &str, extra: &[&str]| {
+        let out = temp_wav(name);
+        let mut args = vec![
+            "render",
+            path,
+            &sound,
+            "-o",
+            out.to_str().unwrap(),
+            "--secs",
+            "2",
+        ];
+        args.extend_from_slice(extra);
+        let (ok, _, err) = run(&args);
+        assert!(ok, "{err}");
+        std::fs::read(&out).unwrap()
+    };
+    let high = render("q_high.wav", &[]);
+    assert_eq!(high, render("q_high_named.wav", &["--quality", "high"]));
+    let hardware = render("q_hw.wav", &["--quality", "hardware"]);
+    assert_ne!(high, hardware);
+    let explicit = &["--interp", "linear", "--limiter", "hard", "--voices", "24"];
+    assert_eq!(hardware, render("q_hw_explicit.wav", explicit));
+    let back = &[
+        "--quality",
+        "hardware",
+        "--interp",
+        "sinc",
+        "--limiter",
+        "limit",
+    ];
+    let back = render("q_hw_back.wav", back);
+    assert_eq!(back, render("q_high_24.wav", &["--voices", "24"]));
+}
+
+#[test]
 fn testnote_writes_a_wav() {
     let path = fixture();
     let path = path.to_str().unwrap();

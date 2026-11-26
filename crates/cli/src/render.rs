@@ -5,21 +5,24 @@ use std::path::{Path, PathBuf};
 use sarkit_convert::wav::{self, WavFormat};
 use sarkit_engine::bank::BankSelection;
 use sarkit_engine::render::{self, RenderOptions};
-use sarkit_engine::{Interpolation, MasterMode};
+use sarkit_engine::{Interpolation, MasterMode, Quality};
 use sarkit_format::SoundArchive;
 
 /// Engine settings shared by `render`, `testnote` and `play`.
 #[derive(Debug, clap::Args)]
 pub(crate) struct Engine {
+    /// Preset of interpolation, limiter and voice count, which `--interp`, `--limiter` and `--voices` override.
+    #[arg(long, value_enum, default_value_t = QualityArg::High)]
+    quality: QualityArg,
     /// Gain applied to the mix before the master stage.
     #[arg(long, default_value_t = 1.1)]
     gain: f32,
-    /// How waves are read between samples.
-    #[arg(long, value_enum, default_value_t = Interp::Sinc)]
-    interp: Interp,
-    /// Size of the voice pool.
-    #[arg(long, default_value_t = 64)]
-    voices: usize,
+    /// How waves are read between samples [default: from `--quality`].
+    #[arg(long, value_enum)]
+    interp: Option<Interp>,
+    /// Size of the voice pool [default: from `--quality`].
+    #[arg(long)]
+    voices: Option<usize>,
     /// Load every bank the sequence lists, not only the first.
     #[arg(long)]
     all_banks: bool,
@@ -39,15 +42,23 @@ pub(crate) struct Output {
     secs: f64,
     #[command(flatten)]
     engine: Engine,
-    /// How peaks are kept within full scale.
-    #[arg(long, value_enum, default_value_t = Limiter::Limit)]
-    limiter: Limiter,
+    /// How peaks are kept within full scale [default: from `--quality`].
+    #[arg(long, value_enum)]
+    limiter: Option<Limiter>,
     /// Add triangular dither before rounding to 16 bits.
     #[arg(long, conflicts_with = "float")]
     dither: bool,
     /// Write 32-bit float samples instead of 16-bit.
     #[arg(long)]
     float: bool,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub(crate) enum QualityArg {
+    /// Windowed sinc, look-ahead limiter and 64 voices.
+    High,
+    /// Linear, hard clamp and 24 voices, like the hardware.
+    Hardware,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -143,12 +154,17 @@ impl std::str::FromStr for Seed {
 
 impl Engine {
     pub(crate) fn options(&self) -> RenderOptions {
+        let base = RenderOptions::with_quality(match self.quality {
+            QualityArg::High => Quality::High,
+            QualityArg::Hardware => Quality::Hardware,
+        });
         RenderOptions {
             master_gain: self.gain,
-            voices: self.voices,
+            voices: self.voices.unwrap_or(base.voices),
             interpolation: match self.interp {
-                Interp::Sinc => Interpolation::Sinc,
-                Interp::Linear => Interpolation::Linear,
+                Some(Interp::Sinc) => Interpolation::Sinc,
+                Some(Interp::Linear) => Interpolation::Linear,
+                None => base.interpolation,
             },
             banks: if self.all_banks {
                 BankSelection::All
@@ -156,21 +172,23 @@ impl Engine {
                 BankSelection::Primary
             },
             loops: self.loops,
-            ..RenderOptions::default()
+            ..base
         }
     }
 }
 
 impl Output {
     fn options(&self) -> RenderOptions {
+        let base = self.engine.options();
         RenderOptions {
             seconds: self.secs,
             master: match self.limiter {
-                Limiter::Limit => MasterMode::Limit,
-                Limiter::Hard => MasterMode::Hard,
-                Limiter::Tanh => MasterMode::Tanh,
+                Some(Limiter::Limit) => MasterMode::Limit,
+                Some(Limiter::Hard) => MasterMode::Hard,
+                Some(Limiter::Tanh) => MasterMode::Tanh,
+                None => base.master,
             },
-            ..self.engine.options()
+            ..base
         }
     }
 

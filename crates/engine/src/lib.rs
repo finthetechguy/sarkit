@@ -14,6 +14,7 @@ pub mod envelope;
 pub mod master;
 mod math;
 pub mod mixer;
+pub mod quality;
 pub mod render;
 pub mod resample;
 pub mod seq;
@@ -26,6 +27,7 @@ pub use bank::{BankSelection, DecodedWave, Program, Region, ResolvedBank};
 pub use engine::{Engine, EngineConfig, Handle, PlayOptions, SoundState};
 pub use master::MasterMode;
 pub use mixer::Mixer;
+pub use quality::Quality;
 pub use render::{
     Live, RenderError, RenderOptions, Rendered, live_sound, render_sound, render_test_note,
 };

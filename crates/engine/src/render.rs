@@ -10,7 +10,8 @@ use sarkit_format::SoundArchive;
 use crate::bank::{BankError, BankSelection, ResolvedBank, sequence_banks};
 use crate::engine::{Engine, EngineConfig, Handle, PlayOptions};
 use crate::master::{self, MasterMode};
-use crate::mixer::{DEFAULT_MASTER_GAIN, DEFAULT_VOICES, Mixer};
+use crate::mixer::{DEFAULT_MASTER_GAIN, Mixer};
+use crate::quality::Quality;
 use crate::resample::Interpolation;
 use crate::seq::{DEFAULT_SEED, Stats};
 use crate::source::{FileSource, LoadError};
@@ -45,22 +46,27 @@ pub struct RenderOptions {
 
 impl Default for RenderOptions {
     fn default() -> Self {
+        Self::with_quality(Quality::High)
+    }
+}
+
+impl RenderOptions {
+    /// Default options with the interpolation, master stage and voices of `quality`.
+    pub fn with_quality(quality: Quality) -> Self {
         Self {
             seconds: 30.0,
             sample_rate: 48000,
-            voices: DEFAULT_VOICES,
+            voices: quality.voices(),
             master_gain: DEFAULT_MASTER_GAIN,
-            interpolation: Interpolation::Sinc,
-            master: MasterMode::Limit,
+            interpolation: quality.interpolation(),
+            master: quality.master(),
             seed: DEFAULT_SEED,
             note_mask: None,
             banks: BankSelection::Primary,
             loops: None,
         }
     }
-}
 
-impl RenderOptions {
     /// Engine settings with the same voices, gain, interpolation, seed and banks.
     pub fn config(&self, master: Option<MasterMode>) -> EngineConfig {
         EngineConfig {
