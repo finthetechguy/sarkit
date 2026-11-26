@@ -137,9 +137,9 @@ fn renders_are_bit_identical_on_every_platform() {
     assert_eq!(
         hashes,
         [
-            0x9b1d_0904_fbdb_23e7,
-            0x53ac_8fd1_63e2_168e,
-            0x941c_cece_6b24_c6af
+            0x8f3a_771b_53fd_0066,
+            0x27ba_1171_0f7f_9873,
+            0xafc6_3b3a_6e4c_f69e
         ],
         "hashes: {}",
         shown.join(", ")

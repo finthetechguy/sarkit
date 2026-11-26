@@ -75,5 +75,5 @@ fn sweep_matches_reference() {
             }
         }
     }
-    assert_eq!(hash, 0xc982_d4e6_27f9_b898);
+    assert_eq!(hash, 0x0754_8a5f_0f0c_4422);
 }

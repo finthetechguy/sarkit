@@ -189,6 +189,8 @@ pub struct Voice {
     pub(crate) key_group: u8,
     /// The sound's pan curve.
     pan_curve: u8,
+    /// The region ignores note-off, so only an explicit release ends the note before its sample does.
+    pub(crate) ignore_note_off: bool,
     pub(crate) env: Envelope,
     wave_rate: u32,
     base_note: i32,
@@ -294,6 +296,7 @@ impl Voice {
             priority_order: 0,
             key_group: region.key_group,
             pan_curve: mix.pan_curve,
+            ignore_note_off: region.ignore_note_off,
             env: Envelope::new(params),
             wave_rate: wave.sample_rate,
             base_note,

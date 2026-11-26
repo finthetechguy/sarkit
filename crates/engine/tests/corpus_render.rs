@@ -21,12 +21,12 @@ fn master_modes_match_reference() {
     let ar = SoundArchive::from_bytes(&std::fs::read(dir.join("mset.bcsar")).unwrap()).unwrap();
     let (index, _) = ar.sound_by_name("BGM_CTR_MSET").unwrap();
     let cases = [
-        (MasterMode::Limit, 1.1, 0x5f39_eaa2_ff41_1790),
-        (MasterMode::Limit, 8.0, 0xb123_e0df_745a_d246),
-        (MasterMode::Hard, 1.1, 0x5f39_eaa2_ff41_1790),
-        (MasterMode::Hard, 8.0, 0x9a7b_49ee_9d6c_7b10),
-        (MasterMode::Tanh, 1.1, 0x83c7_5460_f2b0_9cf6),
-        (MasterMode::Tanh, 8.0, 0x1b7c_b493_8069_4600),
+        (MasterMode::Limit, 1.1, 0xbe60_6d4b_28cf_d3f4),
+        (MasterMode::Limit, 8.0, 0xa688_e6e9_a087_0273),
+        (MasterMode::Hard, 1.1, 0xbe60_6d4b_28cf_d3f4),
+        (MasterMode::Hard, 8.0, 0x6021_69d3_4474_e581),
+        (MasterMode::Tanh, 1.1, 0x2940_6ba2_8693_aa9d),
+        (MasterMode::Tanh, 8.0, 0xb98f_7192_f1b0_59a1),
     ];
     let mut failed = Vec::new();
     for (master, gain, want) in cases {

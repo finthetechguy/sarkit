@@ -270,11 +270,11 @@ impl Mixer {
             .filter(move |v| v.owner == owner)
     }
 
-    /// Releases the held notes of `key` on `track`.
+    /// Releases the held notes of `key` on `track`, except those whose region ignores note-off.
     pub fn note_off(&mut self, track: usize, key: i32) {
         let order = self.tick_order();
         for v in self.sounding() {
-            if !v.released && v.track == track && v.key == key {
+            if !v.released && !v.ignore_note_off && v.track == track && v.key == key {
                 v.release(order);
             }
         }
@@ -323,7 +323,7 @@ impl Mixer {
             if v.gate_left > 0 {
                 v.gate_left -= 1;
             }
-            if v.gate_left == 0 && !v.damper {
+            if v.gate_left == 0 && !v.damper && !v.ignore_note_off {
                 v.release(order);
             }
         }

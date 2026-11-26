@@ -154,8 +154,14 @@ impl Envelope {
         self.release();
     }
 
-    /// Advances one 5 ms frame; returns false once the release reaches the floor.
+    /// Advances one 5 ms frame; returns false, without advancing, once the release is below the floor.
+    ///
+    /// The check comes before the step, so the frame that takes the release below the floor still plays, fading to
+    /// silence, and the voice ends on the frame after.
     pub fn step(&mut self) -> bool {
+        if self.phase == Phase::Release && self.value < FLOOR {
+            return false;
+        }
         let p = &self.params;
         match self.phase {
             Phase::Attack => {
@@ -184,12 +190,7 @@ impl Envelope {
                 }
             }
             Phase::Sustain => {}
-            Phase::Release => {
-                self.value -= p.release_per_frame;
-                if self.value <= FLOOR {
-                    return false;
-                }
-            }
+            Phase::Release => self.value -= p.release_per_frame,
         }
         true
     }
@@ -233,15 +234,16 @@ mod tests {
     #[test]
     fn instant_attack_and_release() {
         assert_eq!(attack_frames(127), 1);
-        assert_eq!(release_frames(127), 1);
+        // One frame fading to silence, then the voice ends.
+        assert_eq!(release_frames(127), 2);
     }
 
     #[test]
     fn known_timings() {
         // Attack 120 rises from the floor in 40 ms.
         assert_eq!(attack_frames(120), 8);
-        // Release 124 falls 30 per frame, so 904 takes 31 frames (155 ms).
-        assert_eq!(release_frames(124), 31);
+        // Release 124 falls 30 per frame, so it is below -904 after 31 frames (155 ms) and ends on the next.
+        assert_eq!(release_frames(124), 32);
     }
 
     #[test]

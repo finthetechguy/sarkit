@@ -346,3 +346,43 @@ fn pan_curves_match_the_players_chapter() {
     // Unknown curves fall back to curve 0.
     assert_eq!(pan_ratio(0.3, 9), pan_ratio(0.3, 0));
 }
+
+#[test]
+fn a_region_that_ignores_note_off_plays_past_its_length() {
+    let mut bank = bank(true);
+    bank.programs[0].as_mut().unwrap().regions[0].ignore_note_off = true;
+    let mut mixer = Mixer::new(48000, 4);
+    play(&mut mixer, &bank, &note(0, 60, 1));
+    mixer.tick_gates();
+    mixer.note_off(0, 60);
+    render(&mut mixer, &bank, 4800);
+    assert!(mixer.track_has_voice(0));
+    // An explicit release still ends it.
+    mixer.release_track(0);
+    render(&mut mixer, &bank, 4800);
+    assert!(!mixer.track_has_voice(0));
+}
+
+#[test]
+fn an_instant_release_fades_over_one_frame() {
+    let mut bank = bank(true);
+    bank.programs[0].as_mut().unwrap().regions[0]
+        .envelope
+        .release = 127;
+    let mut mixer = Mixer::new(48000, 4);
+    play(&mut mixer, &bank, &note(0, 60, 0));
+    render(&mut mixer, &bank, 4800);
+    mixer.note_off(0, 60);
+    // The 240-sample frame after note-off falls steadily to silence instead of stopping at full level.
+    let out = render(&mut mixer, &bank, 240);
+    let left: Vec<f32> = out.chunks(2).map(|f| f[0].abs()).collect();
+    assert!(
+        left[0] > 0.1 && left[239] < left[0] / 50.0,
+        "{} {}",
+        left[0],
+        left[239]
+    );
+    assert!(left.windows(2).all(|w| w[1] <= w[0] + 1e-6));
+    render(&mut mixer, &bank, 240);
+    assert_eq!(mixer.active_voices(), 0);
+}
