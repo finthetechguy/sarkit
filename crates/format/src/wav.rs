@@ -7,6 +7,11 @@ use crate::error::{Context, Error, ErrorKind, Result};
 use crate::reader::Reader;
 use crate::writer::Writer;
 
+mod build;
+
+pub(crate) use build::header;
+pub use build::{EncodedChannel, LOOP_TAIL, VERSION, WaveSpec, encode_channel, with_loop_tail};
+
 /// Reference type of a channel info entry.
 const CHANNEL_INFO: u16 = 0x7100;
 /// Block alignment, from the start of the file.

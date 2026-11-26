@@ -3,12 +3,14 @@
 use alloc::vec::Vec;
 
 use crate::common::{
-    FileHeader, Reference, SizedReference, block_body, open_file, type_id, write_file,
+    FileHeader, Flavor, Reference, SizedReference, block_body, open_file, type_id, write_file,
 };
 use crate::error::{Context, Error, ErrorKind, Result};
 use crate::wav::Wave;
 use crate::writer::Writer;
 
+/// The wave archive version retail files use.
+pub const VERSION: u32 = 0x0100_0000;
 /// Alignment of blocks and files, from the start of the archive.
 const ALIGN: usize = 0x20;
 
@@ -105,6 +107,22 @@ impl WaveArchive {
         write_file(&self.header, &[info.as_slice(), file.as_slice()])
     }
 
+    /// An archive of wave files in the given family.
+    pub fn build(flavor: Flavor, waves: Vec<Vec<u8>>) -> Self {
+        WaveArchive {
+            header: crate::wav::header(
+                flavor,
+                *b"WAR",
+                VERSION,
+                &[
+                    type_id::WAVE_ARCHIVE_INFO_BLOCK,
+                    type_id::WAVE_ARCHIVE_FILE_BLOCK,
+                ],
+            ),
+            waves: waves.into_iter().map(Some).collect(),
+        }
+    }
+
     /// The bytes of a wave.
     pub fn wave_data(&self, index: usize) -> Option<&[u8]> {
         self.waves.get(index)?.as_deref()
@@ -162,6 +180,15 @@ mod tests {
             assert!(back.wave(0).unwrap().is_err());
             assert!(bytes.ends_with(&[2u8; 0x20]));
         }
+    }
+
+    #[test]
+    fn build_matches_hand_made_header() {
+        let waves = vec![vec![1; 0x21], vec![2; 0x20]];
+        let built = WaveArchive::build(Flavor::Ctr, waves.clone());
+        let mut hand = sample(Endian::Little);
+        hand.waves = waves.into_iter().map(Some).collect();
+        assert_eq!(built.to_bytes().unwrap(), hand.to_bytes().unwrap());
     }
 
     #[test]

@@ -11,6 +11,7 @@ keywords = ["3ds", "bcsar", "sound-archive", "audio", "parser"]
 categories = ["parser-implementations", "multimedia::audio", "no-std"]
 
 [dependencies]
+sarkit-codec.workspace = true
 
 [dev-dependencies]
 sarkit-testkit.workspace = true

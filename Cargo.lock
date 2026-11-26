@@ -855,6 +855,7 @@ dependencies = [
 name = "sarkit-format"
 version = "0.2.0"
 dependencies = [
+ "sarkit-codec",
  "sarkit-testkit",
 ]
 
@@ -1269,6 +1270,7 @@ dependencies = [
 name = "xtask"
 version = "0.0.0"
 dependencies = [
+ "sarkit-codec",
  "sarkit-format",
 ]
 
