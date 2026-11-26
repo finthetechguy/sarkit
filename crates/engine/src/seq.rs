@@ -372,7 +372,9 @@ impl Sweep {
         if self.time <= 0 || self.elapsed >= self.time {
             return self.target;
         }
-        self.start + (self.target - self.start) * (self.elapsed as f32 / self.time as f32)
+        // The console keeps whole values and divides in integers, which rounds toward zero.
+        let moved = (self.target - self.start) as i32 * self.elapsed / self.time;
+        self.start + moved as f32
     }
 
     fn advance(&mut self) {
@@ -1512,10 +1514,12 @@ mod tests {
         player.start(0);
         player.tick(&mut mixer);
         assert_eq!(player.tracks[0].expression.value(), 30.0);
-        // A sweep takes its first step on the tick after it is set.
+        // A sweep takes its first step on the tick after it is set, in whole values rounded toward the start.
         assert_eq!(player.tracks[0].volume.value(), 127.0);
         player.tick(&mut mixer);
-        assert!((player.tracks[0].volume.value() - (127.0 - 97.0 / 96.0)).abs() < 1e-4);
+        assert_eq!(player.tracks[0].volume.value(), 126.0);
+        player.tick(&mut mixer);
+        assert_eq!(player.tracks[0].volume.value(), 125.0);
     }
 
     #[test]
