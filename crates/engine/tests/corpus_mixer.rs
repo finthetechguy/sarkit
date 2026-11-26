@@ -249,15 +249,15 @@ fn modulation_scenarios_match_reference() {
     let banks = sequence_banks(ar.sequence(index).unwrap(), BankSelection::Primary);
     let bank = ResolvedBank::resolve(&ar, &banks).unwrap();
     let expected = [
-        0x5587_2f86_5204_3b67,
-        0xb228_f0b8_4a2c_17a9,
+        0x13e7_552c_204b_c9df,
+        0x3348_8d4f_6bd7_aab5,
         // The volume LFO uses `powf`, now rounded correctly, where the reference's platform `powf` is off by one bit.
-        0xfde6_3d37_fd02_f93d,
-        0x1aa2_398b_3ca6_4e12,
-        0x09a9_d6a9_992c_a3a2,
-        0xf059_139a_b1c2_3a3d,
+        0x20b1_f084_e05f_be57,
+        0x02a0_e6af_5aaa_bfa1,
+        0x3fbf_55ba_b749_9c05,
+        0xfbc9_8faa_0579_396b,
         0x4d40_52f7_04f5_0063,
-        0x89fa_3ba0_1848_0060,
+        0x69bf_189e_68a9_56bb,
     ];
     let mut failed = Vec::new();
     for (number, want) in (1..).zip(expected) {

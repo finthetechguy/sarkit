@@ -130,7 +130,7 @@ fn mixes_match_reference() {
             Interpolation::Linear,
             448,
             47,
-            0xa9a0_78fa_bf70_4e33,
+            0xeaa9_9b2e_b56e_4eba,
         ),
     ];
     let mut failed = Vec::new();
@@ -168,7 +168,7 @@ fn variables_and_random_arguments_match_reference() {
             None,
             4,
             0,
-            0x2d7c_9a33_2b0a_9126,
+            0x3fec_b42c_d618_8370,
         ),
         // Random phrase choice through a random operand.
         (

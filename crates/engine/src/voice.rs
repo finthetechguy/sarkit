@@ -7,7 +7,6 @@ use crate::lowpass::Lowpass;
 use crate::math;
 use crate::mixer::SoundMix;
 use crate::resample::{Interpolation, Resampler};
-use core::f32::consts::TAU;
 
 /// Pan angle at full right, one `f32` step below `FRAC_PI_2`.
 const PAN_ANGLE: f32 = f32::from_bits(0x3fc9_0fda);
@@ -242,6 +241,21 @@ fn base_amp(velocity: u8, region: &Region) -> f32 {
     vel * vel * (f32::from(region.volume) / 127.0)
 }
 
+/// The LFO's sine at `phase`, from 0 to 1, in 128 steps a cycle: a quarter-wave of `round(127 × sin)` over 32 steps, divided by 127.
+pub(crate) fn lfo_sine(phase: f32) -> f32 {
+    let quarter = |i: i32| {
+        math::round(127.0 * math::sin(core::f64::consts::FRAC_PI_2 * f64::from(i) / 32.0)) as f32
+    };
+    let i = (phase * 128.0) as i32;
+    let v = match i {
+        ..32 => quarter(i),
+        32..64 => quarter(64 - i),
+        64..96 => -quarter(i - 64),
+        _ => -quarter(128 - i),
+    };
+    v / 127.0
+}
+
 /// Left and right gains for `amp` at `pan` from 0 to 127, where 64 is the centre, on pan curve `curve`.
 pub(crate) fn pan_gains(amp: f32, pan: f32, curve: u8) -> (f32, f32) {
     let p = (pan - 64.0) / 63.0;
@@ -410,12 +424,13 @@ impl Voice {
         if lfo.depth != 0.0 && lfo.range != 0 {
             self.lfo_phase += lfo.speed * dt;
             self.lfo_phase -= math::floorf(self.lfo_phase);
-            let value = lfo.depth * math::sinf(TAU * self.lfo_phase) * lfo.range as f32;
+            let value = lfo.depth * lfo_sine(self.lfo_phase) * lfo.range as f32;
             match lfo.target {
                 LfoTarget::Pitch => self.lfo_step_mul = math::powf(2.0, value / 12.0),
                 LfoTarget::Volume => self.lfo_gain_mul = db_to_linear(value * 60.0),
                 LfoTarget::Pan => {
-                    let pan = (self.live_pan as f32 + value).clamp(0.0, 127.0);
+                    // The value is on the -1 to 1 pan scale, where the track's pan is divided by 63.
+                    let pan = (self.live_pan as f32 + value * 63.0).clamp(0.0, 127.0);
                     (self.amp_l, self.amp_r) = pan_gains(self.live_amp, pan, self.pan_curve);
                 }
                 LfoTarget::Other(_) => {}
@@ -528,5 +543,26 @@ impl Voice {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lfo_sine_steps_through_the_quarter_wave() {
+        let quarter = [
+            0, 6, 12, 19, 25, 31, 37, 43, 49, 54, 60, 65, 71, 76, 81, 85, 90, 94, 98, 102, 106,
+            109, 112, 115, 117, 120, 122, 123, 125, 126, 126, 127, 127,
+        ];
+        for (i, &q) in quarter.iter().enumerate() {
+            assert_eq!(lfo_sine(i as f32 / 128.0), q as f32 / 127.0, "{i}");
+        }
+        // Each value holds for 1/128 of a cycle, and the second half mirrors the first.
+        assert_eq!(lfo_sine(0.1), lfo_sine(12.0 / 128.0));
+        assert_eq!(lfo_sine(40.0 / 128.0), lfo_sine(24.0 / 128.0));
+        assert_eq!(lfo_sine(80.0 / 128.0), -lfo_sine(16.0 / 128.0));
+        assert_eq!(lfo_sine(127.0 / 128.0), -lfo_sine(1.0 / 128.0));
     }
 }

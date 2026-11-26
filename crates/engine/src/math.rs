@@ -12,6 +12,7 @@ pub(crate) fn powf(x: f32, y: f32) -> f32 {
     libm::pow(f64::from(x), f64::from(y)) as f32
 }
 
+#[cfg(test)]
 pub(crate) fn sinf(x: f32) -> f32 {
     libm::sin(f64::from(x)) as f32
 }
