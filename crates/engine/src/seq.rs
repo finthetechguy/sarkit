@@ -868,6 +868,24 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
         mut observer: Option<&mut dyn Observer>,
     ) -> bool {
         let mut any = false;
+        // Before parsing, note lengths count down and sweeps take their next step.
+        mixer.tick_gates();
+        let mut was_sweeping = [[false; 4]; TRACKS];
+        for (t, was) in self.tracks.iter_mut().zip(&mut was_sweeping) {
+            if !t.active {
+                continue;
+            }
+            *was = [
+                t.volume.sweeping(),
+                t.expression.sweeping(),
+                t.pan.sweeping(),
+                t.pitch_bend.sweeping(),
+            ];
+            t.volume.advance();
+            t.expression.advance();
+            t.pan.advance();
+            t.pitch_bend.advance();
+        }
         for i in 0..TRACKS {
             let t = &mut self.tracks[i];
             if !t.active {
@@ -888,20 +906,18 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
                 self.run_track(i, mixer, &mut observer);
             }
         }
-        for t in &mut self.tracks {
+        for (t, was) in self.tracks.iter_mut().zip(was_sweeping) {
             if !t.active {
                 continue;
             }
-            let sweeping = [
+            // A sweep is reported while it moves, including the tick it ends on.
+            let now = [
                 t.volume.sweeping(),
                 t.expression.sweeping(),
                 t.pan.sweeping(),
                 t.pitch_bend.sweeping(),
             ];
-            t.volume.advance();
-            t.expression.advance();
-            t.pan.advance();
-            t.pitch_bend.advance();
+            let sweeping: [bool; 4] = core::array::from_fn(|k| was[k] || now[k]);
             mixer.update_track(t.id, t.controls(self.main_volume));
             if let Some(obs) = observer.as_deref_mut() {
                 let level = |v: f32| ((v + 0.5) as i32).clamp(0, 127);
@@ -930,7 +946,6 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
         if let Some(obs) = observer {
             self.report_loop(obs);
         }
-        mixer.tick_gates();
         self.ticks += 1;
         any
     }
@@ -1489,7 +1504,7 @@ mod tests {
         let bank = empty_bank();
         // volume2_t 30, 96 then volume_t 30, 96: only volume sweeps.
         let mut player = Sequencer::new(
-            &[0xa3, 0xd5, 30, 0, 96, 0xa3, 0xc1, 30, 0, 96, 0xff][..],
+            &[0xa3, 0xd5, 30, 0, 96, 0xa3, 0xc1, 30, 0, 96, 0x80, 10, 0xff][..],
             Endian::Big,
             &bank,
         );
@@ -1497,7 +1512,10 @@ mod tests {
         player.start(0);
         player.tick(&mut mixer);
         assert_eq!(player.tracks[0].expression.value(), 30.0);
-        assert!(player.tracks[0].volume.value() > 30.0);
+        // A sweep takes its first step on the tick after it is set.
+        assert_eq!(player.tracks[0].volume.value(), 127.0);
+        player.tick(&mut mixer);
+        assert!((player.tracks[0].volume.value() - (127.0 - 97.0 / 96.0)).abs() < 1e-4);
     }
 
     #[test]

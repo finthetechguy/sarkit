@@ -98,7 +98,7 @@ fn mset_note_counts() {
     assert_eq!(p.tracks[..7], [100, 137, 136, 33, 42, 42, 42]);
     assert!(p.tracks[7..].iter().all(|&n| n == 0));
     assert_eq!((p.attempts, p.misses), (532, 0));
-    assert_eq!((p.frames, p.hash), (1_440_000, 0x5501_c793_bd23_3c27));
+    assert_eq!((p.frames, p.hash), (1_440_000, 0x2fea_52fc_352a_ef36));
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn mixes_match_reference() {
             Interpolation::Sinc,
             388,
             0,
-            0xf2b0_b4a7_0421_9711,
+            0x7ac7_499c_bae3_ac13,
         ),
         (
             "PhotosApp/PNOTE_Sound.bcsar",
@@ -121,7 +121,7 @@ fn mixes_match_reference() {
             Interpolation::Sinc,
             391,
             0,
-            0x8c2c_ad91_78ff_2652,
+            0xb6df_4e9b_6e82_c477,
         ),
         (
             "MiiMaker/EditSound.bcsar",
@@ -130,7 +130,7 @@ fn mixes_match_reference() {
             Interpolation::Linear,
             448,
             47,
-            0x89c0_b544_08f0_fdba,
+            0xba62_2d50_00c3_59e7,
         ),
     ];
     let mut failed = Vec::new();
@@ -168,7 +168,7 @@ fn variables_and_random_arguments_match_reference() {
             None,
             4,
             0,
-            0x5fc5_1790_ae13_44f6,
+            0x6df7_8703_eb54_259a,
         ),
         // Random phrase choice through a random operand.
         (
@@ -178,7 +178,7 @@ fn variables_and_random_arguments_match_reference() {
             None,
             86,
             0,
-            0x4787_91bd_c744_0d71,
+            0xaad6_d44a_a51f_65e1,
         ),
         (
             "MoreApps/Miiverse/CAVE_olive.bcsar",
@@ -196,7 +196,7 @@ fn variables_and_random_arguments_match_reference() {
             None,
             25,
             0,
-            0x9ebd_93ac_d92c_a2dc,
+            0xeb2d_35c4_c6c6_8fdb,
         ),
         // Random waits from a variable argument.
         (
@@ -206,7 +206,7 @@ fn variables_and_random_arguments_match_reference() {
             None,
             694,
             0,
-            0x6e53_f1fc_2f3a_971e,
+            0x6b8f_a9a3_a137_5154,
         ),
         (
             "mset.bcsar",
@@ -215,7 +215,7 @@ fn variables_and_random_arguments_match_reference() {
             Some(42),
             780,
             0,
-            0x2a98_17ba_4c32_085e,
+            0x5f31_e5b4_f23f_bf0c,
         ),
     ];
     let mut failed = Vec::new();
