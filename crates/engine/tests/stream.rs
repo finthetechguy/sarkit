@@ -245,15 +245,27 @@ fn archive_track_allocation_picks_the_tracks() {
         };
         let mut e = Engine::new(&ar, config);
         e.set_file_source(Box::new(files));
-        let (index, _) = e.archive().sound_by_name(name).unwrap();
+        let (index, info) = e.archive().sound_by_name(name).unwrap();
+        let volume = f32::from(info.volume) / 127.0;
         e.play(index).unwrap();
         let mut out = vec![0.0; MULTI_LEN * 2];
         e.render(&mut out);
-        out
+        (out, volume)
+    };
+    // The archive's volume byte scales the sound.
+    let same = |(got, volume): (Vec<f32>, f32), want: Vec<f32>| {
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g - w * volume).abs() <= 1e-6, "{g} {w} {volume}");
+        }
     };
     // `STRM_MARIOKART` allocates track 0 only and `STRM_MULTI_TRACK` tracks 0 to 2.
-    let kart = render("STRM_MARIOKART", "stream/STRM_MARIOKART.bcstm");
-    let multi = render("STRM_MULTI_TRACK", "stream/STRM_MULTI_TRACK.bcstm");
-    assert_eq!(kart, play_multi(Some(1), 0));
-    assert_eq!(multi, play_multi(Some(7), 0));
+    same(
+        render("STRM_MARIOKART", "stream/STRM_MARIOKART.bcstm"),
+        play_multi(Some(1), 0),
+    );
+    same(
+        render("STRM_MULTI_TRACK", "stream/STRM_MULTI_TRACK.bcstm"),
+        play_multi(Some(7), 0),
+    );
 }

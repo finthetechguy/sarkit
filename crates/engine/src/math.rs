@@ -4,7 +4,7 @@
 //! platform. Rust does not fuse a multiply and an add on its own, and `mul_add` is a disallowed method, so no result
 //! depends on whether the target has FMA.
 
-pub(crate) use libm::{ceil, cos, floorf, pow, round, roundf, sin, sqrt};
+pub(crate) use libm::{ceil, cos, floorf, pow, round, roundf, sin, sqrt, sqrtf, truncf};
 
 // The `f32` functions work in `f64` and round once, which gives the correctly rounded result in all but very rare cases.
 

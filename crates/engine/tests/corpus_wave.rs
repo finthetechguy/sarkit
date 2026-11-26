@@ -111,6 +111,6 @@ fn every_corpus_wave_sound_plays() {
         eprintln!("  silent: {s}");
     }
     assert!(played > 0);
-    // The silent ones play placeholder waves of 17 to 23 zero samples.
-    assert_eq!(silent.len(), 16);
+    // The silent ones play placeholder waves of 17 to 23 zero samples, or have a volume of 0.
+    assert_eq!(silent.len(), 20);
 }

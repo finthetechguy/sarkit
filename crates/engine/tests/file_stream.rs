@@ -236,6 +236,8 @@ fn stream_archive() -> SoundArchive {
     // Track 0 only.
     sound.detail = SoundDetail::Stream(vec![1, 0, 2, 0, 0, 0, 0, 0]);
     info.sounds.push(sound);
+    // The fixture allows no stream sounds; allow one.
+    info.archive_player[4..6].copy_from_slice(&1u16.to_le_bytes());
     SoundArchive::from_parts(ar.header().clone(), ar.strg().cloned(), info, files).unwrap()
 }
 

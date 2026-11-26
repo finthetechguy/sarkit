@@ -19,6 +19,12 @@ pub mod option_bit {
     pub const SEQ_PRIORITY: u32 = 1;
     /// Channel priority and release priority flag in a wave sound.
     pub const WAVE_PRIORITY: u32 = 0;
+    /// Pan mode and pan curve of a sound.
+    pub const SOUND_PAN: u32 = 1;
+    /// Player priority and actor player of a sound.
+    pub const SOUND_PRIORITY: u32 = 2;
+    /// Front bypass flag of a sound.
+    pub const SOUND_FRONT_BYPASS: u32 = 17;
     /// Offset of the extra data of a wave sound.
     pub const WAVE_EXTRA: u32 = 8;
     /// Player heap size of a player.
@@ -173,6 +179,39 @@ pub struct SoundInfo {
 }
 
 impl SoundInfo {
+    /// Pan mode: 0 dual, 1 balance; 0 when not set.
+    pub fn pan_mode(&self) -> u8 {
+        self.option_byte(option_bit::SOUND_PAN, 0).unwrap_or(0)
+    }
+
+    /// Pan curve, 0 to 8 (see the players chapter); 0, square root, when not set.
+    pub fn pan_curve(&self) -> u8 {
+        self.option_byte(option_bit::SOUND_PAN, 1).unwrap_or(0)
+    }
+
+    /// Player priority, 0 to 127; 64 when not set.
+    pub fn player_priority(&self) -> u8 {
+        self.option_byte(option_bit::SOUND_PRIORITY, 0)
+            .unwrap_or(64)
+    }
+
+    /// Actor player, 0 to 3; 0 when not set.
+    pub fn actor_player(&self) -> u8 {
+        self.option_byte(option_bit::SOUND_PRIORITY, 1).unwrap_or(0)
+    }
+
+    /// Front bypass flag; off when not set.
+    pub fn front_bypass(&self) -> bool {
+        self.options
+            .get(option_bit::SOUND_FRONT_BYPASS)
+            .is_some_and(|v| v & 1 != 0)
+    }
+
+    /// Byte `n` (0 is the lowest) of option `bit`.
+    fn option_byte(&self, bit: u32, n: u32) -> Option<u8> {
+        self.options.get(bit).map(|v| (v >> (8 * n)) as u8)
+    }
+
     /// The sequence settings, if this is a sequence sound.
     pub fn sequence(&self) -> Option<&SequenceSoundInfo> {
         match &self.detail {
@@ -648,6 +687,44 @@ pub struct Info {
     pub files: Vec<FileInfo>,
     /// Sound archive player settings and the block padding, kept as read.
     pub archive_player: Vec<u8>,
+}
+
+/// How many sounds and tracks of each kind can exist at once, from the sound archive player settings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct SoundCounts {
+    /// Sequence sounds.
+    pub sequences: u16,
+    /// Sequence tracks.
+    pub sequence_tracks: u16,
+    /// Stream sounds.
+    pub streams: u16,
+    /// Stream tracks.
+    pub stream_tracks: u16,
+    /// Stream channels.
+    pub stream_channels: u16,
+    /// Wave sounds.
+    pub waves: u16,
+    /// Wave sound tracks.
+    pub wave_tracks: u16,
+}
+
+impl Info {
+    /// The counts in the sound archive player settings, or `None` if they are cut short.
+    pub fn sound_counts(&self) -> Option<SoundCounts> {
+        let c = |i: usize| {
+            let b = self.archive_player.get(i * 2..i * 2 + 2)?;
+            Some(u16::from_le_bytes([b[0], b[1]]))
+        };
+        Some(SoundCounts {
+            sequences: c(0)?,
+            sequence_tracks: c(1)?,
+            streams: c(2)?,
+            stream_tracks: c(3)?,
+            stream_channels: c(4)?,
+            waves: c(5)?,
+            wave_tracks: c(6)?,
+        })
+    }
 }
 
 /// Size of the block magic and size fields.

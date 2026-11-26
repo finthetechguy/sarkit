@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::borrow::Borrow;
 use core::fmt;
 
-use sarkit_format::sar::info::{SoundDetail, SoundInfo};
+use sarkit_format::sar::info::{SoundDetail, SoundInfo, option_bit};
 use sarkit_format::seq::Sequence;
 use sarkit_format::{ItemId, SoundArchive, SoundKind, Stream};
 
@@ -120,6 +120,56 @@ pub struct PlayOptions {
     pub fade_in_ms: u32,
     /// For a looping stream, how many times it plays to the loop end before stopping; `None` loops forever.
     pub loops: Option<u32>,
+    /// Player priority from 0 to 127 in place of the sound's own.
+    pub priority: Option<u8>,
+    /// A hold start, as for a sound restarted every frame while a button is held: it competes with one less than its priority.
+    pub hold: bool,
+}
+
+/// The sound settings that decide whether a sound may start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ticket {
+    player: usize,
+    pool: usize,
+    priority: u8,
+    /// Priority the start competes with.
+    compete: u8,
+}
+
+/// A sound's place on its player and among the sounds of its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Admission {
+    player: usize,
+    pool: usize,
+    priority: u8,
+    /// When the sound took its priority, which orders sounds of equal priority, oldest first.
+    order: u64,
+    /// Priority and order when the sound started, which order the sounds of one kind.
+    start: (u8, u64),
+}
+
+/// Per-sound settings from the archive.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Settings {
+    volume: f32,
+    pan_curve: u8,
+    pan_mode: u8,
+}
+
+impl Settings {
+    const PLAIN: Self = Self {
+        volume: 1.0,
+        pan_curve: 0,
+        pan_mode: 0,
+    };
+
+    fn of(sound: &SoundInfo) -> Self {
+        Self {
+            volume: f32::from(sound.volume) / 127.0,
+            pan_curve: sound.pan_curve(),
+            pan_mode: sound.pan_mode(),
+        }
+    }
 }
 
 /// A volume ramp moved once per 5 ms frame.
@@ -174,6 +224,8 @@ struct Active {
     pan: f32,
     tempo_ratio: f64,
     fade: Fade,
+    settings: Settings,
+    admission: Option<Admission>,
 }
 
 impl Active {
@@ -196,6 +248,8 @@ impl Active {
             pan: 0.0,
             tempo_ratio: 1.0,
             fade,
+            settings: Settings::PLAIN,
+            admission: None,
         }
     }
 
@@ -237,10 +291,12 @@ impl Active {
 
     fn mix(&self) -> SoundMix {
         SoundMix {
-            gain: self.volume * self.fade.value,
+            gain: self.settings.volume * self.volume * self.fade.value,
             pitch: f64::from(self.pitch) * self.base_pitch(),
             pan: math::roundf(self.pan.clamp(-1.0, 1.0) * 64.0) as i32,
             paused: self.paused,
+            pan_curve: self.settings.pan_curve,
+            pan_mode: self.settings.pan_mode,
         }
     }
 }
@@ -264,6 +320,10 @@ pub struct Engine<A = SoundArchive> {
     peak_voices: usize,
     files: Files,
     master: Master,
+    /// Limits set at run time, by player.
+    player_limits: Vec<Option<u32>>,
+    /// Clock that orders sound starts and priority changes.
+    clock: u64,
 }
 
 /// The engine's file source, shown by [`fmt::Debug`] only as present or not.
@@ -302,6 +362,8 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             peak_voices: 0,
             files: Files::default(),
             master: Master::default(),
+            player_limits: Vec::new(),
+            clock: 0,
         }
     }
 
@@ -332,6 +394,27 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         let sound = archive
             .sound(index)
             .ok_or(RenderError::NoSuchSound(index))?;
+        let priority = options
+            .priority
+            .unwrap_or_else(|| sound.player_priority())
+            .min(127);
+        let entry = Some((
+            Ticket {
+                player: sound.player_id.index() as usize,
+                pool: match sound.kind() {
+                    SoundKind::Sequence => 0,
+                    SoundKind::Stream => 1,
+                    SoundKind::Wave => 2,
+                },
+                priority,
+                compete: if options.hold {
+                    priority.saturating_sub(1)
+                } else {
+                    priority
+                },
+            },
+            Settings::of(sound),
+        ));
         match sound.kind() {
             SoundKind::Sequence => {}
             SoundKind::Stream => {
@@ -350,7 +433,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                         note_mask: Some(options.note_mask.unwrap_or(default_mask)),
                         ..options
                     };
-                    return self.play_stream(Box::new(source), options);
+                    return self.stream_from(Box::new(source), options, entry);
                 }
                 let files = self
                     .files
@@ -368,7 +451,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                     note_mask: Some(mask),
                     ..options
                 };
-                return self.play_stream(Box::new(MemoryStream::new(stream)), options);
+                return self.stream_from(Box::new(MemoryStream::new(stream)), options, entry);
             }
             SoundKind::Wave => {
                 let files = self
@@ -379,7 +462,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                 let rate = self.config.sample_rate;
                 let player = WavePlayer::load(archive, index, files, rate)
                     .map_err(RenderError::WaveSound)?;
-                return self.start(Body::Wave(player), options);
+                return self.start(Body::Wave(player), options, entry);
             }
         }
         let info = archive
@@ -409,7 +492,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         seq.set_priority(priority.0, priority.1);
         seq.set_seed(self.config.seed);
         seq.start(start);
-        self.start(Body::Seq(seq), options)
+        self.start(Body::Seq(seq), options, entry)
     }
 
     /// Plays a stream file from `source`, which need not belong to the archive; every track plays unless `options` gives a mask.
@@ -418,16 +501,45 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         source: Box<dyn StreamSource>,
         options: PlayOptions,
     ) -> Result<Handle, RenderError> {
+        self.stream_from(source, options, None)
+    }
+
+    fn stream_from(
+        &mut self,
+        source: Box<dyn StreamSource>,
+        options: PlayOptions,
+        entry: Option<(Ticket, Settings)>,
+    ) -> Result<Handle, RenderError> {
         let mask = options.note_mask.unwrap_or(u32::MAX);
         let mut voice =
             StreamVoice::new(source, mask, self.config.sample_rate).map_err(RenderError::Stream)?;
         voice.set_loop_limit(options.loops);
-        self.start(Body::Stream(voice), options)
+        self.start(Body::Stream(voice), options, entry)
     }
 
-    fn start(&mut self, body: Body, options: PlayOptions) -> Result<Handle, RenderError> {
+    /// Starts `body`; a sound of the archive, with its `entry`, must first pass its player's and its kind's limits.
+    fn start(
+        &mut self,
+        body: Body,
+        options: PlayOptions,
+        entry: Option<(Ticket, Settings)>,
+    ) -> Result<Handle, RenderError> {
+        if let Some((ticket, _)) = &entry {
+            self.admit(ticket)?;
+        }
         let slot = self.free_slot().ok_or(RenderError::NoFreeSound)?;
         let mut active = Active::new(body, options.fade_in_ms);
+        if let Some((t, settings)) = entry {
+            let order = self.tick();
+            active.settings = settings;
+            active.admission = Some(Admission {
+                player: t.player,
+                pool: t.pool,
+                priority: t.priority,
+                order,
+                start: (t.priority, order),
+            });
+        }
         self.mixer.kill(slot);
         apply_mix(&mut self.mixer, slot, &mut active);
         let s = &mut self.slots[slot];
@@ -435,6 +547,120 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         s.sound = Some(active);
         s.stopped = None;
         Ok(Handle::new(slot, s.generation))
+    }
+
+    /// The next value of the clock that orders starts and priority changes.
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    /// Admissions of the playing sounds, by slot.
+    fn admissions(&self) -> impl Iterator<Item = (usize, Admission)> + '_ {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((i, s.sound.as_ref()?.admission?)))
+    }
+
+    /// The sound on `player` that gives way first: the lowest priority, oldest first.
+    fn lowest_on(&self, player: usize) -> Option<(usize, u8)> {
+        self.admissions()
+            .filter(|(_, a)| a.player == player)
+            .min_by_key(|(_, a)| (a.priority, a.order))
+            .map(|(i, a)| (i, a.priority))
+    }
+
+    /// Runs the start checks for `t`, stopping the sounds that give way; fails if one of higher priority is in the way.
+    fn admit(&mut self, t: &Ticket) -> Result<(), RenderError> {
+        let limit = self.player_limit(t.player);
+        let on_player = |e: &Self| e.admissions().filter(|(_, a)| a.player == t.player).count();
+        // 1. The player's limit; nothing is stopped yet.
+        if limit == 0 {
+            return Err(RenderError::Refused);
+        }
+        if on_player(self) >= limit as usize {
+            match self.lowest_on(t.player) {
+                Some((_, p)) if p > t.compete => return Err(RenderError::Refused),
+                _ => {}
+            }
+        }
+        // 2. A sound object of its kind, ordered by priority at start.
+        if let Some(max) = self.pool_size(t.pool) {
+            while self.admissions().filter(|(_, a)| a.pool == t.pool).count() >= max {
+                let first = self
+                    .admissions()
+                    .filter(|(_, a)| a.pool == t.pool)
+                    .min_by_key(|(_, a)| a.start);
+                match first {
+                    Some((slot, a)) if a.start.0 <= t.compete => self.end(slot),
+                    _ => return Err(RenderError::Refused),
+                }
+            }
+        }
+        // 3. A place on the player.
+        while on_player(self) >= limit as usize {
+            match self.lowest_on(t.player) {
+                Some((slot, p)) if p <= t.compete => self.end(slot),
+                _ => return Err(RenderError::Refused),
+            }
+        }
+        Ok(())
+    }
+
+    /// Most sounds `player` plays at once: a limit set at run time, or else the archive's.
+    pub fn player_limit(&self, player: usize) -> u32 {
+        self.player_limits
+            .get(player)
+            .copied()
+            .flatten()
+            .or_else(|| {
+                let p = self.archive().info().players.get(player)?;
+                Some(p.fields[0])
+            })
+            .unwrap_or(u32::MAX)
+    }
+
+    /// Sets how many sounds `player` plays at once, and stops its lowest-priority sounds at once until they fit.
+    ///
+    /// A player with a heap can't go above the archive's count.
+    pub fn set_player_limit(&mut self, player: usize, limit: u32) {
+        let mut limit = limit;
+        if let Some(p) = self.archive().info().players.get(player) {
+            if p.options.get(option_bit::PLAYER_HEAP_SIZE).unwrap_or(0) > 0 {
+                limit = limit.min(p.fields[0]);
+            }
+        }
+        if self.player_limits.len() <= player {
+            self.player_limits.resize(player + 1, None);
+        }
+        self.player_limits[player] = Some(limit);
+        while self
+            .admissions()
+            .filter(|(_, a)| a.player == player)
+            .count()
+            > limit as usize
+        {
+            let Some((slot, _)) = self.lowest_on(player) else {
+                break;
+            };
+            self.end(slot);
+        }
+    }
+
+    /// How many sounds of kind `pool` (sequence, stream, wave) can exist at once, from the archive.
+    fn pool_size(&self, pool: usize) -> Option<usize> {
+        let c = self.archive().info().sound_counts()?;
+        Some(usize::from([c.sequences, c.streams, c.waves][pool]))
+    }
+
+    /// Sets the player priority of the sound of `h`, from 0 to 127; it moves after the sounds of its player with the same priority.
+    pub fn set_priority(&mut self, h: Handle, priority: u8) {
+        let order = self.tick();
+        if let Some(a) = self.active_mut(h).and_then(|a| a.admission.as_mut()) {
+            a.priority = priority.min(127);
+            a.order = order;
+        }
     }
 
     /// The shared, resolved banks `ids`, loading them on first use.
@@ -517,7 +743,15 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             }
             return;
         }
-        self.update(h, |a| a.fade.to(0.0, fade_ms, true));
+        let order = self.tick();
+        self.update(h, |a| {
+            a.fade.to(0.0, fade_ms, true);
+            // A fading sound goes to priority 0 on its player, though not among the sounds of its kind.
+            if let Some(ad) = a.admission.as_mut() {
+                ad.priority = 0;
+                ad.order = order;
+            }
+        });
     }
 
     /// Stops every sound at once.

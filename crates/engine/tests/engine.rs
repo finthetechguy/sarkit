@@ -14,13 +14,16 @@ fn archive() -> SoundArchive {
 }
 
 fn engine() -> Engine {
-    Engine::new(
+    let mut e = Engine::new(
         archive(),
         EngineConfig {
             master: None,
             ..EngineConfig::default()
         },
-    )
+    );
+    // The fixture's one player allows a single sound; most tests play several.
+    e.set_player_limit(0, 16);
+    e
 }
 
 fn render(engine: &mut Engine, frames: usize) -> Vec<f32> {
@@ -156,6 +159,7 @@ fn reused_slot_does_not_answer_old_handle() {
             ..EngineConfig::default()
         },
     );
+    e.set_player_limit(0, 2);
     let a = e.play(0).unwrap();
     assert!(e.play(0).is_err());
     e.stop(a, 0);

@@ -187,6 +187,8 @@ pub struct Voice {
     pub(crate) priority_order: u64,
     /// Key group of the voice's region, 0 for none.
     pub(crate) key_group: u8,
+    /// The sound's pan curve.
+    pan_curve: u8,
     pub(crate) env: Envelope,
     wave_rate: u32,
     base_note: i32,
@@ -229,13 +231,29 @@ fn base_amp(velocity: u8, region: &Region) -> f32 {
     vel * vel * (f32::from(region.volume) / 127.0)
 }
 
-/// Left and right gains for `amp` at `pan` from 0 to 127.
-pub(crate) fn pan_gains(amp: f32, pan: f32) -> (f32, f32) {
-    let pf = pan / 127.0;
-    (
-        amp * math::cosf(pf * PAN_ANGLE),
-        amp * math::sinf(pf * PAN_ANGLE),
-    )
+/// Left and right gains for `amp` at `pan` from 0 to 127, where 64 is the centre, on pan curve `curve`.
+pub(crate) fn pan_gains(amp: f32, pan: f32, curve: u8) -> (f32, f32) {
+    let p = (pan - 64.0) / 63.0;
+    (amp * pan_ratio(p, curve), amp * pan_ratio(-p, curve))
+}
+
+/// The left gain at `pan` from -1 (left) to 1 (right) on pan curve `curve`, 0 to 8; the right gain is the left gain at `-pan`.
+///
+/// The pan is rounded to 1/128 first. Curves 0-2 are square root, 3-5 sine-cosine and 6-8 linear; within each, the second divides by the centre value so the centre is at 0 dB, and the third also clamps to 1. Any other value is curve 0.
+pub fn pan_ratio(pan: f32, curve: u8) -> f32 {
+    let curve = if curve > 8 { 0 } else { curve };
+    let n = math::truncf((pan.clamp(-1.0, 1.0) + 1.0) * 0.5 * 256.0 + 0.5);
+    let x = n / 256.0;
+    let (value, centre) = match curve / 3 {
+        0 => (math::sqrtf(1.0 - x), core::f32::consts::FRAC_1_SQRT_2),
+        1 => (math::cosf(PAN_ANGLE * x), core::f32::consts::FRAC_1_SQRT_2),
+        _ => (1.0 - x, 0.5),
+    };
+    match curve % 3 {
+        0 => value.min(2.0),
+        1 => (value / centre).min(2.0),
+        _ => (value / centre).min(1.0),
+    }
 }
 
 impl Voice {
@@ -275,6 +293,7 @@ impl Voice {
             release_priority_fix: note.release_priority_fix,
             priority_order: 0,
             key_group: region.key_group,
+            pan_curve: mix.pan_curve,
             env: Envelope::new(params),
             wave_rate: wave.sample_rate,
             base_note,
@@ -348,7 +367,8 @@ impl Voice {
         self.step = self.base_step * math::pow(2.0, f64::from(c.bend) / 12.0) * mix.pitch;
         self.live_amp = self.base_amp * c.gain * mix.gain;
         self.live_pan = (self.region_pan + (c.pan - 64) + mix.pan).clamp(0, 127);
-        (self.amp_l, self.amp_r) = pan_gains(self.live_amp, self.live_pan as f32);
+        self.pan_curve = mix.pan_curve;
+        (self.amp_l, self.amp_r) = pan_gains(self.live_amp, self.live_pan as f32, self.pan_curve);
         self.lfo = c.lfo;
         self.filter.set(c.filter_kind, c.filter_value);
     }
@@ -378,7 +398,7 @@ impl Voice {
                 LfoTarget::Volume => self.lfo_gain_mul = db_to_linear(value * 60.0),
                 LfoTarget::Pan => {
                     let pan = (self.live_pan as f32 + value).clamp(0.0, 127.0);
-                    (self.amp_l, self.amp_r) = pan_gains(self.live_amp, pan);
+                    (self.amp_l, self.amp_r) = pan_gains(self.live_amp, pan, self.pan_curve);
                 }
                 LfoTarget::Other(_) => {}
             }

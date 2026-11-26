@@ -1,6 +1,6 @@
 //! Whole renders after the master stage match pinned hashes.
 //!
-//! The hashes came from the reference renders and were re-pinned where the reference's platform `powf` is off by one bit.
+//! The hashes came from the reference renders. They were re-pinned where the reference's platform `powf` is off by one bit, and again for the console's square-root pan curve.
 
 use sarkit_engine::{Engine, EngineConfig, MasterMode, RenderOptions, render_sound};
 use sarkit_format::SoundArchive;
@@ -21,12 +21,12 @@ fn master_modes_match_reference() {
     let ar = SoundArchive::from_bytes(&std::fs::read(dir.join("mset.bcsar")).unwrap()).unwrap();
     let (index, _) = ar.sound_by_name("BGM_CTR_MSET").unwrap();
     let cases = [
-        (MasterMode::Limit, 1.1, 0x9d5c_c51a_c1bc_cd03),
-        (MasterMode::Limit, 8.0, 0xde88_b303_08f0_d5b5),
-        (MasterMode::Hard, 1.1, 0x9d5c_c51a_c1bc_cd03),
-        (MasterMode::Hard, 8.0, 0x3f0a_8d1f_b878_372c),
-        (MasterMode::Tanh, 1.1, 0x09f8_d582_42e6_a2db),
-        (MasterMode::Tanh, 8.0, 0x32c3_18a6_ad55_99f3),
+        (MasterMode::Limit, 1.1, 0x5f39_eaa2_ff41_1790),
+        (MasterMode::Limit, 8.0, 0xb123_e0df_745a_d246),
+        (MasterMode::Hard, 1.1, 0x5f39_eaa2_ff41_1790),
+        (MasterMode::Hard, 8.0, 0x9a7b_49ee_9d6c_7b10),
+        (MasterMode::Tanh, 1.1, 0x83c7_5460_f2b0_9cf6),
+        (MasterMode::Tanh, 8.0, 0x1b7c_b493_8069_4600),
     ];
     let mut failed = Vec::new();
     for (master, gain, want) in cases {
@@ -59,7 +59,7 @@ fn test_note_matches_reference() {
     let bank = sarkit_engine::render::sound_bank(&ar, index, options.banks).unwrap();
     let out = sarkit_engine::render_test_note(&bank, 2, 60, &options).unwrap();
     // The note stays below the limiter threshold, so the output is the plain mix.
-    assert_eq!(hash(&out), 0xaed4_8f86_eab4_8622);
+    assert_eq!(hash(&out), 0xcd2d_47dd_0c82_ef61);
     assert!(sarkit_engine::render_test_note(&bank, 0, 60, &options).is_none());
 }
 
@@ -137,4 +137,36 @@ fn external_stream_sound_plays() {
     let peak = out.iter().fold(0.0f32, |m, x| m.max(x.abs()));
     assert!(peak > 0.1, "{peak}");
     assert!(engine.is_active(h));
+}
+
+#[test]
+fn bgms_follow_their_players_limit() {
+    let dir = require_corpus!();
+    let ar = SoundArchive::from_bytes(&std::fs::read(dir.join("mset.bcsar")).unwrap()).unwrap();
+    let names = ["BGM_CTR_MSET", "BGM_CTR_MSET_NET", "BGM_CTR_MSET_FIRST"];
+    let sounds: Vec<u32> = names
+        .iter()
+        .map(|n| ar.sound_by_name(n).unwrap().0)
+        .collect();
+    let info = ar.sound(sounds[0]).unwrap();
+    let player = info.player_id.index() as usize;
+    // The BGM player allows two, so a third BGM stops the oldest.
+    assert_eq!(ar.info().players[player].fields[0], 2);
+    let mut e = Engine::new(&ar, EngineConfig::default());
+    let h: Vec<_> = sounds.iter().map(|&s| e.play(s).unwrap()).collect();
+    assert!(!e.is_active(h[0]) && e.is_active(h[1]) && e.is_active(h[2]));
+    // With room for one, the next BGM replaces the playing one...
+    let mut e = Engine::new(&ar, EngineConfig::default());
+    e.set_player_limit(player, 1);
+    let one = e.play(sounds[0]).unwrap();
+    let two = e.play(sounds[1]).unwrap();
+    assert!(!e.is_active(one) && e.is_active(two));
+    assert_eq!(e.active_sounds(), 1);
+    // ...unless it has a lower priority, when it is refused and the first plays on.
+    let low = sarkit_engine::PlayOptions {
+        priority: Some(info.player_priority() - 1),
+        ..Default::default()
+    };
+    assert!(e.play_with(sounds[2], low).is_err());
+    assert!(e.is_active(two));
 }

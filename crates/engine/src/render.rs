@@ -137,6 +137,8 @@ pub enum RenderError {
     Sequence(sarkit_format::Error),
     /// Every sound slot is in use.
     NoFreeSound,
+    /// The sound's player, or the sounds of its kind, are taken by sounds of higher priority, or its player plays none.
+    Refused,
     /// A file stored outside the archive could not be read.
     External(LoadError),
     /// The stream file could not be read.
@@ -156,6 +158,7 @@ impl fmt::Display for RenderError {
             RenderError::Bank(e) => write!(f, "{e}"),
             RenderError::Sequence(e) => write!(f, "sequence file: {e}"),
             RenderError::NoFreeSound => write!(f, "too many sounds playing"),
+            RenderError::Refused => write!(f, "sounds of higher priority are playing"),
             RenderError::External(e) => write!(f, "{e}"),
             RenderError::StreamFile(e) => write!(f, "stream file: {e}"),
             RenderError::Stream(e) => write!(f, "{e}"),

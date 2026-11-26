@@ -770,17 +770,28 @@ impl StreamVoice {
         for t in &self.tracks {
             let amp = t.amp * t.user * mix.gain;
             let shift = t.pan + mix.pan;
-            let mut add = |c: usize, pan: i32| {
-                let (l, r) = pan_gains(amp, pan.clamp(0, 127) as f32);
-                self.gains[c].0 += l;
-                self.gains[c].1 += r;
-            };
+            let curve = mix.pan_curve;
+            let gains = |pan: i32| pan_gains(amp, pan.clamp(0, 127) as f32, curve);
             match t.channels[..] {
                 [] => {}
-                [c] => add(c, 64 + shift),
+                [c] => {
+                    let (l, r) = gains(64 + shift);
+                    self.gains[c].0 += l;
+                    self.gains[c].1 += r;
+                }
+                [l, r, ..] if mix.pan_mode == 1 => {
+                    // Balance: each channel stays on its own side, at that side's gain.
+                    let (gl, gr) = gains(64 + shift);
+                    self.gains[l].0 += gl;
+                    self.gains[r].1 += gr;
+                }
                 [l, r, ..] => {
-                    add(l, shift);
-                    add(r, 127 + shift);
+                    // Dual: each channel is panned a full side away from the centre.
+                    for (c, pan) in [(l, shift), (r, 127 + shift)] {
+                        let (gl, gr) = gains(pan);
+                        self.gains[c].0 += gl;
+                        self.gains[c].1 += gr;
+                    }
                 }
             }
         }

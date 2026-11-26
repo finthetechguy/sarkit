@@ -27,6 +27,10 @@ pub(crate) struct SoundMix {
     pub pan: i32,
     /// True while the sound is paused.
     pub paused: bool,
+    /// Pan curve, 0 to 8.
+    pub pan_curve: u8,
+    /// Pan mode of stereo waves: 0 dual, 1 balance.
+    pub pan_mode: u8,
 }
 
 impl Default for SoundMix {
@@ -36,6 +40,8 @@ impl Default for SoundMix {
             pitch: 1.0,
             pan: 0,
             paused: false,
+            pan_curve: 0,
+            pan_mode: 0,
         }
     }
 }

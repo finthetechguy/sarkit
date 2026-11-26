@@ -316,3 +316,33 @@ fn key_group_cuts_off_the_tracks_other_notes_in_it() {
     mixer.note_off(0, 62);
     assert!(mixer.track_has_voice(1));
 }
+
+#[test]
+fn pan_curves_match_the_players_chapter() {
+    use sarkit_engine::voice::pan_ratio;
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+    let half = core::f32::consts::FRAC_1_SQRT_2;
+    // Centre, then fully left, for each family and variant.
+    let cases: [(u8, f32, f32, f32); 9] = [
+        (0, half, 1.0, 0.0),
+        (1, 1.0, 1.0 / half, 0.0),
+        (2, 1.0, 1.0, 0.0),
+        (3, half, 1.0, 0.0),
+        (4, 1.0, 1.0 / half, 0.0),
+        (5, 1.0, 1.0, 0.0),
+        (6, 0.5, 1.0, 0.0),
+        (7, 1.0, 2.0, 0.0),
+        (8, 1.0, 1.0, 0.0),
+    ];
+    for (curve, centre, near, far) in cases {
+        assert!(close(pan_ratio(0.0, curve), centre), "{curve} centre");
+        assert!(close(pan_ratio(-1.0, curve), near), "{curve} left");
+        assert!(close(pan_ratio(1.0, curve), far), "{curve} right");
+    }
+    // Square root at a quarter to the right: x = 160 / 256.
+    assert!(close(pan_ratio(0.25, 0), (1.0f32 - 160.0 / 256.0).sqrt()));
+    // Pan is rounded to 1/128 first.
+    assert_eq!(pan_ratio(0.001, 0), pan_ratio(0.0, 0));
+    // Unknown curves fall back to curve 0.
+    assert_eq!(pan_ratio(0.3, 9), pan_ratio(0.3, 0));
+}

@@ -107,6 +107,7 @@ fn check(quality: Quality, master: Option<MasterMode>) {
         ..EngineConfig::with_quality(quality)
     };
     let mut e = Engine::new(ar, config);
+    e.set_player_limit(0, 4);
     let read_ahead = FileStream::open(Box::new(source.clone()), "strm/sine.bcstm").unwrap();
     e.set_file_source(Box::new(source));
     let seq = e.play(0).unwrap();
