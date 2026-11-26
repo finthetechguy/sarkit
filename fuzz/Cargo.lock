@@ -83,11 +83,11 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "sarkit-codec"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "sarkit-convert"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "sarkit-engine",
  "sarkit-format",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "sarkit-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libm",
  "sarkit-codec",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "sarkit-format"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "sarkit-fuzz"
