@@ -53,7 +53,25 @@ pub struct StreamInfo {
     pub seek_interval: u32,
     /// Offset of the first block in the DATA block body.
     pub sample_offset: u32,
+    /// Region settings, which version 2.2 files add after the sample reference.
+    pub region: Option<RegionInfo>,
+    /// Type of the track table reference when there is no track table, kept as read.
+    pub no_tracks_type: u16,
 }
+
+/// Region settings of a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RegionInfo {
+    /// Size of one region entry.
+    pub size: u16,
+    /// Padding, kept as read.
+    pub reserved: u16,
+    /// Reference to the region table, which is null in every known file.
+    pub reference: Reference,
+}
+
+/// Size of the region settings when written.
+const REGION_INFO_SIZE: usize = 12;
 
 /// A track: a group of channels played together.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -112,6 +130,8 @@ fn read_stream_info(r: &mut Reader<'_>) -> Result<StreamInfo> {
         seek_size: r.u32()?,
         seek_interval: r.u32()?,
         sample_offset: 0,
+        region: None,
+        no_tracks_type: 0,
     };
     let sample = Reference::read(r)?;
     if sample.type_id != type_id::SAMPLE_DATA || sample.is_null() {
@@ -142,6 +162,19 @@ fn write_stream_info(i: &StreamInfo, w: &mut Writer) {
         w.u32(v);
     }
     Reference::new(type_id::SAMPLE_DATA, i.sample_offset).write(w);
+    if let Some(region) = i.region {
+        w.u16(region.size);
+        w.u16(region.reserved);
+        region.reference.write(w);
+    }
+}
+
+fn read_region(r: &mut Reader<'_>) -> Result<RegionInfo> {
+    Ok(RegionInfo {
+        size: r.u16()?,
+        reserved: r.u16()?,
+        reference: Reference::read(r)?,
+    })
 }
 
 /// Size of the stream info when written.
@@ -199,16 +232,23 @@ type Head = (
     Vec<SeekEntry>,
 );
 
-/// Reads the INFO and SEEK block bodies.
-fn read_head(info: &Reader<'_>, seek: &Reader<'_>) -> Result<Head> {
+/// Reads the INFO and SEEK block bodies, given the size of the DATA block body.
+fn read_head(info: &Reader<'_>, seek: &Reader<'_>, data_len: usize) -> Result<Head> {
     let body = block_body(info, *b"INFO").context("INFO")?;
     let mut r = body.at(0)?;
     let info_ref = Reference::read(&mut r)?;
     let tracks_ref = Reference::read(&mut r)?;
     let channels_ref = Reference::read(&mut r)?;
-    let info = match info_ref.target(0) {
+    let mut info = match info_ref.target(0) {
         Some(at) if info_ref.type_id == STREAM_INFO => {
-            read_stream_info(&mut body.at(at)?).context("INFO")?
+            let mut r = body.at(at)?;
+            let mut info = read_stream_info(&mut r).context("INFO")?;
+            // The region settings are there when the next table leaves room for them.
+            let next = tracks_ref.target(0).or(channels_ref.target(0));
+            if next.is_some_and(|n| n >= at + STREAM_INFO_SIZE + REGION_INFO_SIZE) {
+                info.region = Some(read_region(&mut r).context("INFO")?);
+            }
+            info
         }
         _ => {
             return Err(r.error_at(0, ErrorKind::Invalid("bad stream info reference")))
@@ -224,7 +264,10 @@ fn read_head(info: &Reader<'_>, seek: &Reader<'_>) -> Result<Head> {
                 .collect::<Result<Vec<_>>>()
                 .context("INFO")?,
         ),
-        None => None,
+        None => {
+            info.no_tracks_type = tracks_ref.type_id;
+            None
+        }
     };
     let mut channels = Vec::new();
     if let Some(at) = channels_ref.target(0) {
@@ -242,7 +285,7 @@ fn read_head(info: &Reader<'_>, seek: &Reader<'_>) -> Result<Head> {
     }
     let seek_body = block_body(seek, *b"SEEK").context("SEEK")?;
     let mut s = seek_body.at(0)?;
-    let entries = info.block_count as usize * usize::from(info.channel_count);
+    let entries = info.seek_blocks(data_len) * usize::from(info.channel_count);
     s.check_count(entries, 4).context("SEEK")?;
     let seek = (0..entries)
         .map(|_| {
@@ -273,7 +316,12 @@ fn write_head(
 
     let has_tracks = tracks.is_some();
     let tracks = tracks.unwrap_or(&[]);
-    let track_table = 0x18 + STREAM_INFO_SIZE;
+    let region = if info.region.is_some() {
+        REGION_INFO_SIZE
+    } else {
+        0
+    };
+    let track_table = 0x18 + STREAM_INFO_SIZE + region;
     let channel_table = if has_tracks {
         track_table + 4 + tracks.len() * Reference::SIZE
     } else {
@@ -288,7 +336,7 @@ fn write_head(
         Reference::new(type_id::REFERENCE_TABLE, to_u32(track_table)?)
     } else {
         Reference {
-            type_id: type_id::REFERENCE_TABLE,
+            type_id: info.no_tracks_type,
             reserved: 0,
             offset: u32::MAX,
         }
@@ -368,8 +416,8 @@ impl Stream {
                 0,
             ));
         };
-        let (info, tracks, channels, seek) = read_head(info, seek)?;
         let data = block_body(data, *b"DATA").context("DATA")?.data().to_vec();
+        let (info, tracks, channels, seek) = read_head(info, seek, data.len())?;
         let stream = Stream {
             header,
             info,
@@ -435,6 +483,26 @@ fn seek_entry(info: &StreamInfo, seek: &[SeekEntry], index: u32, channel: u8) ->
 }
 
 impl StreamInfo {
+    /// Blocks with a seek entry: one more than the block count when the DATA block body
+    /// holds samples past the last block, as when a loop tail does not fit in it.
+    pub fn seek_blocks(&self, data_len: usize) -> usize {
+        let blocks = self.block_count as usize;
+        let channels = usize::from(self.channel_count);
+        let end = (self.sample_offset as usize)
+            .saturating_add(
+                blocks
+                    .saturating_sub(1)
+                    .saturating_mul(self.block_size as usize)
+                    .saturating_mul(channels),
+            )
+            .saturating_add((self.last_block_padded_size as usize).saturating_mul(channels));
+        if blocks > 0 && data_len > end {
+            blocks + 1
+        } else {
+            blocks
+        }
+    }
+
     /// Where block `index` lies in the DATA block body, all channels together, without the padding of the last channel.
     pub fn block_span(&self, index: u32) -> Option<Range<usize>> {
         if index >= self.block_count || self.channel_count == 0 {
@@ -575,7 +643,8 @@ impl StreamHeader {
             return Err(d.error_at(4, ErrorKind::Invalid("block size does not match")))
                 .context("DATA");
         }
-        let (stream_info, tracks, channels, seek_entries) = read_head(&info_block, &seek_block)?;
+        let (stream_info, tracks, channels, seek_entries) =
+            read_head(&info_block, &seek_block, data.size as usize - 8)?;
         let (w, s) = write_head(
             &header,
             &stream_info,
@@ -682,6 +751,8 @@ mod tests {
                 seek_size: 4,
                 seek_interval: 56,
                 sample_offset: 0x18,
+                region: None,
+                no_tracks_type: if tracks { 0 } else { type_id::REFERENCE_TABLE },
             },
             tracks: tracks.then(|| {
                 vec![Track {
@@ -722,6 +793,28 @@ mod tests {
                 assert_eq!(back.codec(), Some(Codec::DspAdpcm));
                 assert!(back.looped());
             }
+        }
+    }
+
+    #[test]
+    fn region_settings_round_trip() {
+        for tracks in [true, false] {
+            let mut stream = sample(Endian::Little, tracks);
+            stream.header.version = 0x0202_0000;
+            stream.info.region = Some(RegionInfo {
+                size: 0x100,
+                reserved: 0,
+                reference: Reference {
+                    type_id: 0,
+                    reserved: 0,
+                    offset: u32::MAX,
+                },
+            });
+            stream.info.no_tracks_type = 0;
+            let bytes = stream.to_bytes().unwrap();
+            let back = Stream::from_bytes(&bytes).unwrap();
+            assert_eq!(back.info, stream.info);
+            assert_eq!(back.tracks, stream.tracks);
         }
     }
 

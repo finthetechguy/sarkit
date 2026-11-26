@@ -233,6 +233,8 @@ fn stream() -> Result<Vec<u8>, String> {
             seek_size: 4,
             seek_interval: STREAM_BLOCK_SAMPLES as u32,
             sample_offset: 0x18,
+            region: None,
+            no_tracks_type: 0,
         },
         tracks: Some(vec![StreamTrack {
             volume: 127,
