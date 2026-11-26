@@ -47,6 +47,8 @@ pub enum Kind {
     Fin,
     /// Track allocation (`0xFE`).
     AllocTrack,
+    /// Envelope reset (`0xFB`).
+    EnvReset,
     /// Tempo (`0xE1`).
     Tempo,
     /// Ticks per quarter note (`0xB0`).
@@ -327,7 +329,12 @@ impl SeqEvent {
                 ev.kind = Kind::Fin;
                 ev.op = 0xff;
             }
-            Command::Other(op) => ev.op = op,
+            Command::Other(op) => {
+                if op == 0xfb {
+                    ev.kind = Kind::EnvReset;
+                }
+                ev.op = op;
+            }
         }
         Some(ev)
     }
@@ -1202,7 +1209,8 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
             }
             Kind::Pan => sweep(&mut t.pan, ev),
             Kind::Volume => sweep(&mut t.volume, ev),
-            Kind::Expression => sweep(&mut t.expression, ev),
+            // Unlike volume, expression ignores a sweep time and changes at once.
+            Kind::Expression => t.expression.set(ev.value as f32, 0),
             Kind::PitchBend => sweep(&mut t.pitch_bend, ev),
             Kind::BendRange => t.bend_range = ev.value as i32,
             Kind::ModDepth => t.mod_depth = ev.value as f32 / 128.0,
@@ -1215,6 +1223,11 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
             Kind::ModDelay => t.mod_delay = (ev.value as i32).wrapping_mul(5),
             Kind::SweepPitch => t.sweep_pitch = ev.value as i16 as f32 / 64.0,
             Kind::EnvHold => t.hold = i64::from(ev.value as i16),
+            Kind::EnvReset => {
+                // Every envelope override goes back to the region's.
+                t.envelope = [-1; 4];
+                t.hold = 255;
+            }
             Kind::Monophonic => {
                 // Turning it on lets go of the track's notes, as a tie switch does.
                 t.monophonic = ev.value != 0;
@@ -1458,6 +1471,33 @@ mod tests {
         assert_eq!(player.tracks[0].controls(127).lowpass, 0.5);
         let player = run(&[0xff], &bank);
         assert_eq!(player.tracks[0].controls(127).lowpass, 1.0);
+    }
+
+    #[test]
+    fn env_reset_returns_the_envelope_to_the_region() {
+        let bank = empty_bank();
+        // attack 10, env_hold 20, env_reset.
+        let player = run(&[0xd0, 10, 0xb1, 20, 0xfb, 0xff], &bank);
+        assert_eq!(
+            player.tracks[0].envelope_overrides(),
+            EnvelopeOverrides::default()
+        );
+    }
+
+    #[test]
+    fn expression_ignores_a_sweep_time() {
+        let bank = empty_bank();
+        // volume2_t 30, 96 then volume_t 30, 96: only volume sweeps.
+        let mut player = Sequencer::new(
+            &[0xa3, 0xd5, 30, 0, 96, 0xa3, 0xc1, 30, 0, 96, 0xff][..],
+            Endian::Big,
+            &bank,
+        );
+        let mut mixer = Mixer::new(48000, 4);
+        player.start(0);
+        player.tick(&mut mixer);
+        assert_eq!(player.tracks[0].expression.value(), 30.0);
+        assert!(player.tracks[0].volume.value() > 30.0);
     }
 
     #[test]
