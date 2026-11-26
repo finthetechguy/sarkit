@@ -81,13 +81,15 @@ impl Default for Controls {
     }
 }
 
-/// A pitch glide that starts `start` semitones away and reaches the note after `frames` frames.
+/// A pitch glide that starts `start` semitones away and reaches the note after `frames` steps.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Portamento {
     /// Starting offset in semitones.
     pub start: f32,
-    /// Length in 5 ms frames, where 0 means no glide.
+    /// Length in steps, where 0 means no glide.
     pub frames: i32,
+    /// The steps are sequence ticks, counted by [`crate::Mixer::tick_gates`], instead of 5 ms frames.
+    pub by_tick: bool,
 }
 
 /// Envelope parameters that replace the region's own when set.
@@ -409,17 +411,26 @@ impl Voice {
         self.glide();
     }
 
-    /// Advances the glide by one frame.
+    /// Applies the glide for this frame, and advances a glide counted in frames.
     fn glide(&mut self) {
         if self.porta.frames > 0 {
             if self.porta_elapsed < self.porta.frames {
                 let left = (self.porta.frames - self.porta_elapsed) as f32;
                 let offset = self.porta.start * left / self.porta.frames as f32;
                 self.lfo_step_mul *= math::powf(2.0, offset / 12.0);
-                self.porta_elapsed += 1;
+                if !self.porta.by_tick {
+                    self.porta_elapsed += 1;
+                }
             } else {
                 self.porta.frames = 0;
             }
+        }
+    }
+
+    /// Advances a glide counted in sequence ticks.
+    pub(crate) fn tick_glide(&mut self) {
+        if self.porta.by_tick && self.porta_elapsed < self.porta.frames {
+            self.porta_elapsed += 1;
         }
     }
 

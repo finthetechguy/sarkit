@@ -317,6 +317,7 @@ impl Mixer {
     pub fn tick_gates(&mut self) {
         let order = self.tick_order();
         for v in self.sounding() {
+            v.tick_glide();
             if v.released || v.gate_left < 0 {
                 continue;
             }

@@ -146,6 +146,7 @@ fn scenario(bank: &ResolvedBank, number: u32) -> u64 {
             portamento: Portamento {
                 start: glide.0,
                 frames: glide.1,
+                by_tick: false,
             },
             ..Default::default()
         };

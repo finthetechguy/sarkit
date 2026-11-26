@@ -121,7 +121,7 @@ fn mixes_match_reference() {
             Interpolation::Sinc,
             391,
             0,
-            0xcfda_dbab_7fa5_3bb3,
+            0x8c2c_ad91_78ff_2652,
         ),
         (
             "MiiMaker/EditSound.bcsar",

@@ -101,6 +101,8 @@ pub enum Kind {
     MainVolume,
     /// LFO delay (`0xE0`).
     ModDelay,
+    /// Sweep pitch (`0xE3`).
+    SweepPitch,
     /// Envelope hold override (`0xB1`).
     EnvHold,
     /// Monophonic switch (`0xB2`).
@@ -284,6 +286,7 @@ impl SeqEvent {
                 ev.kind = match op {
                     0xe0 => Kind::ModDelay,
                     0xe1 => Kind::Tempo,
+                    0xe3 => Kind::SweepPitch,
                     _ => Kind::Other,
                 };
                 ev.op = op;
@@ -397,6 +400,7 @@ pub struct Track {
     porta_on: bool,
     porta_source: i32,
     porta_time: i32,
+    sweep_pitch: f32,
     cond: bool,
     vars: [i16; 16],
     volume: Sweep,
@@ -444,8 +448,9 @@ impl Track {
             envelope: [-1; 4],
             tie: false,
             porta_on: false,
-            porta_source: -1,
+            porta_source: 60,
             porta_time: 0,
+            sweep_pitch: 0.0,
             cond: false,
             vars: [-1; 16],
             volume: Sweep::new(127.0),
@@ -504,6 +509,29 @@ impl Track {
             target: LfoTarget::from(self.mod_type),
             range: self.mod_range,
             delay_ms: self.mod_delay,
+        }
+    }
+
+    /// The pitch glide of a note on `key` lasting `gate` ticks: the sweep pitch plus, with portamento on, the distance from the last key.
+    fn glide(&self, key: i32, gate: i64) -> Portamento {
+        let mut start = self.sweep_pitch;
+        if self.porta_on {
+            start += (self.porta_source - key.clamp(0, 127)) as f32;
+        }
+        if self.porta_time > 0 {
+            let time = self.porta_time as f32;
+            Portamento {
+                start,
+                frames: ((if start < 0.0 { -start } else { start }) * time * time) as i32 >> 5,
+                by_tick: false,
+            }
+        } else {
+            // Without a time, the glide lasts as long as the note.
+            Portamento {
+                start,
+                frames: gate.clamp(0, i64::from(i32::MAX)) as i32,
+                by_tick: true,
+            }
         }
     }
 
@@ -1116,21 +1144,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
                         obs.note_on(i, key, ev.velocity, ev.gate, &ctx, self.ticks);
                     }
                 }
-                let mut portamento = Portamento::default();
-                if t.porta_on && t.porta_source >= 0 && t.porta_time > 0 {
-                    let diff = t.porta_source - target;
-                    if diff != 0 {
-                        portamento = Portamento {
-                            start: diff as f32,
-                            frames: (diff
-                                .abs()
-                                .wrapping_mul(t.porta_time)
-                                .wrapping_mul(t.porta_time)
-                                / 32)
-                                .max(1),
-                        };
-                    }
-                }
+                let portamento = t.glide(target, ev.gate);
                 if let Some((region, _)) = found {
                     let note = Note {
                         track: i,
@@ -1151,7 +1165,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
                     mixer.note_on(self.bank.borrow(), region, &note);
                     self.stats.track_notes[i] += 1;
                 }
-                t.porta_source = target;
+                t.porta_source = target.clamp(0, 127);
                 if t.note_wait {
                     // With note wait on, a gate of 0 holds the note and parks the track until the voice ends.
                     if ev.gate > 0 {
@@ -1193,6 +1207,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
             Kind::MainVolume => self.main_volume = ev.value as u8,
             // 5 ms per unit.
             Kind::ModDelay => t.mod_delay = (ev.value as i32).wrapping_mul(5),
+            Kind::SweepPitch => t.sweep_pitch = ev.value as i16 as f32 / 64.0,
             Kind::EnvHold => t.hold = i64::from(ev.value as i16),
             Kind::Monophonic => {
                 // Turning it on lets go of the track's notes, as a tie switch does.
@@ -1399,6 +1414,34 @@ mod tests {
         let bank = empty_bank();
         let player = run(&[0xe0, 0, 20, 0xff], &bank);
         assert_eq!(player.tracks[0].lfo().delay_ms, 100);
+    }
+
+    #[test]
+    fn sweep_pitch_glides_over_the_note_length() {
+        let bank = empty_bank();
+        // sweep_pitch -128 is two semitones down.
+        let player = run(&[0xe3, 0xff, 0x80, 0xff], &bank);
+        let t = &player.tracks[0];
+        assert_eq!(t.sweep_pitch, -2.0);
+        let g = t.glide(60, 48);
+        assert_eq!((g.start, g.frames, g.by_tick), (-2.0, 48, true));
+    }
+
+    #[test]
+    fn portamento_starts_from_key_60_and_times_in_frames() {
+        let bank = empty_bank();
+        // porta_on, porta_time 8.
+        let player = run(&[0xce, 1, 0xcf, 8, 0xff], &bank);
+        let g = player.tracks[0].glide(64, 48);
+        // 4 semitones × 8² / 32 = 8 frames.
+        assert_eq!((g.start, g.frames, g.by_tick), (-4.0, 8, false));
+        // With porta_time 3, a one-semitone glide rounds down to no frames, so the note starts on pitch.
+        let player = run(&[0xce, 1, 0xcf, 3, 0xff], &bank);
+        assert_eq!(player.tracks[0].glide(61, 48).frames, 0);
+        // With porta_time 0, the glide lasts the note.
+        let player = run(&[0xce, 1, 0xff], &bank);
+        let g = player.tracks[0].glide(67, 30);
+        assert_eq!((g.start, g.frames, g.by_tick), (-7.0, 30, true));
     }
 
     #[test]
