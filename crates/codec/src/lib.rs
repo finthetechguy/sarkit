@@ -12,7 +12,7 @@ pub mod pcm;
 use core::fmt;
 
 pub use dsp::{DspDecoder, DspEncoder, DspHistory};
-pub use ima::{ImaDecoder, ImaState};
+pub use ima::{ImaDecoder, ImaEncoder, ImaState};
 
 /// Byte order of 16-bit samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

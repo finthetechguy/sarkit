@@ -26,6 +26,77 @@ pub fn decode_pcm16(data: &[u8], order: ByteOrder, count: usize) -> Result<Vec<i
         .collect())
 }
 
+/// Rounds a 16-bit sample to 8 bits, half away from zero, saturating at 127.
+pub fn to_pcm8(sample: i16) -> i8 {
+    let s = i32::from(sample);
+    let r = if s >= 0 {
+        (s + 128) >> 8
+    } else {
+        -((-s + 128) >> 8)
+    };
+    r.clamp(-128, 127) as i8
+}
+
+/// Encodes 16-bit samples as signed 8-bit PCM, rounding each one.
+pub fn encode_pcm8(samples: &[i16]) -> Vec<u8> {
+    samples.iter().map(|&s| to_pcm8(s) as u8).collect()
+}
+
+/// Encodes 16-bit samples as signed 16-bit PCM.
+pub fn encode_pcm16(samples: &[i16], order: ByteOrder) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len() * 2);
+    for &s in samples {
+        out.extend_from_slice(&match order {
+            ByteOrder::Little => s.to_le_bytes(),
+            ByteOrder::Big => s.to_be_bytes(),
+        });
+    }
+    out
+}
+
+/// Converts a float sample in -1 to 1 to 16 bits, rounding half away from zero and clamping.
+pub fn f32_to_i16(sample: f32) -> i16 {
+    let x = sample * 32768.0;
+    if x.is_nan() {
+        return 0;
+    }
+    let r = if x >= 0.0 { x + 0.5 } else { x - 0.5 };
+    // A float to int cast truncates and saturates.
+    r.clamp(-32768.0, 32767.0) as i16
+}
+
+/// Converts a 16-bit sample to a float in -1 to 1.
+pub fn i16_to_f32(sample: i16) -> f32 {
+    f32::from(sample) / 32768.0
+}
+
+/// Splits interleaved frames into one buffer per channel; a short last frame is dropped.
+pub fn deinterleave<T: Copy>(interleaved: &[T], channels: usize) -> Vec<Vec<T>> {
+    if channels == 0 {
+        return Vec::new();
+    }
+    let frames = interleaved.len() / channels;
+    let mut out: Vec<Vec<T>> = (0..channels).map(|_| Vec::with_capacity(frames)).collect();
+    for frame in interleaved.chunks_exact(channels) {
+        for (ch, s) in out.iter_mut().zip(frame) {
+            ch.push(*s);
+        }
+    }
+    out
+}
+
+/// Joins per-channel buffers into interleaved frames, stopping at the shortest channel.
+pub fn interleave<T: Copy>(channels: &[Vec<T>]) -> Vec<T> {
+    let frames = channels.iter().map(Vec::len).min().unwrap_or(0);
+    let mut out = Vec::with_capacity(frames * channels.len());
+    for i in 0..frames {
+        for ch in channels {
+            out.push(ch[i]);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -58,5 +129,50 @@ mod tests {
             Err(Error::Truncated { needed: 4, have: 3 })
         );
         assert!(decode_pcm8(&[0; 3], 4).is_err());
+    }
+
+    #[test]
+    fn pcm8_rounds_half_away_from_zero() {
+        assert_eq!(to_pcm8(0), 0);
+        assert_eq!(to_pcm8(127), 0);
+        assert_eq!(to_pcm8(128), 1);
+        assert_eq!(to_pcm8(-128), -1);
+        assert_eq!(to_pcm8(-127), 0);
+        assert_eq!(to_pcm8(32767), 127);
+        assert_eq!(to_pcm8(-32768), -128);
+        let samples = [-32768, -256, 0, 256, 32512];
+        assert_eq!(
+            decode_pcm8(&encode_pcm8(&samples), 5).unwrap(),
+            samples.to_vec()
+        );
+    }
+
+    #[test]
+    fn pcm16_round_trips() {
+        let samples = [0x1234, -2, i16::MIN, i16::MAX];
+        for order in [ByteOrder::Little, ByteOrder::Big] {
+            let bytes = encode_pcm16(&samples, order);
+            assert_eq!(decode_pcm16(&bytes, order, 4).unwrap(), samples.to_vec());
+        }
+    }
+
+    #[test]
+    fn float_conversion() {
+        assert_eq!(f32_to_i16(0.0), 0);
+        assert_eq!(f32_to_i16(1.0), 32767);
+        assert_eq!(f32_to_i16(-1.0), -32768);
+        assert_eq!(f32_to_i16(2.0), 32767);
+        assert_eq!(f32_to_i16(f32::NAN), 0);
+        for s in [-32768, -5, 0, 7, 32767] {
+            assert_eq!(f32_to_i16(i16_to_f32(s)), s);
+        }
+    }
+
+    #[test]
+    fn channel_layout() {
+        let split = deinterleave(&[1, 2, 3, 4, 5, 6, 7], 2);
+        assert_eq!(split, vec![vec![1, 3, 5], vec![2, 4, 6]]);
+        assert_eq!(interleave(&split), vec![1, 2, 3, 4, 5, 6]);
+        assert!(deinterleave::<i16>(&[1], 0).is_empty());
     }
 }

@@ -59,34 +59,14 @@ impl ImaDecoder {
             return Ok(());
         }
         check_len(data, start.saturating_add(out.len()).div_ceil(2))?;
-        let mut predictor = i32::from(self.state.predictor);
-        let mut index = self.state.step_index;
+        let mut state = self.state;
         for (pos, sample) in (start..).zip(out.iter_mut()) {
             let byte = data[pos / 2];
             let nibble = if pos & 1 == 0 { byte & 0xF } else { byte >> 4 };
-            let step = STEPS[usize::from(index)];
-            let mut delta = step >> 3;
-            if nibble & 1 != 0 {
-                delta += step >> 2;
-            }
-            if nibble & 2 != 0 {
-                delta += step >> 1;
-            }
-            if nibble & 4 != 0 {
-                delta += step;
-            }
-            if nibble & 8 != 0 {
-                delta = -delta;
-            }
-            predictor = (predictor + delta).clamp(-32768, 32767);
-            let next = i16::from(index as i8) + i16::from(INDEX_STEPS[usize::from(nibble & 7)]);
-            index = next.clamp(0, i16::from(MAX_STEP_INDEX)) as u8;
-            *sample = predictor as i16;
+            state = step(state, nibble);
+            *sample = state.predictor;
         }
-        self.state = ImaState {
-            predictor: predictor as i16,
-            step_index: index,
-        };
+        self.state = state;
         Ok(())
     }
 
@@ -96,6 +76,114 @@ impl ImaDecoder {
         let mut out = alloc::vec![0; count];
         self.decode_into(data, 0, &mut out)?;
         Ok(out)
+    }
+}
+
+/// One encoded channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImaEncoding {
+    /// The samples, two per byte, low nibble first.
+    pub data: Vec<u8>,
+    /// State before the first sample.
+    pub start: ImaState,
+    /// State before the loop start, or the start state when there is no loop.
+    pub loop_start: ImaState,
+}
+
+/// Encodes one channel from a zero state, recording the state before `loop_start`.
+pub fn encode(samples: &[i16], loop_start: Option<usize>) -> ImaEncoding {
+    let start = ImaState::default();
+    let mut encoder = ImaEncoder::new(start);
+    let mut loop_state = start;
+    let mut data = Vec::with_capacity(samples.len().div_ceil(2));
+    for (i, pair) in samples.chunks(2).enumerate() {
+        let mut byte = 0;
+        for (j, s) in pair.iter().enumerate() {
+            if loop_start == Some(i * 2 + j) {
+                loop_state = encoder.state();
+            }
+            byte |= encoder.encode_sample(*s) << (j * 4);
+        }
+        data.push(byte);
+    }
+    ImaEncoding {
+        data,
+        start,
+        loop_start: loop_state,
+    }
+}
+
+/// An IMA-ADPCM channel encoder that picks, for each sample, the nibble whose decode is closest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImaEncoder {
+    state: ImaState,
+}
+
+impl ImaEncoder {
+    /// An encoder with the given starting state; a step index above 88 is clamped.
+    pub fn new(state: ImaState) -> Self {
+        Self {
+            state: ImaState {
+                predictor: state.predictor,
+                step_index: state.step_index.min(MAX_STEP_INDEX),
+            },
+        }
+    }
+
+    /// The decoder state after the last encoded sample.
+    pub fn state(&self) -> ImaState {
+        self.state
+    }
+
+    /// Encodes `samples`, two per byte; an odd last sample leaves the high nibble zero.
+    pub fn encode(&mut self, samples: &[i16]) -> Vec<u8> {
+        samples
+            .chunks(2)
+            .map(|pair| {
+                pair.iter()
+                    .enumerate()
+                    .fold(0, |byte, (j, s)| byte | self.encode_sample(*s) << (j * 4))
+            })
+            .collect()
+    }
+
+    /// Encodes one sample into a nibble.
+    pub fn encode_sample(&mut self, sample: i16) -> u8 {
+        let target = i32::from(sample);
+        let mut best = (0u8, i32::MAX, self.state);
+        for nibble in 0..16u8 {
+            let next = step(self.state, nibble);
+            let error = (i32::from(next.predictor) - target).abs();
+            if error < best.1 {
+                best = (nibble, error, next);
+            }
+        }
+        self.state = best.2;
+        best.0
+    }
+}
+
+/// The state after decoding `nibble` from `state`.
+fn step(state: ImaState, nibble: u8) -> ImaState {
+    let step = STEPS[usize::from(state.step_index)];
+    let mut delta = step >> 3;
+    if nibble & 1 != 0 {
+        delta += step >> 2;
+    }
+    if nibble & 2 != 0 {
+        delta += step >> 1;
+    }
+    if nibble & 4 != 0 {
+        delta += step;
+    }
+    if nibble & 8 != 0 {
+        delta = -delta;
+    }
+    let predictor = (i32::from(state.predictor) + delta).clamp(-32768, 32767);
+    let next = i16::from(state.step_index as i8) + i16::from(INDEX_STEPS[usize::from(nibble & 7)]);
+    ImaState {
+        predictor: predictor as i16,
+        step_index: next.clamp(0, i16::from(MAX_STEP_INDEX)) as u8,
     }
 }
 
@@ -165,6 +253,93 @@ mod tests {
                 .unwrap();
             assert_eq!(part, full[start..], "start {start}");
         }
+    }
+
+    /// Signal power over noise power.
+    fn ratio(a: &[i16], b: &[i16]) -> f64 {
+        let signal: f64 = a.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
+        let noise: f64 = a
+            .iter()
+            .zip(b)
+            .map(|(&x, &y)| (f64::from(x) - f64::from(y)) * (f64::from(x) - f64::from(y)))
+            .sum();
+        signal / noise
+    }
+
+    fn wave(len: usize) -> Vec<i16> {
+        (0..len)
+            .map(|i| {
+                let t = (i % 100) as i32;
+                let tri = if t < 50 {
+                    t * 600 - 15000
+                } else {
+                    45000 - t * 600
+                };
+                tri as i16
+            })
+            .collect()
+    }
+
+    #[test]
+    fn encode_round_trips() {
+        let input = wave(5001);
+        let enc = encode(&input, Some(1234));
+        assert_eq!(enc.data.len(), 2501);
+        let out = ImaDecoder::new(enc.start)
+            .decode(&enc.data, input.len())
+            .unwrap();
+        assert!(ratio(&input, &out) >= 100.0, "{}", ratio(&input, &out));
+
+        let mut tail = vec![0; input.len() - 1234];
+        ImaDecoder::new(enc.loop_start)
+            .decode_into(&enc.data, 1234, &mut tail)
+            .unwrap();
+        assert_eq!(tail, out[1234..]);
+
+        // Encoding the decode again is stable.
+        let again = encode(&out, None);
+        assert_eq!(
+            ImaDecoder::new(again.start)
+                .decode(&again.data, out.len())
+                .unwrap(),
+            out
+        );
+    }
+
+    #[test]
+    fn encoder_state_matches_decoder() {
+        let input = wave(77);
+        let mut enc = ImaEncoder::new(state(0, 0));
+        let data = enc.encode(&input);
+        let mut dec = ImaDecoder::new(state(0, 0));
+        dec.decode(&data, input.len()).unwrap();
+        assert_eq!(enc.state(), dec.state());
+    }
+
+    #[test]
+    fn silence_and_full_scale() {
+        let enc = encode(&[0; 10], None);
+        assert!(
+            ImaDecoder::new(enc.start)
+                .decode(&enc.data, 10)
+                .unwrap()
+                .iter()
+                .all(|&s| s.abs() < 8)
+        );
+        let input: Vec<i16> = (0..400)
+            .map(|i| {
+                let t = i % 200;
+                let tri = if t < 100 {
+                    t * 655 - 32768
+                } else {
+                    98232 - t * 655
+                };
+                tri.clamp(-32768, 32767) as i16
+            })
+            .collect();
+        let enc = encode(&input, None);
+        let out = ImaDecoder::new(enc.start).decode(&enc.data, 400).unwrap();
+        assert!(ratio(&input, &out) >= 10.0);
     }
 
     #[test]
