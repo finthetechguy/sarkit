@@ -187,7 +187,7 @@ fn variables_and_random_arguments_match_reference() {
             None,
             3,
             0,
-            0x27fb_37ef_5ca6_ec5e,
+            0x7ebc_2acc_6961_8083,
         ),
         (
             "MoreApps/Miiverse/CAVE_olive.bcsar",
@@ -196,7 +196,7 @@ fn variables_and_random_arguments_match_reference() {
             None,
             25,
             0,
-            0x90fb_a16f_202a_7034,
+            0x3907_1265_d555_ccd5,
         ),
         // Random waits from a variable argument.
         (
@@ -206,7 +206,7 @@ fn variables_and_random_arguments_match_reference() {
             None,
             694,
             0,
-            0x49d5_9995_2d8a_3d5c,
+            0x6292_2019_1a79_2733,
         ),
         (
             "mset.bcsar",
@@ -215,7 +215,7 @@ fn variables_and_random_arguments_match_reference() {
             Some(42),
             780,
             0,
-            0x9349_aea8_d0cd_ac6d,
+            0xb756_2a4d_9934_db95,
         ),
     ];
     let mut failed = Vec::new();

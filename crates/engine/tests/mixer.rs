@@ -147,3 +147,36 @@ fn hardware_mode_follows_the_region_interpolation() {
     // The other modes ignore the region's choice.
     assert_eq!(interpolated(Linear, 0), interpolated(Linear, 1));
 }
+
+#[test]
+fn lfo_waits_for_its_delay() {
+    use sarkit_engine::{Lfo, LfoTarget};
+    let bank = bank(true);
+    let held = |lfo: Lfo| {
+        let mut mixer = Mixer::new(48000, 4);
+        play(&mut mixer, &bank, &note(0, 60, 0));
+        let controls = Controls {
+            lfo,
+            ..Default::default()
+        };
+        mixer.update_track(0, controls);
+        render(&mut mixer, &bank, 9600)
+    };
+    let tremolo = Lfo {
+        depth: 1.0,
+        speed: 10.0,
+        target: LfoTarget::Volume,
+        range: 1,
+        delay_ms: 0,
+    };
+    let plain = held(Lfo::default());
+    let delayed = held(Lfo {
+        delay_ms: 100,
+        ..tremolo
+    });
+    // Still for the first 100 ms, then the tremolo moves the level.
+    let split = 4800 * 2;
+    assert_eq!(delayed[..split], plain[..split]);
+    assert_ne!(delayed[split..], plain[split..]);
+    assert_ne!(held(tremolo)[..split], plain[..split]);
+}

@@ -97,6 +97,10 @@ pub enum Kind {
     BiquadType,
     /// Biquad filter value (`0xB5`).
     BiquadValue,
+    /// Main volume of the whole sequence (`0xC2`).
+    MainVolume,
+    /// LFO delay (`0xE0`).
+    ModDelay,
     /// Any other command.
     Other,
 }
@@ -161,6 +165,7 @@ fn control_kind(op: u8) -> Kind {
         0xb5 => Kind::BiquadValue,
         0xc0 => Kind::Pan,
         0xc1 => Kind::Volume,
+        0xc2 => Kind::MainVolume,
         0xc3 => Kind::Transpose,
         0xc4 => Kind::PitchBend,
         0xc5 => Kind::BendRange,
@@ -249,7 +254,11 @@ impl SeqEvent {
                 }
             }
             Command::Control16 { op, value } => {
-                ev.kind = if op == 0xe1 { Kind::Tempo } else { Kind::Other };
+                ev.kind = match op {
+                    0xe0 => Kind::ModDelay,
+                    0xe1 => Kind::Tempo,
+                    _ => Kind::Other,
+                };
                 ev.op = op;
                 (ev.value, ev.source) = split(value);
             }
@@ -372,6 +381,8 @@ pub struct Track {
     mod_speed: f32,
     mod_type: i32,
     mod_range: i32,
+    /// LFO delay in milliseconds.
+    mod_delay: i32,
     filter_kind: u8,
     filter_value: f32,
     user_volume: f32,
@@ -407,6 +418,7 @@ impl Track {
             mod_speed: 6.25,
             mod_type: 0,
             mod_range: 1,
+            mod_delay: 0,
             filter_kind: 0,
             filter_value: 0.0,
             user_volume: 1.0,
@@ -415,11 +427,12 @@ impl Track {
         }
     }
 
-    /// Volume and expression, each squared, as one linear gain.
-    fn gain(&self) -> f32 {
+    /// Volume, expression and the sequence's main volume `main`, each squared, as one linear gain.
+    fn gain(&self, main: u8) -> f32 {
         let v = self.volume.value() / 127.0;
         let x = self.expression.value() / 127.0;
-        (v * v) * (x * x) * self.user_volume
+        let m = f32::from(main) / 127.0;
+        (v * v) * (x * x) * (m * m) * self.user_volume
     }
 
     fn pan_value(&self) -> i32 {
@@ -436,12 +449,13 @@ impl Track {
             speed: self.mod_speed,
             target: LfoTarget::from(self.mod_type),
             range: self.mod_range,
+            delay_ms: self.mod_delay,
         }
     }
 
-    fn controls(&self) -> Controls {
+    fn controls(&self, main: u8) -> Controls {
         Controls {
-            gain: self.gain(),
+            gain: self.gain(main),
             pan: self.pan_value(),
             bend: self.bend_semitones(),
             lfo: self.lfo(),
@@ -589,6 +603,8 @@ pub struct Sequencer<D, B> {
     globals: [i16; 32],
     seed: u32,
     rng: u32,
+    /// Main volume (`0xC2`), shared by every track.
+    main_volume: u8,
     capture: Capture,
 }
 
@@ -609,6 +625,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
             globals: [-1; 32],
             seed: DEFAULT_SEED,
             rng: DEFAULT_SEED,
+            main_volume: 127,
             capture: Capture::default(),
         }
     }
@@ -690,6 +707,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
         self.tracks = (0..TRACKS).map(Track::new).collect();
         self.globals = [-1; 32];
         self.rng = self.seed;
+        self.main_volume = 127;
         self.tracks[0].active = true;
         self.tracks[0].pc = offset as usize;
         self.ticks = 0;
@@ -776,7 +794,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
             t.expression.advance();
             t.pan.advance();
             t.pitch_bend.advance();
-            mixer.update_track(t.id, t.controls());
+            mixer.update_track(t.id, t.controls(self.main_volume));
             if let Some(obs) = observer.as_deref_mut() {
                 let level = |v: f32| ((v + 0.5) as i32).clamp(0, 127);
                 if sweeping[0] {
@@ -1050,7 +1068,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
                         velocity: ev.velocity,
                         transpose: t.transpose,
                         gate: ev.gate,
-                        controls: t.controls(),
+                        controls: t.controls(self.main_volume),
                         envelope: t.envelope_overrides(),
                         tie: t.tie,
                         portamento,
@@ -1096,6 +1114,10 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
             Kind::ModSpeed => t.mod_speed = ev.value as f32 * 0.390_62,
             Kind::ModType => t.mod_type = ev.value as i32,
             Kind::ModRange => t.mod_range = ev.value as i32,
+            // Stored as a byte, so values past 255 wrap.
+            Kind::MainVolume => self.main_volume = ev.value as u8,
+            // 5 ms per unit.
+            Kind::ModDelay => t.mod_delay = (ev.value as i32).wrapping_mul(5),
             Kind::BiquadType => t.filter_kind = u8::try_from(ev.value as i32).unwrap_or(u8::MAX),
             Kind::BiquadValue => t.filter_value = ev.value as f32 / 127.0,
             Kind::Transpose => t.transpose = i32::from(ev.value as i8),
@@ -1211,6 +1233,28 @@ mod tests {
     fn math(sub: u8, var: u8, operand: i16) -> [u8; 5] {
         let [hi, lo] = operand.to_be_bytes();
         [0xf0, sub, var, hi, lo]
+    }
+
+    #[test]
+    fn main_volume_scales_every_track_by_its_square() {
+        let bank = empty_bank();
+        // main_volume 64, then volume 127 on track 0.
+        let player = run(&[0xc2, 64, 0xc1, 127, 0xff], &bank);
+        assert_eq!(player.main_volume, 64);
+        let m = 64.0f32 / 127.0;
+        assert_eq!(player.tracks[0].gain(player.main_volume), m * m);
+        // The default leaves the gain alone, and starting again restores it.
+        assert_eq!(player.tracks[0].gain(127), 1.0);
+        let mut again = run(&[0xc2, 64, 0xff], &bank);
+        again.start(0);
+        assert_eq!(again.main_volume, 127);
+    }
+
+    #[test]
+    fn mod_delay_is_five_milliseconds_per_unit() {
+        let bank = empty_bank();
+        let player = run(&[0xe0, 0, 20, 0xff], &bank);
+        assert_eq!(player.tracks[0].lfo().delay_ms, 100);
     }
 
     #[test]

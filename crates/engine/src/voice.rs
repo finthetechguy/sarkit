@@ -47,6 +47,8 @@ pub struct Lfo {
     pub target: LfoTarget,
     /// Range multiplier.
     pub range: i32,
+    /// Time from the note's start before the LFO moves, in milliseconds.
+    pub delay_ms: i32,
 }
 
 /// Live track controls applied to every voice of the track.
@@ -151,6 +153,8 @@ pub struct Voice {
     frame_left: i32,
     lfo: Lfo,
     lfo_phase: f32,
+    /// Seconds since the note started, counted up to the LFO delay.
+    lfo_waited: f32,
     lfo_step_mul: f32,
     lfo_gain_mul: f32,
     filter: Biquad,
@@ -236,6 +240,7 @@ impl Voice {
             frame_left: 0,
             lfo: Lfo::default(),
             lfo_phase: 0.0,
+            lfo_waited: 0.0,
             lfo_step_mul: 1.0,
             lfo_gain_mul: 1.0,
             filter: Biquad::new(note.controls.filter_kind, note.controls.filter_value),
@@ -289,8 +294,19 @@ impl Voice {
         self.lfo_step_mul = 1.0;
         self.lfo_gain_mul = 1.0;
         let lfo = self.lfo;
+        let mut dt = frame_len as f32 / sample_rate as f32;
+        let delay = lfo.delay_ms as f32 / 1000.0;
+        if self.lfo_waited < delay {
+            // The delay counts from the note's start; what is left of the frame after it moves the LFO.
+            let wait = (delay - self.lfo_waited).min(dt);
+            self.lfo_waited += wait;
+            dt -= wait;
+            if self.lfo_waited < delay {
+                return self.glide();
+            }
+        }
         if lfo.depth != 0.0 && lfo.range != 0 {
-            self.lfo_phase += lfo.speed * (frame_len as f32 / sample_rate as f32);
+            self.lfo_phase += lfo.speed * dt;
             self.lfo_phase -= math::floorf(self.lfo_phase);
             let value = lfo.depth * math::sinf(TAU * self.lfo_phase) * lfo.range as f32;
             match lfo.target {
@@ -303,6 +319,11 @@ impl Voice {
                 LfoTarget::Other(_) => {}
             }
         }
+        self.glide();
+    }
+
+    /// Advances the glide by one frame.
+    fn glide(&mut self) {
         if self.porta.frames > 0 {
             if self.porta_elapsed < self.porta.frames {
                 let left = (self.porta.frames - self.porta_elapsed) as f32;
