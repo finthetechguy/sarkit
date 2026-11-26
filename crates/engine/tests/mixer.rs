@@ -393,3 +393,17 @@ fn an_instant_release_fades_over_one_frame() {
     render(&mut mixer, &bank, 240);
     assert_eq!(mixer.active_voices(), 0);
 }
+
+#[test]
+fn the_region_frequency_ratio_scales_the_pitch() {
+    let held = |ratio: f32, key: i32| {
+        let mut bank = bank(true);
+        bank.programs[0].as_mut().unwrap().regions[0].pitch = ratio;
+        let mut mixer = Mixer::new(48000, 4);
+        play(&mut mixer, &bank, &note(0, key, 0));
+        render(&mut mixer, &bank, 4800)
+    };
+    // A ratio of 2 is an octave up.
+    assert_eq!(held(2.0, 60), held(1.0, 72));
+    assert_ne!(held(1.0, 60), held(1.0, 72));
+}

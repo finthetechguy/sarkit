@@ -200,6 +200,8 @@ pub struct Voice {
     pub(crate) env: Envelope,
     wave_rate: u32,
     base_note: i32,
+    /// Frequency ratio of the note's region.
+    region_pitch: f32,
     pos: f64,
     looped: bool,
     step: f64,
@@ -228,10 +230,10 @@ pub struct Voice {
     pub(crate) controls: Controls,
 }
 
-/// Resampling step for `key` on a wave rooted at `base_note`.
-fn base_step(key: i32, base_note: i32, wave_rate: u32, sample_rate: u32) -> f64 {
+/// Resampling step for `key` on a wave rooted at `base_note`, scaled by the region's frequency ratio `ratio`.
+fn base_step(key: i32, base_note: i32, ratio: f32, wave_rate: u32, sample_rate: u32) -> f64 {
     let semis = f64::from(key - base_note);
-    math::pow(2.0, semis / 12.0) * f64::from(wave_rate) / f64::from(sample_rate)
+    math::pow(2.0, semis / 12.0) * f64::from(ratio) * f64::from(wave_rate) / f64::from(sample_rate)
 }
 
 /// Velocity is squared, while region volume stays linear.
@@ -310,9 +312,11 @@ impl Voice {
             pos: 0.0,
             looped: false,
             step: 0.0,
+            region_pitch: region.pitch,
             base_step: base_step(
                 note.key + note.transpose,
                 base_note,
+                region.pitch,
                 wave.sample_rate,
                 sample_rate,
             ),
@@ -345,9 +349,11 @@ impl Voice {
     /// Moves a sounding voice to the tied `note`, keeping its wave, position and envelope.
     pub(crate) fn tie(&mut self, note: &Note, region: &Region, sample_rate: u32, mix: &SoundMix) {
         self.key = note.key;
+        // A tied note keeps the region, and so the frequency ratio, of the note it takes over.
         self.base_step = base_step(
             note.key + note.transpose,
             self.base_note,
+            self.region_pitch,
             self.wave_rate,
             sample_rate,
         );
