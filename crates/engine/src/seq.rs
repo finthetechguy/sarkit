@@ -101,6 +101,8 @@ pub enum Kind {
     MainVolume,
     /// LFO delay (`0xE0`).
     ModDelay,
+    /// Low-pass cutoff (`0xD8`).
+    LowpassCutoff,
     /// Sweep pitch (`0xE3`).
     SweepPitch,
     /// Envelope hold override (`0xB1`).
@@ -209,6 +211,7 @@ fn control_kind(op: u8) -> Kind {
         0xd3 => Kind::Release,
         0xd4 => Kind::LoopStart,
         0xd5 => Kind::Expression,
+        0xd8 => Kind::LowpassCutoff,
         0xdb => Kind::MainSend,
         0xdc => Kind::InitPan,
         0xdd => Kind::Mute,
@@ -401,6 +404,7 @@ pub struct Track {
     porta_source: i32,
     porta_time: i32,
     sweep_pitch: f32,
+    lowpass: f32,
     cond: bool,
     vars: [i16; 16],
     volume: Sweep,
@@ -451,6 +455,7 @@ impl Track {
             porta_source: 60,
             porta_time: 0,
             sweep_pitch: 0.0,
+            lowpass: 0.0,
             cond: false,
             vars: [-1; 16],
             volume: Sweep::new(127.0),
@@ -543,6 +548,7 @@ impl Track {
             lfo: self.lfo(),
             filter_kind: self.filter_kind,
             filter_value: self.filter_value,
+            lowpass: self.lowpass + 1.0,
         }
     }
 
@@ -1239,6 +1245,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
             }
             Kind::BiquadType => t.filter_kind = u8::try_from(ev.value as i32).unwrap_or(u8::MAX),
             Kind::BiquadValue => t.filter_value = ev.value as f32 / 127.0,
+            Kind::LowpassCutoff => t.lowpass = (ev.value as f32 - 64.0) / 64.0,
             Kind::Transpose => t.transpose = i32::from(ev.value as i8),
             Kind::Attack => t.envelope[0] = i64::from(ev.value as i32),
             Kind::Decay => t.envelope[1] = i64::from(ev.value as i32),
@@ -1442,6 +1449,15 @@ mod tests {
         let player = run(&[0xce, 1, 0xff], &bank);
         let g = player.tracks[0].glide(67, 30);
         assert_eq!((g.start, g.frames, g.by_tick), (-7.0, 30, true));
+    }
+
+    #[test]
+    fn lowpass_cutoff_is_centred_on_64() {
+        let bank = empty_bank();
+        let player = run(&[0xd8, 32, 0xff], &bank);
+        assert_eq!(player.tracks[0].controls(127).lowpass, 0.5);
+        let player = run(&[0xff], &bank);
+        assert_eq!(player.tracks[0].controls(127).lowpass, 1.0);
     }
 
     #[test]

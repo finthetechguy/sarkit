@@ -3,6 +3,7 @@
 use crate::bank::{DecodedWave, Region};
 use crate::biquad::Biquad;
 use crate::envelope::{Envelope, EnvelopeParams, Phase, db_to_linear};
+use crate::lowpass::Lowpass;
 use crate::math;
 use crate::mixer::SoundMix;
 use crate::resample::{Interpolation, Resampler};
@@ -66,6 +67,8 @@ pub struct Controls {
     pub filter_kind: u8,
     /// Biquad filter value from 0 to 1, where 0 turns the filter off.
     pub filter_value: f32,
+    /// Low-pass value from 0 to 1, where 0.9 and above leave the filter open (see [`crate::lowpass::cutoff`]).
+    pub lowpass: f32,
 }
 
 impl Default for Controls {
@@ -77,6 +80,7 @@ impl Default for Controls {
             lfo: Lfo::default(),
             filter_kind: 0,
             filter_value: 0.0,
+            lowpass: 1.0,
         }
     }
 }
@@ -216,6 +220,7 @@ pub struct Voice {
     lfo_step_mul: f32,
     lfo_gain_mul: f32,
     filter: Biquad,
+    lowpass: Lowpass,
     porta: Portamento,
     porta_elapsed: i32,
     /// The region asks the DSP for linear interpolation instead of its filter.
@@ -326,6 +331,7 @@ impl Voice {
             lfo_step_mul: 1.0,
             lfo_gain_mul: 1.0,
             filter: Biquad::new(note.controls.filter_kind, note.controls.filter_value),
+            lowpass: Lowpass::default(),
             porta: Portamento::default(),
             porta_elapsed: 0,
             linear: region.interpolation == 1,
@@ -376,6 +382,7 @@ impl Voice {
         (self.amp_l, self.amp_r) = pan_gains(self.live_amp, self.live_pan as f32, self.pan_curve);
         self.lfo = c.lfo;
         self.filter.set(c.filter_kind, c.filter_value);
+        self.lowpass.set(c.lowpass);
     }
 
     /// Advances the LFO and the glide by one frame.
@@ -482,6 +489,7 @@ impl Voice {
         } else {
             mode
         };
+        self.lowpass.prepare(sample_rate);
         for frame in out.chunks_exact_mut(2) {
             if self.frame_left <= 0 {
                 if !self.env.step() {
@@ -497,7 +505,7 @@ impl Voice {
             let frac = (self.pos - idx as f64) as f32;
             let step = self.step * f64::from(self.lfo_step_mul);
             let sample = resampler.read(mode, wave, idx, frac, step, self.looped);
-            let g = self.cur_gain * self.filter.process(sample);
+            let g = self.cur_gain * self.lowpass.process(self.filter.process(sample));
             frame[0] += g * self.amp_l;
             frame[1] += g * self.amp_r;
             self.cur_gain += self.gain_step;

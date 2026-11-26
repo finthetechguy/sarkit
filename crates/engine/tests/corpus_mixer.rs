@@ -230,6 +230,7 @@ fn scenario(bank: &ResolvedBank, number: u32) -> u64 {
                 lfo: lfo(0.3, 5.0, 0, 2),
                 filter_kind: 5,
                 filter_value: 0.9,
+                lowpass: 1.0,
             };
             mixer.update_track(0, c);
         }

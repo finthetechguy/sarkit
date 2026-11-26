@@ -11,6 +11,7 @@ pub mod bank;
 pub mod biquad;
 pub mod engine;
 pub mod envelope;
+pub mod lowpass;
 pub mod master;
 mod math;
 pub mod mixer;
