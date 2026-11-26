@@ -57,7 +57,7 @@ pub(crate) struct Output {
 pub(crate) enum QualityArg {
     /// Windowed sinc, look-ahead limiter and 64 voices.
     High,
-    /// Linear, hard clamp and 24 voices, like the hardware.
+    /// The DSP's interpolation, hard clamp and 24 voices, like the hardware.
     Hardware,
 }
 
@@ -67,6 +67,8 @@ pub(crate) enum Interp {
     Sinc,
     /// Two-point linear.
     Linear,
+    /// The console DSP's 4-tap filter, or linear where a bank region asks for it.
+    Hardware,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -164,6 +166,7 @@ impl Engine {
             interpolation: match self.interp {
                 Some(Interp::Sinc) => Interpolation::Sinc,
                 Some(Interp::Linear) => Interpolation::Linear,
+                Some(Interp::Hardware) => Interpolation::Hardware,
                 None => base.interpolation,
             },
             banks: if self.all_banks {

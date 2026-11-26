@@ -1,4 +1,4 @@
-//! Reading a wave between its samples, with linear interpolation or a Blackman-windowed sinc.
+//! Reading a wave between its samples: linear interpolation, a Blackman-windowed sinc, or the console DSP's own 4-tap filter.
 
 use alloc::vec::Vec;
 
@@ -30,6 +30,90 @@ pub enum Interpolation {
     Sinc,
     /// Two-point linear interpolation.
     Linear,
+    /// What the console DSP does: its 4-tap polyphase filter, or linear for regions that ask for it.
+    Hardware,
+}
+
+/// Sub-sample phases of the DSP filter.
+pub const DSP_PHASES: usize = 128;
+
+/// Taps of the DSP filter, from 1 before the read index to 2 after it.
+pub const DSP_TAPS: usize = 4;
+
+/// One DSP filter: the taps of every phase, applied to the samples at the read index +2, +1, 0 and -1.
+pub type DspTable = [[f32; DSP_TAPS]; DSP_PHASES];
+
+/// Window of a DSP filter design.
+#[derive(Debug, Clone, Copy)]
+enum DspWindow {
+    Hamming,
+    Kaiser(f64),
+}
+
+/// One of the DSP's three filters: a windowed sinc 4 taps wide, scaled, and rounded to Q14.
+#[derive(Debug, Clone, Copy)]
+struct DspDesign {
+    cutoff: f64,
+    window: DspWindow,
+    gain: f64,
+}
+
+/// The filters for read speeds up to 1, up to 4/3, and above 4/3, fitted to captures of the DSP's output.
+const DSP_DESIGNS: [DspDesign; 3] = [
+    DspDesign {
+        cutoff: 1.0,
+        window: DspWindow::Hamming,
+        gain: 0.995_756_7,
+    },
+    DspDesign {
+        cutoff: 0.7535,
+        window: DspWindow::Kaiser(7.04),
+        gain: 1.064_500_8,
+    },
+    DspDesign {
+        cutoff: 0.501,
+        window: DspWindow::Hamming,
+        gain: 1.183_036_6,
+    },
+];
+
+/// The read speed up to which the DSP uses its second filter instead of its third.
+const DSP_SECOND_LIMIT: f64 = 4.0 / 3.0;
+
+/// The zeroth-order modified Bessel function of the first kind, by its power series.
+fn bessel_i0(x: f64) -> f64 {
+    let q = x * x / 4.0;
+    let (mut term, mut sum) = (1.0, 1.0);
+    for k in 1..40 {
+        term *= q / f64::from(k * k);
+        sum += term;
+    }
+    sum
+}
+
+impl DspDesign {
+    /// The tap at distance `d` (output time minus sample time), in [-2, 2].
+    fn tap(self, d: f64) -> f64 {
+        let w = match self.window {
+            DspWindow::Hamming => 0.54 + 0.46 * math::cos(core::f64::consts::PI * d / 2.0),
+            DspWindow::Kaiser(beta) => {
+                let r = 1.0 - (d / 2.0) * (d / 2.0);
+                bessel_i0(beta * math::sqrt(r.max(0.0))) / bessel_i0(beta)
+            }
+        };
+        self.gain * self.cutoff * sinc_pi(self.cutoff * d) * w
+    }
+
+    /// Every phase, each centred in its 1/128 of a sample, rounded to Q14 as the DSP stores them.
+    fn table(self) -> DspTable {
+        core::array::from_fn(|p| {
+            let u = (p as f64 + 0.5) / DSP_PHASES as f64;
+            core::array::from_fn(|t| {
+                let d = t as f64 - 2.0 + u;
+                (math::round(self.tap(d) * 16384.0) / 16384.0) as f32
+            })
+        })
+    }
 }
 
 fn sinc_pi(x: f64) -> f64 {
@@ -61,6 +145,7 @@ pub fn widened_half(adv: f32) -> i64 {
 pub struct Resampler {
     phases: Vec<[f32; SINC_TAPS]>,
     kernel: Vec<f32>,
+    dsp: Vec<DspTable>,
 }
 
 impl Default for Resampler {
@@ -93,7 +178,35 @@ impl Resampler {
                 (sinc_pi(x) * blackman(x, HALF_WINDOW)) as f32
             })
             .collect();
-        Self { phases, kernel }
+        let dsp = DSP_DESIGNS.iter().map(|d| d.table()).collect();
+        Self {
+            phases,
+            kernel,
+            dsp,
+        }
+    }
+
+    /// The DSP filter for a read speed of `adv` samples per output sample.
+    pub fn dsp_table(&self, adv: f64) -> &DspTable {
+        let band = if adv <= 1.0 {
+            0
+        } else if adv <= DSP_SECOND_LIMIT {
+            1
+        } else {
+            2
+        };
+        &self.dsp[band]
+    }
+
+    /// The DSP filter at `idx + frac` for a read speed `adv`, reading samples through `fetch`.
+    pub fn dsp(&self, fetch: impl Fn(i64) -> f32, idx: i64, frac: f32, adv: f64) -> f32 {
+        let p = ((frac * DSP_PHASES as f32) as usize).min(DSP_PHASES - 1);
+        let taps = &self.dsp_table(adv)[p];
+        let mut acc = 0.0f32;
+        for (k, h) in (0i64..).zip(taps) {
+            acc += h * fetch(idx + 2 - k);
+        }
+        acc
     }
 
     /// The fixed-filter coefficients of every phase.
@@ -174,7 +287,7 @@ impl Resampler {
                 }
                 at(idx) * (1.0 - frac) + at(next) * frac
             }
-            Interpolation::Sinc => {
+            Interpolation::Sinc | Interpolation::Hardware => {
                 let n = s.len() as i64;
                 let (ls, le) = if wave.looped {
                     (i64::from(wave.loop_start), i64::from(wave.loop_end))
@@ -191,7 +304,9 @@ impl Resampler {
                     }
                     if t < 0 || t >= n { 0.0 } else { at(t as usize) }
                 };
-                if adv > 1.0 {
+                if mode == Interpolation::Hardware {
+                    self.dsp(fetch, idx as i64, frac, adv)
+                } else if adv > 1.0 {
                     self.sinc_widened(fetch, idx as i64, frac, adv as f32)
                 } else {
                     self.sinc(fetch, idx as i64, frac)
@@ -271,6 +386,41 @@ mod tests {
         assert_eq!(
             r.read(Interpolation::Linear, &once, 2, 0.0, 1.0, false),
             0.0
+        );
+    }
+
+    #[test]
+    fn dsp_filters_are_symmetric_and_chosen_by_speed() {
+        let r = Resampler::new();
+        for adv in [0.5, 1.2, 3.0] {
+            let t = r.dsp_table(adv);
+            for p in 0..DSP_PHASES {
+                let mut mirror = t[DSP_PHASES - 1 - p];
+                mirror.reverse();
+                assert_eq!(t[p], mirror, "speed {adv} phase {p}");
+            }
+        }
+        assert_eq!(r.dsp_table(1.0), r.dsp_table(0.25));
+        assert_eq!(r.dsp_table(4.0 / 3.0), r.dsp_table(1.0001));
+        assert_eq!(r.dsp_table(1.34), r.dsp_table(8.0));
+        assert_ne!(r.dsp_table(1.0), r.dsp_table(1.0001));
+        assert_ne!(r.dsp_table(1.3), r.dsp_table(1.34));
+        // The first filter nearly passes samples through at phase 0; the others smooth more.
+        let main = [1.0, 1.2, 3.0].map(|adv| r.dsp_table(adv)[0][2]);
+        assert!((main[0] - 0.996).abs() < 0.001, "{main:?}");
+        assert!(main[0] > main[1] && main[1] > main[2]);
+    }
+
+    #[test]
+    fn hardware_reads_with_the_dsp_filter() {
+        let r = Resampler::new();
+        let samples: Vec<i16> = (0..40).map(|i| (i * 977 % 2000 - 1000) as i16).collect();
+        let w = wave(samples, None);
+        let taps = r.dsp_table(1.0)[64];
+        let want: f32 = (0..4).map(|k| taps[k] * w.sample(20 + 2 - k)).sum();
+        assert_eq!(
+            r.read(Interpolation::Hardware, &w, 20, 0.5, 1.0, false),
+            want
         );
     }
 

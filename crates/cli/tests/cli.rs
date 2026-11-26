@@ -229,7 +229,14 @@ fn quality_sets_defaults_that_options_override() {
     assert_eq!(high, render("q_high_named.wav", &["--quality", "high"]));
     let hardware = render("q_hw.wav", &["--quality", "hardware"]);
     assert_ne!(high, hardware);
-    let explicit = &["--interp", "linear", "--limiter", "hard", "--voices", "24"];
+    let explicit = &[
+        "--interp",
+        "hardware",
+        "--limiter",
+        "hard",
+        "--voices",
+        "24",
+    ];
     assert_eq!(hardware, render("q_hw_explicit.wav", explicit));
     let back = &[
         "--quality",

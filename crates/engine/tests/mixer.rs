@@ -123,3 +123,27 @@ fn pan_and_gain_controls() {
     let peak = out.chunks(2).map(|f| f[0].abs()).fold(0.0, f32::max);
     assert!(peak > 0.1 && peak <= 0.125, "{peak}");
 }
+
+/// A held note a fifth above the root of a noisy looped wave, read with `mode` from a region whose interpolation byte is `interpolation`.
+fn interpolated(mode: sarkit_engine::Interpolation, interpolation: u8) -> Vec<f32> {
+    let mut bank = bank(true);
+    let wave = bank.waves[0].as_mut().unwrap();
+    wave.samples = (0..480i32)
+        .map(|i| ((i * 7919) % 16001 - 8000) as i16)
+        .collect();
+    bank.programs[0].as_mut().unwrap().regions[0].interpolation = interpolation;
+    let mut mixer = Mixer::new(48000, 4);
+    mixer.set_interpolation(mode);
+    play(&mut mixer, &bank, &note(0, 67, 0));
+    render(&mut mixer, &bank, 2000)
+}
+
+#[test]
+fn hardware_mode_follows_the_region_interpolation() {
+    use sarkit_engine::Interpolation::{Hardware, Linear};
+    // A region marked linear (1) reads linearly; one marked polyphase (0) uses the DSP filter.
+    assert_eq!(interpolated(Hardware, 1), interpolated(Linear, 1));
+    assert_ne!(interpolated(Hardware, 0), interpolated(Linear, 0));
+    // The other modes ignore the region's choice.
+    assert_eq!(interpolated(Linear, 0), interpolated(Linear, 1));
+}

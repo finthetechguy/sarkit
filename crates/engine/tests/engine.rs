@@ -316,7 +316,7 @@ fn default_settings_are_high_quality() {
         RenderOptions::with_quality(Quality::High)
     );
     let hw = RenderOptions::with_quality(Quality::Hardware);
-    assert_eq!(hw.interpolation, Interpolation::Linear);
+    assert_eq!(hw.interpolation, Interpolation::Hardware);
     assert_eq!(hw.master, MasterMode::Hard);
     assert_eq!(hw.voices, sarkit_engine::quality::HARDWARE_VOICES);
     let config = EngineConfig::with_quality(Quality::Hardware);

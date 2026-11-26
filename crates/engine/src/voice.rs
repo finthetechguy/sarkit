@@ -156,6 +156,8 @@ pub struct Voice {
     filter: Biquad,
     porta: Portamento,
     porta_elapsed: i32,
+    /// The region asks the DSP for linear interpolation instead of its filter.
+    linear: bool,
     pub(crate) controls: Controls,
 }
 
@@ -239,6 +241,7 @@ impl Voice {
             filter: Biquad::new(note.controls.filter_kind, note.controls.filter_value),
             porta: Portamento::default(),
             porta_elapsed: 0,
+            linear: region.interpolation == 1,
             controls: note.controls,
         };
         voice.set_portamento(note.portamento);
@@ -345,6 +348,11 @@ impl Voice {
             wave.samples.len() as f64
         };
         let loop_start = f64::from(wave.loop_start);
+        let mode = if mode == Interpolation::Hardware && self.linear {
+            Interpolation::Linear
+        } else {
+            mode
+        };
         for frame in out.chunks_exact_mut(2) {
             if self.frame_left <= 0 {
                 if !self.env.step() {

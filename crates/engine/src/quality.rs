@@ -13,7 +13,7 @@ pub enum Quality {
     /// Windowed sinc, the look-ahead limiter and 64 voices.
     #[default]
     High,
-    /// Linear interpolation, a hard clamp and the hardware voice count, cheap enough for console CPUs.
+    /// The console DSP's interpolation, a hard clamp and the hardware voice count, cheap enough for console CPUs.
     Hardware,
 }
 
@@ -22,7 +22,7 @@ impl Quality {
     pub fn interpolation(self) -> Interpolation {
         match self {
             Self::High => Interpolation::Sinc,
-            Self::Hardware => Interpolation::Linear,
+            Self::Hardware => Interpolation::Hardware,
         }
     }
 
