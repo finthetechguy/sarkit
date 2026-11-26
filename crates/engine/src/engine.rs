@@ -18,8 +18,8 @@ use crate::quality::Quality;
 use crate::render::RenderError;
 use crate::resample::Interpolation;
 use crate::seq::{DEFAULT_SEED, Sequencer, Stats, TrackMute, note_mask_from_track_mask};
-use crate::source::{FileSource, LoadError, load_file};
-use crate::stream::{MemoryStream, StreamSource, StreamVoice};
+use crate::source::{FileSource, LoadError, external_path, load_file};
+use crate::stream::{FileStream, MemoryStream, StreamSource, StreamVoice};
 use crate::wave::WavePlayer;
 
 /// Default number of sounds that can play at once.
@@ -332,6 +332,22 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             SoundKind::Sequence => {}
             SoundKind::Stream => {
                 let file_id = sound.file_id;
+                let default_mask = stream_track_mask(sound);
+                let own = external_path(archive, file_id).and_then(|path| {
+                    let files = self.files.0.as_deref_mut()?.open(&path)?;
+                    Some(FileStream::open(files, path))
+                });
+                if let Some(source) = own {
+                    let source = source.map_err(|e| match e {
+                        LoadError::Format(e) => RenderError::StreamFile(e),
+                        e => RenderError::External(e),
+                    })?;
+                    let options = PlayOptions {
+                        note_mask: Some(options.note_mask.unwrap_or(default_mask)),
+                        ..options
+                    };
+                    return self.play_stream(Box::new(source), options);
+                }
                 let files = self
                     .files
                     .0
@@ -343,9 +359,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                     Err(e) => return Err(RenderError::External(e)),
                 };
                 let stream = Stream::from_bytes(&bytes).map_err(RenderError::StreamFile)?;
-                let mask = options
-                    .note_mask
-                    .unwrap_or_else(|| stream_track_mask(sound));
+                let mask = options.note_mask.unwrap_or(default_mask);
                 let options = PlayOptions {
                     note_mask: Some(mask),
                     ..options

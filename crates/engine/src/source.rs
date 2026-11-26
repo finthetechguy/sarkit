@@ -4,6 +4,7 @@ use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
@@ -38,12 +39,20 @@ pub trait FileSource: Send {
 
     /// Copies bytes of `path` from `offset` into `out` without blocking; returns the count, which is short only at the end of the file.
     fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, FileError>;
+
+    /// A source of its own that serves at least `path`, for a stream that reads its blocks while it plays.
+    ///
+    /// The default returns `None`, and such streams are then read whole when they start.
+    fn open(&mut self, path: &str) -> Option<Box<dyn FileSource>> {
+        let _ = path;
+        None
+    }
 }
 
 /// Files held in memory by path.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MemorySource {
-    files: BTreeMap<String, Vec<u8>>,
+    files: BTreeMap<String, Arc<[u8]>>,
 }
 
 impl MemorySource {
@@ -54,7 +63,7 @@ impl MemorySource {
 
     /// Adds or replaces the file at `path`.
     pub fn insert(&mut self, path: impl Into<String>, data: Vec<u8>) {
-        self.files.insert(path.into(), data);
+        self.files.insert(path.into(), data.into());
     }
 }
 
@@ -71,6 +80,13 @@ impl FileSource for MemorySource {
         out[..n].copy_from_slice(&data[start..start + n]);
         Ok(n)
     }
+
+    fn open(&mut self, path: &str) -> Option<Box<dyn FileSource>> {
+        let data = Arc::clone(self.files.get(path)?);
+        let mut files = BTreeMap::new();
+        files.insert(String::from(path), data);
+        Some(Box::new(MemorySource { files }))
+    }
 }
 
 impl<T: FileSource + ?Sized> FileSource for Box<T> {
@@ -80,6 +96,10 @@ impl<T: FileSource + ?Sized> FileSource for Box<T> {
 
     fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, FileError> {
         (**self).read_at(path, offset, out)
+    }
+
+    fn open(&mut self, path: &str) -> Option<Box<dyn FileSource>> {
+        (**self).open(path)
     }
 }
 
@@ -123,17 +143,21 @@ pub fn read_file(source: &mut dyn FileSource, path: &str) -> Result<Vec<u8>, Fil
     Ok(data)
 }
 
+/// The path of file `file_id` if it is stored outside the archive.
+pub fn external_path(archive: &SoundArchive, file_id: u32) -> Option<String> {
+    archive
+        .file(file_id)
+        .and_then(|f| f.location.external_path())
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+}
+
 /// The data of file `file_id`, borrowed from the archive or read from `files` when the entry is external.
 pub fn load_file<'a>(
     archive: &'a SoundArchive,
     files: Option<&mut dyn FileSource>,
     file_id: u32,
 ) -> Result<Cow<'a, [u8]>, LoadError> {
-    let path = archive
-        .file(file_id)
-        .and_then(|f| f.location.external_path())
-        .map(|p| String::from_utf8_lossy(p).into_owned());
-    let Some(path) = path else {
+    let Some(path) = external_path(archive, file_id) else {
         return archive
             .file_data(file_id)
             .map(Cow::Borrowed)

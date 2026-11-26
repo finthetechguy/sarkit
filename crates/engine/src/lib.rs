@@ -34,5 +34,5 @@ pub use render::{
 pub use resample::Interpolation;
 pub use seq::{Sequencer, TrackMute};
 pub use source::{FileError, FileSource, LoadError, MemorySource};
-pub use stream::{MemoryStream, StreamError, StreamReader, StreamSource};
+pub use stream::{FileStream, MemoryStream, StreamError, StreamReader, StreamSource};
 pub use voice::{Controls, EnvelopeOverrides, Lfo, LfoTarget, Note, Portamento};

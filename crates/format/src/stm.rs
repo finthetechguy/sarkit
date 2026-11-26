@@ -1,10 +1,11 @@
 //! Stream files (`CSTM` / `FSTM`): long sounds stored in interleaved blocks.
 
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use crate::common::{FileHeader, Reference, block_body, open_file, type_id, write_file};
 use crate::error::{Context, Error, ErrorKind, Result};
-use crate::reader::Reader;
+use crate::reader::{Endian, Reader};
 use crate::wav::{AdpcmInfo, Codec};
 use crate::writer::Writer;
 
@@ -190,6 +191,168 @@ impl Track {
     }
 }
 
+/// The parsed INFO and SEEK blocks: stream info, tracks, channels and seek entries.
+type Head = (
+    StreamInfo,
+    Option<Vec<Track>>,
+    Vec<AdpcmInfo>,
+    Vec<SeekEntry>,
+);
+
+/// Reads the INFO and SEEK block bodies.
+fn read_head(info: &Reader<'_>, seek: &Reader<'_>) -> Result<Head> {
+    let body = block_body(info, *b"INFO").context("INFO")?;
+    let mut r = body.at(0)?;
+    let info_ref = Reference::read(&mut r)?;
+    let tracks_ref = Reference::read(&mut r)?;
+    let channels_ref = Reference::read(&mut r)?;
+    let info = match info_ref.target(0) {
+        Some(at) if info_ref.type_id == STREAM_INFO => {
+            read_stream_info(&mut body.at(at)?).context("INFO")?
+        }
+        _ => {
+            return Err(r.error_at(0, ErrorKind::Invalid("bad stream info reference")))
+                .context("INFO");
+        }
+    };
+    let tracks = match tracks_ref.target(0) {
+        Some(at) => Some(
+            read_ref_table(&body, at, TRACK_INFO)?
+                .into_iter()
+                .enumerate()
+                .map(|(i, t)| read_track(&body, t).context(("track", i)))
+                .collect::<Result<Vec<_>>>()
+                .context("INFO")?,
+        ),
+        None => None,
+    };
+    let mut channels = Vec::new();
+    if let Some(at) = channels_ref.target(0) {
+        for (i, t) in read_ref_table(&body, at, CHANNEL_INFO)?
+            .into_iter()
+            .enumerate()
+        {
+            let reference = Reference::read(&mut body.at(t)?)?;
+            channels.push(
+                AdpcmInfo::read(&body, reference, t)
+                    .context(("channel", i))
+                    .context("INFO")?,
+            );
+        }
+    }
+    let seek_body = block_body(seek, *b"SEEK").context("SEEK")?;
+    let mut s = seek_body.at(0)?;
+    let entries = info.block_count as usize * usize::from(info.channel_count);
+    s.check_count(entries, 4).context("SEEK")?;
+    let seek = (0..entries)
+        .map(|_| {
+            Ok(SeekEntry {
+                history1: s.i16()?,
+                history2: s.i16()?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()
+        .context("SEEK")?;
+    Ok((info, tracks, channels, seek))
+}
+
+/// The INFO and SEEK blocks of a stream in the standard layout.
+fn write_head(
+    header: &FileHeader,
+    info: &StreamInfo,
+    tracks: Option<&[Track]>,
+    channels: &[AdpcmInfo],
+    seek: &[SeekEntry],
+) -> Result<(Writer, Writer)> {
+    let endian = header.endian;
+    let start = usize::from(header.header_size);
+    let mut w = Writer::new(endian);
+    w.bytes(b"INFO");
+    let size = w.reserve_u32();
+    let body = w.pos();
+
+    let has_tracks = tracks.is_some();
+    let tracks = tracks.unwrap_or(&[]);
+    let track_table = 0x18 + STREAM_INFO_SIZE;
+    let channel_table = if has_tracks {
+        track_table + 4 + tracks.len() * Reference::SIZE
+    } else {
+        track_table
+    };
+    let track_infos = channel_table + 4 + channels.len() * Reference::SIZE;
+    let channel_infos = track_infos + tracks.iter().map(Track::size).sum::<usize>();
+    let adpcm_infos = channel_infos + channels.len() * Reference::SIZE;
+
+    Reference::new(STREAM_INFO, 0x18).write(&mut w);
+    if has_tracks {
+        Reference::new(type_id::REFERENCE_TABLE, to_u32(track_table)?)
+    } else {
+        Reference {
+            type_id: type_id::REFERENCE_TABLE,
+            reserved: 0,
+            offset: u32::MAX,
+        }
+    }
+    .write(&mut w);
+    Reference::new(type_id::REFERENCE_TABLE, to_u32(channel_table)?).write(&mut w);
+    write_stream_info(info, &mut w);
+
+    if has_tracks {
+        w.u32(to_u32(tracks.len())?);
+        let mut at = track_infos;
+        for t in tracks {
+            Reference::new(TRACK_INFO, to_u32(at - track_table)?).write(&mut w);
+            at += t.size();
+        }
+    }
+    w.u32(to_u32(channels.len())?);
+    for i in 0..channels.len() {
+        let at = channel_infos + i * Reference::SIZE;
+        Reference::new(CHANNEL_INFO, to_u32(at - channel_table)?).write(&mut w);
+    }
+    for t in tracks {
+        w.u8(t.volume);
+        w.u8(t.pan);
+        w.u16(t.reserved);
+        Reference::new(type_id::BYTE_TABLE, 12).write(&mut w);
+        w.u32(to_u32(t.channels.len())?);
+        w.bytes(&t.channels);
+        w.align(4, 0);
+    }
+    let mut adpcm = adpcm_infos;
+    for (i, ch) in channels.iter().enumerate() {
+        let at = channel_infos + i * Reference::SIZE;
+        ch.reference(to_u32(adpcm - at)?).write(&mut w);
+        adpcm += ch.size();
+    }
+    for ch in channels {
+        ch.write(&mut w);
+    }
+    if w.pos() - body != adpcm {
+        return Err(Error::new(
+            ErrorKind::Invalid("INFO layout mismatch"),
+            w.pos(),
+        ));
+    }
+    w.pad_to((start + w.pos()).next_multiple_of(ALIGN) - start, 0)?;
+    w.patch_offset(size, 0)?;
+
+    let seek_start = start + w.pos();
+    let mut s = Writer::new(endian);
+    s.bytes(b"SEEK");
+    let seek_size = s.reserve_u32();
+    for e in seek {
+        s.i16(e.history1);
+        s.i16(e.history2);
+    }
+    s.pad_to(
+        (seek_start + s.pos()).next_multiple_of(ALIGN) - seek_start,
+        0,
+    )?;
+    s.patch_offset(seek_size, 0)?;
+    Ok((w, s))
+}
+
 impl Stream {
     /// Parses a stream file; only files in the standard layout are accepted.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
@@ -205,58 +368,7 @@ impl Stream {
                 0,
             ));
         };
-        let body = block_body(info, *b"INFO").context("INFO")?;
-        let mut r = body.at(0)?;
-        let info_ref = Reference::read(&mut r)?;
-        let tracks_ref = Reference::read(&mut r)?;
-        let channels_ref = Reference::read(&mut r)?;
-        let info = match info_ref.target(0) {
-            Some(at) if info_ref.type_id == STREAM_INFO => {
-                read_stream_info(&mut body.at(at)?).context("INFO")?
-            }
-            _ => {
-                return Err(r.error_at(0, ErrorKind::Invalid("bad stream info reference")))
-                    .context("INFO");
-            }
-        };
-        let tracks = match tracks_ref.target(0) {
-            Some(at) => Some(
-                read_ref_table(&body, at, TRACK_INFO)?
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, t)| read_track(&body, t).context(("track", i)))
-                    .collect::<Result<Vec<_>>>()
-                    .context("INFO")?,
-            ),
-            None => None,
-        };
-        let mut channels = Vec::new();
-        if let Some(at) = channels_ref.target(0) {
-            for (i, t) in read_ref_table(&body, at, CHANNEL_INFO)?
-                .into_iter()
-                .enumerate()
-            {
-                let reference = Reference::read(&mut body.at(t)?)?;
-                channels.push(
-                    AdpcmInfo::read(&body, reference, t)
-                        .context(("channel", i))
-                        .context("INFO")?,
-                );
-            }
-        }
-        let seek_body = block_body(seek, *b"SEEK").context("SEEK")?;
-        let mut s = seek_body.at(0)?;
-        let entries = info.block_count as usize * usize::from(info.channel_count);
-        s.check_count(entries, 4).context("SEEK")?;
-        let seek = (0..entries)
-            .map(|_| {
-                Ok(SeekEntry {
-                    history1: s.i16()?,
-                    history2: s.i16()?,
-                })
-            })
-            .collect::<Result<Vec<_>>>()
-            .context("SEEK")?;
+        let (info, tracks, channels, seek) = read_head(info, seek)?;
         let data = block_body(data, *b"DATA").context("DATA")?.data().to_vec();
         let stream = Stream {
             header,
@@ -277,91 +389,14 @@ impl Stream {
 
     /// Writes the file in the standard layout.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        let endian = self.header.endian;
-        let start = usize::from(self.header.header_size);
-        let mut w = Writer::new(endian);
-        w.bytes(b"INFO");
-        let size = w.reserve_u32();
-        let body = w.pos();
-
-        let tracks = self.tracks.as_deref().unwrap_or(&[]);
-        let track_table = 0x18 + STREAM_INFO_SIZE;
-        let channel_table = match self.tracks {
-            Some(_) => track_table + 4 + tracks.len() * Reference::SIZE,
-            None => track_table,
-        };
-        let track_infos = channel_table + 4 + self.channels.len() * Reference::SIZE;
-        let channel_infos = track_infos + tracks.iter().map(Track::size).sum::<usize>();
-        let adpcm_infos = channel_infos + self.channels.len() * Reference::SIZE;
-
-        Reference::new(STREAM_INFO, 0x18).write(&mut w);
-        match self.tracks {
-            Some(_) => Reference::new(type_id::REFERENCE_TABLE, to_u32(track_table)?),
-            None => Reference {
-                type_id: type_id::REFERENCE_TABLE,
-                reserved: 0,
-                offset: u32::MAX,
-            },
-        }
-        .write(&mut w);
-        Reference::new(type_id::REFERENCE_TABLE, to_u32(channel_table)?).write(&mut w);
-        write_stream_info(&self.info, &mut w);
-
-        if self.tracks.is_some() {
-            w.u32(to_u32(tracks.len())?);
-            let mut at = track_infos;
-            for t in tracks {
-                Reference::new(TRACK_INFO, to_u32(at - track_table)?).write(&mut w);
-                at += t.size();
-            }
-        }
-        w.u32(to_u32(self.channels.len())?);
-        for i in 0..self.channels.len() {
-            let at = channel_infos + i * Reference::SIZE;
-            Reference::new(CHANNEL_INFO, to_u32(at - channel_table)?).write(&mut w);
-        }
-        for t in tracks {
-            w.u8(t.volume);
-            w.u8(t.pan);
-            w.u16(t.reserved);
-            Reference::new(type_id::BYTE_TABLE, 12).write(&mut w);
-            w.u32(to_u32(t.channels.len())?);
-            w.bytes(&t.channels);
-            w.align(4, 0);
-        }
-        let mut adpcm = adpcm_infos;
-        for (i, ch) in self.channels.iter().enumerate() {
-            let at = channel_infos + i * Reference::SIZE;
-            ch.reference(to_u32(adpcm - at)?).write(&mut w);
-            adpcm += ch.size();
-        }
-        for ch in &self.channels {
-            ch.write(&mut w);
-        }
-        if w.pos() - body != adpcm {
-            return Err(Error::new(
-                ErrorKind::Invalid("INFO layout mismatch"),
-                w.pos(),
-            ));
-        }
-        w.pad_to((start + w.pos()).next_multiple_of(ALIGN) - start, 0)?;
-        w.patch_offset(size, 0)?;
-
-        let seek_start = start + w.pos();
-        let mut s = Writer::new(endian);
-        s.bytes(b"SEEK");
-        let seek_size = s.reserve_u32();
-        for e in &self.seek {
-            s.i16(e.history1);
-            s.i16(e.history2);
-        }
-        s.pad_to(
-            (seek_start + s.pos()).next_multiple_of(ALIGN) - seek_start,
-            0,
+        let (w, s) = write_head(
+            &self.header,
+            &self.info,
+            self.tracks.as_deref(),
+            &self.channels,
+            &self.seek,
         )?;
-        s.patch_offset(seek_size, 0)?;
-
-        let mut d = Writer::new(endian);
+        let mut d = Writer::new(self.header.endian);
         d.bytes(b"DATA");
         d.u32(to_u32(8 + self.data.len())?);
         d.bytes(&self.data);
@@ -380,33 +415,204 @@ impl Stream {
 
     /// The encoded data of one channel in one block, without padding.
     pub fn block(&self, index: u32, channel: u8) -> Option<&[u8]> {
-        let i = &self.info;
-        if index >= i.block_count || channel >= i.channel_count {
-            return None;
-        }
-        let channels = usize::from(i.channel_count);
-        let stride = i.block_size as usize * channels;
-        let mut start =
-            (i.sample_offset as usize).checked_add(stride.checked_mul(index as usize)?)?;
-        let len = if index + 1 == i.block_count {
-            start = start.checked_add(i.last_block_padded_size as usize * usize::from(channel))?;
-            i.last_block_size as usize
-        } else {
-            start = start.checked_add(i.block_size as usize * usize::from(channel))?;
-            i.block_size as usize
-        };
-        self.data.get(start..start.checked_add(len)?)
+        self.data.get(self.info.block_range(index, channel)?)
     }
 
     /// The seek entry of one channel at the start of a block.
     pub fn seek_entry(&self, index: u32, channel: u8) -> Option<SeekEntry> {
-        if channel >= self.info.channel_count {
+        seek_entry(&self.info, &self.seek, index, channel)
+    }
+}
+
+fn seek_entry(info: &StreamInfo, seek: &[SeekEntry], index: u32, channel: u8) -> Option<SeekEntry> {
+    if channel >= info.channel_count {
+        return None;
+    }
+    let i = (index as usize)
+        .checked_mul(usize::from(info.channel_count))?
+        .checked_add(usize::from(channel))?;
+    seek.get(i).copied()
+}
+
+impl StreamInfo {
+    /// Where block `index` lies in the DATA block body, all channels together, without the padding of the last channel.
+    pub fn block_span(&self, index: u32) -> Option<Range<usize>> {
+        if index >= self.block_count || self.channel_count == 0 {
             return None;
         }
-        let i = (index as usize)
-            .checked_mul(usize::from(self.info.channel_count))?
-            .checked_add(usize::from(channel))?;
-        self.seek.get(i).copied()
+        let channels = usize::from(self.channel_count);
+        let stride = (self.block_size as usize).checked_mul(channels)?;
+        let start =
+            (self.sample_offset as usize).checked_add(stride.checked_mul(index as usize)?)?;
+        let len = if index + 1 == self.block_count {
+            (self.last_block_padded_size as usize)
+                .checked_mul(channels - 1)?
+                .checked_add(self.last_block_size as usize)?
+        } else {
+            stride
+        };
+        Some(start..start.checked_add(len)?)
+    }
+
+    /// Where the data of `channel` in block `index` lies in the DATA block body, without padding.
+    pub fn block_range(&self, index: u32, channel: u8) -> Option<Range<usize>> {
+        if channel >= self.channel_count {
+            return None;
+        }
+        let span = self.block_span(index)?;
+        let (size, len) = if index + 1 == self.block_count {
+            (self.last_block_padded_size, self.last_block_size)
+        } else {
+            (self.block_size, self.block_size)
+        };
+        let start = span
+            .start
+            .checked_add((size as usize).checked_mul(usize::from(channel))?)?;
+        Some(start..start.checked_add(len as usize)?)
+    }
+}
+
+/// Everything of a stream file but its sample data, for playing it block by block.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StreamHeader {
+    /// The file header.
+    pub header: FileHeader,
+    /// Stream settings.
+    pub info: StreamInfo,
+    /// Tracks, or `None` if the file has no track table.
+    pub tracks: Option<Vec<Track>>,
+    /// ADPCM settings of each channel.
+    pub channels: Vec<AdpcmInfo>,
+    /// Seek entries, block by block and channel by channel inside each block.
+    pub seek: Vec<SeekEntry>,
+    /// Offset of the DATA block body from the start of the file.
+    pub data_offset: u32,
+    /// Size of the DATA block body in bytes.
+    pub data_size: u32,
+}
+
+impl StreamHeader {
+    /// How many leading bytes of the file [`StreamHeader::from_prefix`] needs.
+    ///
+    /// While `bytes` does not hold the whole file header, the answer may cover only that
+    /// header, so ask again once that many bytes are read; the answer is final when it is
+    /// no more than `bytes.len()`.
+    pub fn prefix_len(bytes: &[u8]) -> Result<usize> {
+        const FIXED: usize = FileHeader::FIXED_SIZE;
+        if bytes.len() < FIXED {
+            return Ok(FIXED);
+        }
+        let endian = Endian::from_bom([bytes[4], bytes[5]])
+            .ok_or_else(|| Error::new(ErrorKind::Invalid("bad byte order mark"), 4))?;
+        let header_size = usize::from(Reader::new(bytes, endian).at(6)?.u16()?);
+        if bytes.len() < header_size.max(FIXED) {
+            return Ok(header_size.max(FIXED));
+        }
+        let header = FileHeader::read(&mut Reader::new(bytes, Endian::Little)).context("header")?;
+        let data = header
+            .block(type_id::STREAM_DATA_BLOCK)
+            .ok_or_else(|| Error::new(ErrorKind::Invalid("no DATA block"), 0))?;
+        Ok(data.reference.offset as usize + 8)
+    }
+
+    /// Parses the header, INFO and SEEK blocks from the first [`StreamHeader::prefix_len`]
+    /// bytes of a stream file; the file must be in the standard layout.
+    pub fn from_prefix(bytes: &[u8]) -> Result<Self> {
+        let header = FileHeader::read(&mut Reader::new(bytes, Endian::Little)).context("header")?;
+        if &header.magic[1..] != b"STM" {
+            return Err(Error::new(
+                ErrorKind::BadMagic {
+                    expected: *b"CSTM",
+                    found: header.magic,
+                },
+                0,
+            ));
+        }
+        let [info, seek, data] = header.blocks.as_slice() else {
+            return Err(Error::new(
+                ErrorKind::Invalid("expected INFO, SEEK and DATA blocks"),
+                0,
+            ));
+        };
+        let types = [info, seek, data].map(|b| b.reference.type_id);
+        if types
+            != [
+                type_id::STREAM_INFO_BLOCK,
+                type_id::STREAM_SEEK_BLOCK,
+                type_id::STREAM_DATA_BLOCK,
+            ]
+        {
+            return Err(Error::new(
+                ErrorKind::Invalid("expected INFO, SEEK and DATA blocks"),
+                0,
+            ));
+        }
+        let mut pos = usize::from(header.header_size);
+        for (i, b) in [info, seek, data].into_iter().enumerate() {
+            let at = b.reference.offset as usize;
+            if at != pos || (b.size as usize) < 8 {
+                return Err(Error::new(
+                    ErrorKind::Invalid("blocks are not back to back"),
+                    at,
+                ))
+                .context(("block", i));
+            }
+            pos = at + b.size as usize;
+        }
+        if header.file_size as usize != pos {
+            return Err(Error::new(
+                ErrorKind::Invalid("file size does not match"),
+                pos,
+            ));
+        }
+        let file = Reader::new(bytes, header.endian);
+        let info_block = file.sub(info.reference.offset as usize, info.size as usize)?;
+        let seek_block = file.sub(seek.reference.offset as usize, seek.size as usize)?;
+        let data_at = data.reference.offset as usize;
+        let mut d = file.sub(data_at, 8).context("DATA")?;
+        d.expect_magic(*b"DATA").context("DATA")?;
+        if d.u32()? != data.size {
+            return Err(d.error_at(4, ErrorKind::Invalid("block size does not match")))
+                .context("DATA");
+        }
+        let (stream_info, tracks, channels, seek_entries) = read_head(&info_block, &seek_block)?;
+        let (w, s) = write_head(
+            &header,
+            &stream_info,
+            tracks.as_deref(),
+            &channels,
+            &seek_entries,
+        )?;
+        if w.as_slice() != info_block.data() || s.as_slice() != seek_block.data() {
+            return Err(Error::new(
+                ErrorKind::Invalid("stream is not in the standard layout"),
+                0,
+            ));
+        }
+        Ok(StreamHeader {
+            data_offset: to_u32(data_at + 8)?,
+            data_size: data.size - 8,
+            header,
+            info: stream_info,
+            tracks,
+            channels,
+            seek: seek_entries,
+        })
+    }
+
+    /// The codec, if the encoding is known.
+    pub fn codec(&self) -> Option<Codec> {
+        Codec::from_u8(self.info.encoding)
+    }
+
+    /// True if the stream loops.
+    pub fn looped(&self) -> bool {
+        self.info.loop_flag != 0
+    }
+
+    /// The seek entry of one channel at the start of a block.
+    pub fn seek_entry(&self, index: u32, channel: u8) -> Option<SeekEntry> {
+        seek_entry(&self.info, &self.seek, index, channel)
     }
 }
 
@@ -418,7 +624,6 @@ fn to_u32(v: usize) -> Result<u32> {
 mod tests {
     use super::*;
     use crate::common::SizedReference;
-    use crate::reader::Endian;
     use crate::wav::{DspAdpcmInfo, DspContext};
     use alloc::vec;
 
@@ -531,6 +736,72 @@ mod tests {
         assert!(s.block(0, 2).is_none());
         assert_eq!(s.seek_entry(2, 1).unwrap().history1, 5);
         assert!(s.seek_entry(3, 0).is_none());
+    }
+
+    /// Reads a prefix the way a host would: asking [`StreamHeader::prefix_len`] until it settles.
+    fn read_prefix(bytes: &[u8]) -> Result<StreamHeader> {
+        let mut have = 0;
+        loop {
+            let need = StreamHeader::prefix_len(&bytes[..have])?;
+            if need <= have {
+                return StreamHeader::from_prefix(&bytes[..have]);
+            }
+            have = need.min(bytes.len());
+            if have < need {
+                return StreamHeader::from_prefix(&bytes[..have]);
+            }
+        }
+    }
+
+    #[test]
+    fn header_from_prefix_matches_the_whole_file() {
+        for endian in [Endian::Little, Endian::Big] {
+            for tracks in [true, false] {
+                let bytes = sample(endian, tracks).to_bytes().unwrap();
+                let stream = Stream::from_bytes(&bytes).unwrap();
+                let need = StreamHeader::prefix_len(&bytes).unwrap();
+                let h = StreamHeader::from_prefix(&bytes[..need]).unwrap();
+                assert_eq!(read_prefix(&bytes).unwrap(), h);
+                assert_eq!(h.header, stream.header);
+                assert_eq!(h.info, stream.info);
+                assert_eq!(h.tracks, stream.tracks);
+                assert_eq!(h.channels, stream.channels);
+                assert_eq!(h.seek, stream.seek);
+                let at = h.data_offset as usize;
+                assert_eq!(need, at);
+                assert_eq!(&bytes[at..], &stream.data[..]);
+                assert_eq!(h.data_size as usize, stream.data.len());
+                assert_eq!(h.seek_entry(2, 1), stream.seek_entry(2, 1));
+                assert!(StreamHeader::from_prefix(&bytes[..need - 1]).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn header_rejects_what_the_full_parse_rejects() {
+        let bytes = sample(Endian::Little, true).to_bytes().unwrap();
+        let need = StreamHeader::prefix_len(&bytes).unwrap();
+        let mut seed = 0x5eed_0badu32;
+        for _ in 0..3000 {
+            let mut b = bytes.clone();
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let i = (seed >> 8) as usize % need;
+            b[i] ^= (seed >> 24) as u8 | 1;
+            if let Ok(h) = read_prefix(&b) {
+                // A header that parses belongs to a file the full parse accepts too.
+                let full = Stream::from_bytes(&b).unwrap();
+                assert_eq!(h.info, full.info);
+            }
+        }
+    }
+
+    #[test]
+    fn block_spans_cover_every_channel() {
+        let s = sample(Endian::Little, true);
+        assert_eq!(s.info.block_span(0), Some(0x18..0x58));
+        assert_eq!(s.info.block_span(2), Some(0x98..0xc8));
+        assert_eq!(s.info.block_range(2, 1), Some(0xb8..0xc8));
+        assert_eq!(s.info.block_span(3), None);
     }
 
     #[test]

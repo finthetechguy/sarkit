@@ -1,16 +1,17 @@
 //! Stream playback: blocks of a stream file decoded one at a time, with loops and seeking.
 
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use sarkit_codec::{DspDecoder, DspHistory, ImaDecoder, ImaState};
-use sarkit_format::stm::{SeekEntry, StreamInfo, Track};
+use sarkit_format::stm::{SeekEntry, StreamHeader, StreamInfo, Track};
 use sarkit_format::wav::{AdpcmInfo, Codec};
 use sarkit_format::{Endian, Stream};
 
 use crate::mixer::SoundMix;
-use crate::source::FileError;
+use crate::source::{FileError, FileSource, LoadError};
 use crate::voice::pan_gains;
 
 /// A stream file whose blocks are read on demand.
@@ -31,7 +32,12 @@ pub trait StreamSource: Send {
     fn seek_entry(&self, index: u32, channel: u8) -> Option<SeekEntry>;
 
     /// Copies the data of `channel` in block `index` into `out` and returns the byte count.
+    ///
+    /// [`FileError::NotReady`] makes the reader wait and ask again on a later frame.
     fn read_block(&mut self, index: u32, channel: u8, out: &mut [u8]) -> Result<usize, FileError>;
+
+    /// Called once each time the stream is rendered, so a source that reads ahead can do it here.
+    fn poll(&mut self) {}
 }
 
 /// A stream file held whole in memory.
@@ -74,6 +80,197 @@ impl StreamSource for MemoryStream {
         out[..n].copy_from_slice(&data[..n]);
         Ok(n)
     }
+}
+
+/// One block of a [`FileStream`], all channels together.
+#[derive(Debug)]
+struct CachedBlock {
+    index: Option<u32>,
+    data: Vec<u8>,
+}
+
+/// A stream file read through a [`FileSource`] while it plays, a block at a time and one block ahead.
+///
+/// Only the header, INFO and SEEK blocks are read up front. After that each read asks the
+/// file source for one block of every channel, and at most two blocks are held.
+pub struct FileStream {
+    files: Box<dyn FileSource>,
+    path: String,
+    header: StreamHeader,
+    cache: [CachedBlock; 2],
+    current: Option<u32>,
+}
+
+impl core::fmt::Debug for FileStream {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FileStream")
+            .field("path", &self.path)
+            .field("info", &self.header.info)
+            .field("current", &self.current)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FileStream {
+    /// Reads the header of the stream file at `path` from `files`; sample data is read as it plays.
+    pub fn open(
+        mut files: Box<dyn FileSource>,
+        path: impl Into<String>,
+    ) -> Result<Self, LoadError> {
+        let path = path.into();
+        let external = |error| LoadError::External {
+            path: path.clone(),
+            error,
+        };
+        let size = files.size(&path).map_err(external)?;
+        let mut prefix = Vec::new();
+        loop {
+            let need = StreamHeader::prefix_len(&prefix).map_err(LoadError::Format)?;
+            let need = need.min(usize::try_from(size).unwrap_or(usize::MAX));
+            if need <= prefix.len() {
+                break;
+            }
+            let have = prefix.len();
+            prefix.resize(need, 0);
+            read_exact(&mut *files, &path, have as u64, &mut prefix[have..]).map_err(external)?;
+        }
+        let header = StreamHeader::from_prefix(&prefix).map_err(LoadError::Format)?;
+        let info = header.info;
+        let last = info.block_count.checked_sub(1);
+        let fits = last
+            .and_then(|b| info.block_span(b))
+            .is_some_and(|span| span.end <= header.data_size as usize)
+            && u64::from(header.data_offset) + u64::from(header.data_size) <= size;
+        if !fits {
+            let kind = sarkit_format::ErrorKind::Invalid("stream blocks run past the DATA block");
+            return Err(LoadError::Format(sarkit_format::Error::new(kind, 0)));
+        }
+        let largest = (0..info.block_count.min(2))
+            .chain(last)
+            .filter_map(|b| info.block_span(b))
+            .map(|span| span.len())
+            .max()
+            .unwrap_or(0);
+        let cache = core::array::from_fn(|_| CachedBlock {
+            index: None,
+            data: vec![0; largest],
+        });
+        Ok(Self {
+            files,
+            path,
+            header,
+            cache,
+            current: None,
+        })
+    }
+
+    /// The parsed header, INFO and SEEK blocks.
+    pub fn header(&self) -> &StreamHeader {
+        &self.header
+    }
+
+    /// The block played after `index`: the next one, or the loop start block after the last.
+    fn next_block(&self, index: u32) -> Option<u32> {
+        let info = &self.header.info;
+        if index + 1 < info.block_count {
+            Some(index + 1)
+        } else if info.loop_flag != 0 && info.block_samples > 0 {
+            Some(info.loop_start / info.block_samples).filter(|&b| b < info.block_count)
+        } else {
+            None
+        }
+    }
+
+    /// The cache slot holding block `index`, reading it into the slot not holding the current block if needed.
+    fn fill(&mut self, index: u32) -> Result<usize, FileError> {
+        if let Some(i) = self.cache.iter().position(|c| c.index == Some(index)) {
+            return Ok(i);
+        }
+        let span = self
+            .header
+            .info
+            .block_span(index)
+            .ok_or(FileError::Failed)?;
+        let slot = match self.current {
+            Some(cur) if self.cache[0].index == Some(cur) => 1,
+            _ => 0,
+        };
+        let c = &mut self.cache[slot];
+        c.index = None;
+        let out = c.data.get_mut(..span.len()).ok_or(FileError::Failed)?;
+        let offset = u64::from(self.header.data_offset) + span.start as u64;
+        if self.files.read_at(&self.path, offset, out)? != out.len() {
+            return Err(FileError::Failed);
+        }
+        c.index = Some(index);
+        Ok(slot)
+    }
+
+    /// Reads the block after the current one if it is not held yet; a block not ready is tried again later.
+    fn prefetch(&mut self) {
+        if let Some(next) = self.current.and_then(|c| self.next_block(c)) {
+            let _ = self.fill(next);
+        }
+    }
+}
+
+impl StreamSource for FileStream {
+    fn info(&self) -> &StreamInfo {
+        &self.header.info
+    }
+
+    fn endian(&self) -> Endian {
+        self.header.header.endian
+    }
+
+    fn tracks(&self) -> &[Track] {
+        self.header.tracks.as_deref().unwrap_or(&[])
+    }
+
+    fn channels(&self) -> &[AdpcmInfo] {
+        &self.header.channels
+    }
+
+    fn seek_entry(&self, index: u32, channel: u8) -> Option<SeekEntry> {
+        self.header.seek_entry(index, channel)
+    }
+
+    fn read_block(&mut self, index: u32, channel: u8, out: &mut [u8]) -> Result<usize, FileError> {
+        let info = &self.header.info;
+        let (Some(span), Some(range)) = (info.block_span(index), info.block_range(index, channel))
+        else {
+            return Err(FileError::Failed);
+        };
+        let slot = self.fill(index)?;
+        self.current = Some(index);
+        let data = &self.cache[slot].data[range.start - span.start..range.end - span.start];
+        let n = data.len().min(out.len());
+        out[..n].copy_from_slice(&data[..n]);
+        self.prefetch();
+        Ok(n)
+    }
+
+    fn poll(&mut self) {
+        self.prefetch();
+    }
+}
+
+/// Fills `out` from `offset` of `path`, failing if the file ends first.
+fn read_exact(
+    files: &mut dyn FileSource,
+    path: &str,
+    mut offset: u64,
+    mut out: &mut [u8],
+) -> Result<(), FileError> {
+    while !out.is_empty() {
+        let n = files.read_at(path, offset, out)?;
+        if n == 0 {
+            return Err(FileError::Failed);
+        }
+        offset += n as u64;
+        out = &mut out[n..];
+    }
+    Ok(())
 }
 
 /// Why a stream cannot be played.
@@ -119,6 +316,7 @@ pub struct StreamReader {
     block_len: usize,
     pos: u32,
     error: Option<FileError>,
+    stalled: bool,
     loop_limit: Option<u32>,
     passes: u32,
 }
@@ -173,13 +371,14 @@ impl StreamReader {
             source,
             channels: channels.to_vec(),
             decoders,
-            raw: vec![0; block_bytes],
+            raw: vec![0; block_bytes * channels.len()],
             pcm: vec![vec![0; samples]; channels.len()],
             frame: vec![0; channels.len()],
             block: None,
             block_len: 0,
             pos: 0,
             error: None,
+            stalled: false,
             loop_limit: None,
             passes: 0,
         })
@@ -216,6 +415,16 @@ impl StreamReader {
         self.error
     }
 
+    /// True if the last read found its block not ready; reading again retries it.
+    pub fn stalled(&self) -> bool {
+        self.stalled
+    }
+
+    /// Lets the source read ahead; call it once per stretch of output.
+    pub fn poll(&mut self) {
+        self.source.poll();
+    }
+
     /// Length in samples.
     fn len(&self) -> u32 {
         self.info().loop_end
@@ -224,12 +433,14 @@ impl StreamReader {
     /// Moves to `sample`, which is clamped to the length.
     pub fn seek(&mut self, sample: u32) {
         let sample = sample.min(self.len());
-        let bs = self.info().block_samples;
-        let block = sample / bs;
-        if block < self.info().block_count && self.load_seek(block).is_err() {
-            return;
-        }
+        let block = sample / self.info().block_samples;
         self.pos = sample;
+        self.block = None;
+        self.stalled = false;
+        if block < self.info().block_count {
+            // A block not ready yet is loaded by the next read.
+            let _ = self.load_seek(block);
+        }
     }
 
     /// Loads `block` with the decoder state at its start.
@@ -290,16 +501,26 @@ impl StreamReader {
             (info.block_size, info.block_samples)
         };
         let (bytes, samples) = (bytes as usize, (samples as usize).min(self.pcm[0].len()));
-        if bytes > self.raw.len() {
+        if bytes * self.channels.len() > self.raw.len() {
             self.error = Some(FileError::Failed);
             return Err(());
         }
-        for i in 0..self.channels.len() {
-            let raw = &mut self.raw[..bytes];
-            if let Err(e) = self.source.read_block(block, self.channels[i], raw) {
-                self.error = Some(e);
-                return Err(());
+        // Every channel is read before any is decoded, so a block not ready leaves the decoders as they were.
+        for (raw, &c) in self.raw.chunks_exact_mut(bytes.max(1)).zip(&self.channels) {
+            match self.source.read_block(block, c, &mut raw[..bytes]) {
+                Ok(_) => {}
+                Err(FileError::NotReady) => {
+                    self.stalled = true;
+                    return Err(());
+                }
+                Err(e) => {
+                    self.error = Some(e);
+                    return Err(());
+                }
             }
+        }
+        for i in 0..self.channels.len() {
+            let raw = &self.raw[i * bytes..(i + 1) * bytes];
             let out = &mut self.pcm[i][..samples];
             let ok = match &mut self.decoders[i] {
                 Decoder::Dsp(d) => d.decode_into(raw, 0, out).is_ok(),
@@ -317,8 +538,12 @@ impl StreamReader {
         Ok(())
     }
 
-    /// The next frame, one sample per channel in [`StreamReader::channels`] order, or `None` at the end.
+    /// The next frame, one sample per channel in [`StreamReader::channels`] order.
+    ///
+    /// `None` at the end, after an error, or while the block is not ready, which
+    /// [`StreamReader::stalled`] tells apart; reading again after a stall retries it.
     pub fn read(&mut self) -> Option<&[i16]> {
+        self.stalled = false;
         if self.error.is_some() {
             return None;
         }
@@ -331,12 +556,9 @@ impl StreamReader {
             if self.loop_limit.is_some_and(|n| self.passes >= n) {
                 return None;
             }
-            let passes = self.passes;
-            self.seek(info.loop_start);
-            self.passes = passes;
-            if self.error.is_some() {
-                return None;
-            }
+            // The loop start block is loaded afresh from its seek entry below.
+            self.pos = info.loop_start;
+            self.block = None;
         }
         let bs = info.block_samples;
         let block = self.pos / bs;
@@ -427,6 +649,7 @@ pub(crate) struct StreamVoice {
     s0: Vec<f32>,
     s1: Vec<f32>,
     valid: [bool; 2],
+    pending: bool,
     gains: Vec<(f32, f32)>,
     mix: SoundMix,
 }
@@ -478,6 +701,7 @@ impl StreamVoice {
             s0: vec![0.0; n],
             s1: vec![0.0; n],
             valid: [false; 2],
+            pending: false,
             gains: vec![(0.0, 0.0); n],
             mix: SoundMix::default(),
         };
@@ -485,10 +709,30 @@ impl StreamVoice {
         Ok(voice)
     }
 
+    /// Fetches the first two frames from the reader's position.
     fn restart(&mut self) {
-        self.valid[0] = fetch(&mut self.reader, &mut self.s0);
-        self.valid[1] = fetch(&mut self.reader, &mut self.s1);
-        self.phase = 0.0;
+        self.valid = [true; 2];
+        self.pending = false;
+        self.phase = 2.0;
+        self.pull();
+    }
+
+    /// Fetches frames until the phase is inside the current pair; false if the reader stalled.
+    fn pull(&mut self) -> bool {
+        while self.phase >= 1.0 {
+            if !self.pending {
+                core::mem::swap(&mut self.s0, &mut self.s1);
+                self.valid[0] = self.valid[1];
+                self.pending = true;
+            }
+            match fetch(&mut self.reader, &mut self.s1) {
+                Fetch::Stalled => return false,
+                f => self.valid[1] = f == Fetch::Frame,
+            }
+            self.pending = false;
+            self.phase -= 1.0;
+        }
+        true
     }
 
     /// The reader, for its position and errors.
@@ -547,16 +791,11 @@ impl StreamVoice {
         !self.valid[0]
     }
 
-    /// Adds the stream into interleaved stereo `out`.
+    /// Adds the stream into interleaved stereo `out`; a block not ready leaves the rest of `out` silent.
     pub(crate) fn render(&mut self, out: &mut [f32]) {
+        self.reader.poll();
         for frame in out.chunks_exact_mut(2) {
-            while self.phase >= 1.0 {
-                core::mem::swap(&mut self.s0, &mut self.s1);
-                self.valid[0] = self.valid[1];
-                self.valid[1] = fetch(&mut self.reader, &mut self.s1);
-                self.phase -= 1.0;
-            }
-            if !self.valid[0] {
+            if !self.pull() || !self.valid[0] {
                 return;
             }
             let t = self.phase as f32;
@@ -570,18 +809,24 @@ impl StreamVoice {
     }
 }
 
-/// Reads the next frame into `out` as floats; returns false at the end, leaving silence.
-fn fetch(reader: &mut StreamReader, out: &mut [f32]) -> bool {
-    match reader.read() {
-        Some(f) => {
-            for (o, &s) in out.iter_mut().zip(f) {
-                *o = f32::from(s) / 32768.0;
-            }
-            true
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fetch {
+    Frame,
+    End,
+    Stalled,
+}
+
+/// Reads the next frame into `out` as floats; at the end `out` is left silent, and on a stall untouched.
+fn fetch(reader: &mut StreamReader, out: &mut [f32]) -> Fetch {
+    if let Some(f) = reader.read() {
+        for (o, &s) in out.iter_mut().zip(f) {
+            *o = f32::from(s) / 32768.0;
         }
-        None => {
-            out.fill(0.0);
-            false
-        }
+        Fetch::Frame
+    } else if reader.stalled() {
+        Fetch::Stalled
+    } else {
+        out.fill(0.0);
+        Fetch::End
     }
 }

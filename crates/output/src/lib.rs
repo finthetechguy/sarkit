@@ -347,4 +347,9 @@ impl sarkit_engine::FileSource for DirSource {
         }
         Ok(n)
     }
+
+    fn open(&mut self, _path: &str) -> Option<Box<dyn sarkit_engine::FileSource>> {
+        // Each read opens the file anew, so a copy reads it just as well.
+        Some(Box::new(self.clone()))
+    }
 }

@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sarkit_engine::{
-    Engine, EngineConfig, MasterMode, MemorySource, MemoryStream, PlayOptions, Quality,
+    Engine, EngineConfig, FileStream, MasterMode, MemorySource, MemoryStream, PlayOptions, Quality,
 };
 use sarkit_format::common::OptionParams;
 use sarkit_format::sar::info::{FileInfo, FileLocation, SoundDetail, WaveSoundInfo};
@@ -96,6 +96,7 @@ fn archive() -> (SoundArchive, MemorySource) {
         SoundArchive::from_parts(ar.header().clone(), ar.strg().cloned(), info, files).unwrap();
     let mut source = MemorySource::new();
     source.insert("wsd/sine.bcwsd", fixture("sine.bcwsd"));
+    source.insert("strm/sine.bcstm", fixture("sine.bcstm"));
     (ar, source)
 }
 
@@ -106,6 +107,7 @@ fn check(quality: Quality, master: Option<MasterMode>) {
         ..EngineConfig::with_quality(quality)
     };
     let mut e = Engine::new(ar, config);
+    let read_ahead = FileStream::open(Box::new(source.clone()), "strm/sine.bcstm").unwrap();
     e.set_file_source(Box::new(source));
     let seq = e.play(0).unwrap();
     let wave = e.play(1).unwrap();
@@ -115,6 +117,11 @@ fn check(quality: Quality, master: Option<MasterMode>) {
         .unwrap();
     e.set_pitch(stream, 1.3);
     e.fade_out(stream, 2000);
+    // Read block by block through the file source, a block ahead.
+    let file_stream = e
+        .play_stream(Box::new(read_ahead), PlayOptions::default())
+        .unwrap();
+    e.set_pitch(file_stream, 0.7);
     // Odd block sizes cross ticks, fade steps and stream blocks at many places.
     let mut out = vec![0.0f32; 2 * 331];
     for _ in 0..20 {
@@ -125,7 +132,7 @@ fn check(quality: Quality, master: Option<MasterMode>) {
             e.render(&mut out);
         }
     });
-    for h in [seq, wave, stream] {
+    for h in [seq, wave, stream, file_stream] {
         assert!(e.is_active(h), "{quality:?}: {h:?} ended too soon");
     }
     assert!(out.iter().any(|&s| s != 0.0));
