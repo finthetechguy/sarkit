@@ -277,7 +277,7 @@ pub fn render_sound_with(
     let mut out = Vec::new();
     let mut total = 0;
     while total < max {
-        let n = engine.advance();
+        let n = engine.advance().min(max - total);
         if !engine.is_active(handle) {
             break;
         }

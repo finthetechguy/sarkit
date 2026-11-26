@@ -50,6 +50,11 @@ fn render(mixer: &mut Mixer, bank: &ResolvedBank, frames: usize) -> Vec<f32> {
     out
 }
 
+/// Where sound frame `k` starts at 48 kHz: frames are 160 samples at the DSP's 32728.5 Hz.
+fn frame_start(k: usize) -> usize {
+    k * 48000 * 320 / 65457
+}
+
 #[test]
 fn one_shot_voice_ends_with_its_sample() {
     let bank = bank(false);
@@ -122,7 +127,8 @@ fn pan_and_gain_controls() {
     let out = render(&mut mixer, &bank, 4800);
     assert!(out.chunks(2).all(|f| f[1] == 0.0));
     let peak = out.chunks(2).map(|f| f[0].abs()).fold(0.0, f32::max);
-    assert!(peak > 0.1 && peak <= 0.125, "{peak}");
+    // The gain ramps in float steps, which can overshoot by a rounding error.
+    assert!(peak > 0.1 && peak <= 0.125 + 1e-6, "{peak}");
 }
 
 /// A held note a fifth above the root of a noisy looped wave, read with `mode` from a region whose interpolation byte is `interpolation`.
@@ -175,8 +181,8 @@ fn lfo_waits_for_its_delay() {
         delay_ms: 100,
         ..tremolo
     });
-    // Still for the first 100 ms, then the tremolo moves the level.
-    let split = 4800 * 2;
+    // Still for the first 100 ms, which is 20 frames of a nominal 5 ms, then the tremolo moves the level.
+    let split = frame_start(20) * 2;
     assert_eq!(delayed[..split], plain[..split]);
     assert_ne!(delayed[split..], plain[split..]);
     assert_ne!(held(tremolo)[..split], plain[..split]);
@@ -371,16 +377,17 @@ fn an_instant_release_fades_over_one_frame() {
         .release = 127;
     let mut mixer = Mixer::new(48000, 4);
     play(&mut mixer, &bank, &note(0, 60, 0));
-    render(&mut mixer, &bank, 4800);
+    render(&mut mixer, &bank, frame_start(20));
     mixer.note_off(0, 60);
-    // The 240-sample frame after note-off falls steadily to silence instead of stopping at full level.
-    let out = render(&mut mixer, &bank, 240);
+    // The frame after note-off falls steadily to silence instead of stopping at full level.
+    let len = frame_start(21) - frame_start(20);
+    let out = render(&mut mixer, &bank, len);
     let left: Vec<f32> = out.chunks(2).map(|f| f[0].abs()).collect();
     assert!(
-        left[0] > 0.1 && left[239] < left[0] / 50.0,
+        left[0] > 0.1 && left[len - 1] < left[0] / 50.0,
         "{} {}",
         left[0],
-        left[239]
+        left[len - 1]
     );
     assert!(left.windows(2).all(|w| w[1] <= w[0] + 1e-6));
     render(&mut mixer, &bank, 240);

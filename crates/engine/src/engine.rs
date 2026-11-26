@@ -25,6 +25,12 @@ use crate::wave::WavePlayer;
 /// Default number of sounds that can play at once.
 pub const DEFAULT_SOUNDS: usize = 16;
 
+/// Real length of one sound frame in milliseconds: 160 samples at the DSP's 32728.5 Hz.
+const FRAME_MS_REAL: f64 = 160_000.0 / 32_728.5;
+
+/// The most ticks one sequence plays in one sound frame.
+const MAX_TICKS_PER_FRAME: u32 = 768;
+
 /// Settings of an [`Engine`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EngineConfig {
@@ -178,7 +184,6 @@ struct Fade {
     value: f32,
     step: f32,
     frames_left: u32,
-    clock: usize,
     stop_at_end: bool,
 }
 
@@ -187,7 +192,6 @@ impl Fade {
         value: 1.0,
         step: 0.0,
         frames_left: 0,
-        clock: 0,
         stop_at_end: false,
     };
 
@@ -195,7 +199,6 @@ impl Fade {
         let frames = (ms / 5).max(1);
         self.step = (target - self.value) / frames as f32;
         self.frames_left = frames;
-        self.clock = 0;
         self.stop_at_end = stop_at_end;
     }
 }
@@ -214,8 +217,8 @@ enum Body {
 struct Active {
     body: Body,
     paused: bool,
-    countdown: usize,
-    accum: f64,
+    /// How far into the next tick the sequence is, as a fraction of a tick.
+    tick_phase: f64,
     started: bool,
     last_any: bool,
     idle: u32,
@@ -238,8 +241,7 @@ impl Active {
         Self {
             body,
             paused: false,
-            countdown: 0,
-            accum: 0.0,
+            tick_phase: 0.0,
             started: false,
             last_any: false,
             idle: 0,
@@ -324,6 +326,8 @@ pub struct Engine<A = SoundArchive> {
     player_limits: Vec<Option<u32>>,
     /// Clock that orders sound starts and priority changes.
     clock: u64,
+    /// The last sound frame whose ticks, note starts and fade steps have run.
+    frame_done: Option<u64>,
 }
 
 /// The engine's file source, shown by [`fmt::Debug`] only as present or not.
@@ -364,6 +368,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             master: Master::default(),
             player_limits: Vec::new(),
             clock: 0,
+            frame_done: None,
         }
     }
 
@@ -931,11 +936,18 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         }
     }
 
-    /// Plays every tick that is due and returns the frames until the next tick or fade step.
+    /// At the start of each sound frame, plays the ticks, note starts and fade steps it holds; returns the output frames
+    /// until the next sound frame starts.
+    ///
+    /// Like the console, every tick due within a sound frame runs at the frame's start.
     pub(crate) fn advance(&mut self) -> usize {
-        let rate = f64::from(self.config.sample_rate);
-        let frame_len = self.mixer.frame_len().max(1);
-        let mut next = usize::MAX;
+        let Some(frame) = self.mixer.frame_starting() else {
+            return self.mixer.frame_left();
+        };
+        if self.frame_done == Some(frame) {
+            return self.mixer.frame_left();
+        }
+        self.frame_done = Some(frame);
         for i in 0..self.slots.len() {
             let Some(a) = self.slots[i].sound.as_mut() else {
                 continue;
@@ -945,50 +957,51 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             }
             let mut ended = false;
             match &mut a.body {
-                Body::Stream(v) => {
-                    ended = v.ended();
-                    // Streams and wave sounds are checked once per frame so they end on time.
-                    a.countdown = frame_len;
-                }
+                Body::Stream(v) => ended = v.ended(),
                 Body::Wave(w) => {
                     self.mixer.set_owner(i);
                     w.step(&mut self.mixer);
                     self.peak_voices = self.peak_voices.max(self.mixer.active_voices());
                     ended = w.all_started() && self.mixer.owner_voices(i) == 0;
-                    a.countdown = w.frames_to_next().min(frame_len);
                 }
                 Body::Seq(seq) => {
-                    while a.countdown == 0 {
-                        if a.started {
-                            if !a.last_any && self.mixer.owner_voices(i) == 0 {
-                                a.idle += 1;
-                                if a.idle > 4 {
-                                    ended = true;
-                                    break;
+                    // Ticks per millisecond; a tempo of 0 stops the sequence.
+                    let rate = f64::from(seq.tempo().clamp(0, 1023))
+                        * f64::from(seq.timebase())
+                        * a.tempo_ratio
+                        / 60_000.0;
+                    if rate > 0.0 {
+                        let per_tick = 1.0 / rate;
+                        let mut due = a.tick_phase * per_tick;
+                        let mut ticks = 0;
+                        while due < FRAME_MS_REAL && ticks < MAX_TICKS_PER_FRAME {
+                            if a.started {
+                                if !a.last_any && self.mixer.owner_voices(i) == 0 {
+                                    a.idle += 1;
+                                    if a.idle > 4 {
+                                        ended = true;
+                                        break;
+                                    }
+                                } else {
+                                    a.idle = 0;
                                 }
-                            } else {
-                                a.idle = 0;
                             }
+                            self.mixer.set_owner(i);
+                            *seq.globals_mut() = self.globals;
+                            a.last_any = seq.tick(&mut self.mixer);
+                            self.globals = *seq.globals();
+                            a.started = true;
+                            self.peak_voices = self.peak_voices.max(self.mixer.active_voices());
+                            due += per_tick;
+                            ticks += 1;
                         }
-                        self.mixer.set_owner(i);
-                        *seq.globals_mut() = self.globals;
-                        a.last_any = seq.tick(&mut self.mixer);
-                        self.globals = *seq.globals();
-                        a.started = true;
-                        self.peak_voices = self.peak_voices.max(self.mixer.active_voices());
-                        // A tempo of 0 counts as 1 so a tick never lasts forever.
-                        let bpm = f64::from(seq.tempo()).max(1.0);
-                        a.accum += rate * 60.0 / (bpm * f64::from(seq.timebase()) * a.tempo_ratio);
-                        let n = a.accum as usize;
-                        a.accum -= n as f64;
-                        a.countdown = n;
+                        a.tick_phase = ((due - FRAME_MS_REAL) / per_tick).max(0.0);
                     }
                 }
             }
-            if !ended && a.fade.frames_left > 0 && a.fade.clock == 0 {
+            if !ended && a.fade.frames_left > 0 {
                 a.fade.value += a.fade.step;
                 a.fade.frames_left -= 1;
-                a.fade.clock = frame_len;
                 if a.fade.frames_left == 0 {
                     a.fade.value = if a.fade.step < 0.0 { 0.0 } else { 1.0 };
                     ended = a.fade.stop_at_end;
@@ -997,17 +1010,12 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             }
             if ended {
                 self.end(i);
-                continue;
-            }
-            next = next.min(a.countdown);
-            if a.fade.frames_left > 0 {
-                next = next.min(a.fade.clock);
             }
         }
-        next
+        self.mixer.frame_left()
     }
 
-    /// Mixes `out` without running ticks; `out` must not reach past the next tick.
+    /// Mixes `out` without running ticks; `out` must not reach past the start of the next sound frame.
     pub(crate) fn mix(&mut self, out: &mut [f32]) {
         let n = out.len() / 2;
         for a in self.slots.iter_mut().filter_map(|s| s.sound.as_mut()) {
@@ -1023,8 +1031,6 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                 if let Body::Wave(w) = &mut a.body {
                     w.advance(n);
                 }
-                a.countdown = a.countdown.saturating_sub(n);
-                a.fade.clock = a.fade.clock.saturating_sub(n);
             }
         }
     }

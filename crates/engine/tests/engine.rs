@@ -176,14 +176,15 @@ fn tempo_ratio_two_halves_the_length() {
     let normal = e.play(0).unwrap();
     let fast = e.play(0).unwrap();
     e.set_tempo_ratio(fast, 2.0);
-    // 120 BPM at 48 ticks per beat is 96 ticks a second.
+    // 120 BPM at 48 ticks per beat is 96 ticks a second. The last sound frame to start within 0.5 s plays every tick
+    // due before it ends, so 0.5 s covers 49 ticks, and 97 at twice the speed.
     render(&mut e, 24000);
-    assert_eq!(e.ticks(normal), Some(48));
-    assert_eq!(e.ticks(fast), Some(96));
+    assert_eq!(e.ticks(normal), Some(49));
+    assert_eq!(e.ticks(fast), Some(97));
     // The 240-tick sequence is over for the fast copy after 1.25 s.
     render(&mut e, 72000);
     assert!(e.ticks(fast).is_none_or(|t| t >= 240));
-    assert_eq!(e.ticks(normal), Some(192));
+    assert_eq!(e.ticks(normal), Some(193));
 }
 
 #[test]

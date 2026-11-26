@@ -21,12 +21,12 @@ fn master_modes_match_reference() {
     let ar = SoundArchive::from_bytes(&std::fs::read(dir.join("mset.bcsar")).unwrap()).unwrap();
     let (index, _) = ar.sound_by_name("BGM_CTR_MSET").unwrap();
     let cases = [
-        (MasterMode::Limit, 1.1, 0x07b0_fc07_2477_5527),
-        (MasterMode::Limit, 8.0, 0x3b10_aa16_2504_b895),
-        (MasterMode::Hard, 1.1, 0x07b0_fc07_2477_5527),
-        (MasterMode::Hard, 8.0, 0x935b_eea4_3138_c325),
-        (MasterMode::Tanh, 1.1, 0x026f_d894_8c8f_9c45),
-        (MasterMode::Tanh, 8.0, 0x66c9_7b02_9e2d_1d59),
+        (MasterMode::Limit, 1.1, 0x3560_abe6_dad8_b287),
+        (MasterMode::Limit, 8.0, 0x17a7_5e1c_65e6_e872),
+        (MasterMode::Hard, 1.1, 0x3560_abe6_dad8_b287),
+        (MasterMode::Hard, 8.0, 0x9449_17ec_7e86_9904),
+        (MasterMode::Tanh, 1.1, 0x50b1_ebd9_3407_74a5),
+        (MasterMode::Tanh, 8.0, 0x27e1_13c2_0708_5bd7),
     ];
     let mut failed = Vec::new();
     for (master, gain, want) in cases {
@@ -59,7 +59,7 @@ fn test_note_matches_reference() {
     let bank = sarkit_engine::render::sound_bank(&ar, index, options.banks).unwrap();
     let out = sarkit_engine::render_test_note(&bank, 2, 60, &options).unwrap();
     // The note stays below the limiter threshold, so the output is the plain mix.
-    assert_eq!(hash(&out), 0xcd2d_47dd_0c82_ef61);
+    assert_eq!(hash(&out), 0x7947_2f8c_1049_088d);
     assert!(sarkit_engine::render_test_note(&bank, 0, 60, &options).is_none());
 }
 

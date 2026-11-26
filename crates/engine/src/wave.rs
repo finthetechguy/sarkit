@@ -205,22 +205,6 @@ impl WavePlayer {
         self.events.iter().all(|e| e.started)
     }
 
-    /// Frames until the next note starts or ends, or `usize::MAX` if none is due.
-    pub(crate) fn frames_to_next(&self) -> usize {
-        let next = self
-            .events
-            .iter()
-            .filter_map(|e| match (e.started, e.released, e.end) {
-                (false, _, _) => Some(e.start),
-                (true, false, Some(end)) => Some(end),
-                _ => None,
-            })
-            .min();
-        next.map_or(usize::MAX, |t| {
-            usize::try_from(t.saturating_sub(self.clock)).unwrap_or(usize::MAX)
-        })
-    }
-
     /// Moves the clock on by `frames`.
     pub(crate) fn advance(&mut self, frames: usize) {
         self.clock += frames as u64;

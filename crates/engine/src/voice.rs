@@ -2,7 +2,7 @@
 
 use crate::bank::{DecodedWave, Region};
 use crate::biquad::Biquad;
-use crate::envelope::{Envelope, EnvelopeParams, Phase, db_to_linear};
+use crate::envelope::{Envelope, EnvelopeParams, FRAME_MS, Phase, db_to_linear};
 use crate::lowpass::Lowpass;
 use crate::math;
 use crate::mixer::SoundMix;
@@ -385,12 +385,12 @@ impl Voice {
         self.lowpass.set(c.lowpass);
     }
 
-    /// Advances the LFO and the glide by one frame.
-    fn modulate(&mut self, frame_len: i32, sample_rate: u32) {
+    /// Advances the LFO and the glide by one frame, which counts as 5 ms whatever its real length.
+    fn modulate(&mut self) {
         self.lfo_step_mul = 1.0;
         self.lfo_gain_mul = 1.0;
         let lfo = self.lfo;
-        let mut dt = frame_len as f32 / sample_rate as f32;
+        let mut dt = FRAME_MS as f32 / 1000.0;
         let delay = lfo.delay_ms as f32 / 1000.0;
         if self.lfo_waited < delay {
             // The delay counts from the note's start; what is left of the frame after it moves the LFO.
@@ -474,7 +474,7 @@ impl Voice {
         wave: &DecodedWave,
         resampler: &Resampler,
         mode: Interpolation,
-        frame_len: i32,
+        frame_left: i32,
         sample_rate: u32,
         out: &mut [f32],
     ) -> bool {
@@ -490,16 +490,17 @@ impl Voice {
             mode
         };
         self.lowpass.prepare(sample_rate);
-        for frame in out.chunks_exact_mut(2) {
+        for (i, frame) in out.chunks_exact_mut(2).enumerate() {
             if self.frame_left <= 0 {
                 if !self.env.step() {
                     return false;
                 }
-                self.modulate(frame_len, sample_rate);
-                // The gain ramps linearly to the new level over one frame.
+                self.modulate();
+                // The gain ramps linearly to the new level until the next frame starts.
+                let left = (frame_left - i as i32).max(1);
                 let target = db_to_linear(self.env.value()) * self.lfo_gain_mul;
-                self.gain_step = (target - self.cur_gain) / frame_len as f32;
-                self.frame_left = frame_len;
+                self.gain_step = (target - self.cur_gain) / left as f32;
+                self.frame_left = left;
             }
             let idx = self.pos as usize;
             let frac = (self.pos - idx as f64) as f32;

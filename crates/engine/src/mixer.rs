@@ -60,7 +60,10 @@ pub enum Allocation {
 #[derive(Debug, Clone)]
 pub struct Mixer {
     sample_rate: u32,
-    frame_len: i32,
+    /// Output frames mixed so far.
+    pos: u64,
+    /// Index of the sound frame `pos` is in.
+    frame: u64,
     master_gain: f32,
     interpolation: Interpolation,
     resampler: Resampler,
@@ -77,7 +80,8 @@ impl Mixer {
     pub fn new(sample_rate: u32, voices: usize) -> Self {
         Self {
             sample_rate,
-            frame_len: (sample_rate / 200) as i32,
+            pos: 0,
+            frame: 0,
             master_gain: DEFAULT_MASTER_GAIN,
             interpolation: Interpolation::default(),
             resampler: Resampler::new(),
@@ -111,9 +115,29 @@ impl Mixer {
         self.owner = owner;
     }
 
-    /// Five milliseconds in output frames.
-    pub(crate) fn frame_len(&self) -> usize {
-        self.frame_len as usize
+    /// Output position where sound frame `k` starts.
+    ///
+    /// A sound frame is one DSP frame of the console: 160 samples at 32728.5 Hz, about 4.889 ms.
+    fn frame_start(&self, k: u64) -> u64 {
+        let k = u128::from(k);
+        (k * u128::from(self.sample_rate) * 320 / 65457) as u64
+    }
+
+    /// Output frames left until the next sound frame starts.
+    pub(crate) fn frame_left(&self) -> usize {
+        (self.frame_start(self.frame + 1) - self.pos) as usize
+    }
+
+    /// The index of the sound frame being mixed, if mixing is at its very start.
+    pub(crate) fn frame_starting(&self) -> Option<u64> {
+        (self.pos == self.frame_start(self.frame)).then_some(self.frame)
+    }
+
+    fn move_on(&mut self, n: usize) {
+        self.pos += n as u64;
+        while self.pos >= self.frame_start(self.frame + 1) {
+            self.frame += 1;
+        }
     }
 
     /// Sets the mix of sound `owner` and applies it to the sound's voices.
@@ -350,26 +374,35 @@ impl Mixer {
         banks: impl Fn(usize) -> Option<&'a ResolvedBank>,
         out: &mut [f32],
     ) {
-        for slot in &mut self.voices {
-            let Some(v) = slot else { continue };
-            if self.mixes[v.owner].paused {
-                continue;
+        let mut start = 0;
+        while start < out.len() {
+            // Each piece stays inside one sound frame, so voices step on the shared frame boundaries.
+            let left = self.frame_left();
+            let n = left.min((out.len() - start) / 2);
+            let piece = &mut out[start..start + n * 2];
+            for slot in &mut self.voices {
+                let Some(v) = slot else { continue };
+                if self.mixes[v.owner].paused {
+                    continue;
+                }
+                let alive = banks(v.owner)
+                    .and_then(|b| b.wave(v.wave))
+                    .is_some_and(|wave| {
+                        v.render(
+                            wave,
+                            &self.resampler,
+                            self.interpolation,
+                            left as i32,
+                            self.sample_rate,
+                            piece,
+                        )
+                    });
+                if !alive {
+                    *slot = None;
+                }
             }
-            let alive = banks(v.owner)
-                .and_then(|b| b.wave(v.wave))
-                .is_some_and(|wave| {
-                    v.render(
-                        wave,
-                        &self.resampler,
-                        self.interpolation,
-                        self.frame_len,
-                        self.sample_rate,
-                        out,
-                    )
-                });
-            if !alive {
-                *slot = None;
-            }
+            self.move_on(n);
+            start += n * 2;
         }
         for s in out {
             *s *= self.master_gain;
