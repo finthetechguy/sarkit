@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod bank;
 mod census;
 mod compile;
 mod decode;
@@ -67,6 +68,16 @@ enum Cmd {
         /// Print the whole sequence file of the sound, with every label.
         #[arg(long)]
         whole: bool,
+    },
+    /// Write a `.bcbnk` file as TOML text, or TOML text as a `.bcbnk` file, picked by the output name.
+    ///
+    /// The text keeps every field, so a bank written as text and back gives the same bytes.
+    Bank {
+        /// The `.bcbnk` or `.toml` file.
+        file: PathBuf,
+        /// `.toml` or `.bcbnk` file to write.
+        #[arg(short, long)]
+        out: PathBuf,
     },
     /// Compile a MIDI file into a `.bcseq` file, as SoundMaker converts MIDI files.
     ///
@@ -235,6 +246,10 @@ fn run(cli: Cli) -> Result<(), String> {
         emit(&disasm::run(archive, sound.as_deref(), *from, *whole)?);
         return Ok(());
     }
+    if let Cmd::Bank { file, out } = &cli.command {
+        emit(&bank::run(file, out)?);
+        return Ok(());
+    }
     if let Cmd::Compile { file, out, options } = &cli.command {
         emit(&compile::run(file, out, options)?);
         return Ok(());
@@ -342,6 +357,7 @@ fn run(cli: Cli) -> Result<(), String> {
         | Cmd::Disasm { .. }
         | Cmd::Asm { .. }
         | Cmd::Compile { .. }
+        | Cmd::Bank { .. }
         | Cmd::Decode { .. }
         | Cmd::Encode { .. }
         | Cmd::Census { .. }
@@ -362,6 +378,7 @@ fn run(cli: Cli) -> Result<(), String> {
         | Cmd::Disasm { .. }
         | Cmd::Asm { .. }
         | Cmd::Compile { .. }
+        | Cmd::Bank { .. }
         | Cmd::Decode { .. }
         | Cmd::Encode { .. }
         | Cmd::Census { .. }

@@ -16,6 +16,8 @@ midly = { version = "0.5", default-features = false, features = ["std"] }
 sarkit-codec.workspace = true
 sarkit-engine.workspace = true
 sarkit-format.workspace = true
+serde = { version = "1", features = ["derive"] }
+toml = "1"
 
 [dev-dependencies]
 sarkit-testkit.workspace = true

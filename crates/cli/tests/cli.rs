@@ -225,6 +225,50 @@ fn compile_midi() {
 }
 
 #[test]
+fn bank_as_toml_and_back() {
+    let path = fixture();
+    let path = path.to_str().unwrap();
+    let dir = temp_wav("bank");
+    let (ok, _, err) = run(&["extract", path, "-o", dir.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let original = dir.join("BANK_SINE.bcbnk");
+    let (text, built) = (dir.join("sine.toml"), dir.join("sine.bcbnk"));
+    let (ok, out, err) = run(&[
+        "bank",
+        original.to_str().unwrap(),
+        "-o",
+        text.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    assert!(out.contains(" bytes, 1 instrument, 2 waves\n"), "{out}");
+    assert!(
+        std::fs::read_to_string(&text)
+            .unwrap()
+            .contains("[[instruments]]")
+    );
+    let (ok, _, err) = run(&[
+        "bank",
+        text.to_str().unwrap(),
+        "-o",
+        built.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    assert_eq!(
+        std::fs::read(&built).unwrap(),
+        std::fs::read(&original).unwrap()
+    );
+
+    std::fs::write(&text, "programs = 1\n").unwrap();
+    let (ok, _, err) = run(&[
+        "bank",
+        text.to_str().unwrap(),
+        "-o",
+        built.to_str().unwrap(),
+    ]);
+    assert!(!ok && err.contains("missing field `file`"), "{err}");
+}
+
+#[test]
 fn census() {
     let dir = fixture().parent().unwrap().to_path_buf();
     let v = json(&["census", "--json", dir.to_str().unwrap()]);
