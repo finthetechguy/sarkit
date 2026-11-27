@@ -501,12 +501,18 @@ impl StreamReader {
             (info.block_size, info.block_samples)
         };
         let (bytes, samples) = (bytes as usize, (samples as usize).min(self.pcm[0].len()));
-        if bytes * self.channels.len() > self.raw.len() {
+        // A last block may end part way through a DSP frame, so the rest of that frame reads as zero.
+        let chunk = match self.decoders[0] {
+            Decoder::Dsp(_) => bytes.max(sarkit_codec::dsp::frame_bytes(samples)),
+            _ => bytes,
+        };
+        if chunk * self.channels.len() > self.raw.len() {
             self.error = Some(FileError::Failed);
             return Err(());
         }
         // Every channel is read before any is decoded, so a block not ready leaves the decoders as they were.
-        for (raw, &c) in self.raw.chunks_exact_mut(bytes.max(1)).zip(&self.channels) {
+        for (raw, &c) in self.raw.chunks_exact_mut(chunk.max(1)).zip(&self.channels) {
+            raw[bytes..].fill(0);
             match self.source.read_block(block, c, &mut raw[..bytes]) {
                 Ok(_) => {}
                 Err(FileError::NotReady) => {
@@ -520,7 +526,7 @@ impl StreamReader {
             }
         }
         for i in 0..self.channels.len() {
-            let raw = &self.raw[i * bytes..(i + 1) * bytes];
+            let raw = &self.raw[i * chunk..(i + 1) * chunk];
             let out = &mut self.pcm[i][..samples];
             let ok = match &mut self.decoders[i] {
                 Decoder::Dsp(d) => d.decode_into(raw, 0, out).is_ok(),

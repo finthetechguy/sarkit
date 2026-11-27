@@ -314,3 +314,28 @@ fn built_dsp_stream_loops_seamlessly() {
         assert_eq!(v, expected(&r, &s, 0, k as u32), "sample {k}");
     }
 }
+
+#[test]
+fn last_block_may_end_mid_frame() {
+    use sarkit_format::stm::StreamSpec;
+    use sarkit_format::wav::Codec;
+    let a = tone(14336 + 1003);
+    let s = Stream::build(&StreamSpec::new(vec![&a], Codec::DspAdpcm, 32000)).unwrap();
+    let s = Stream::from_bytes(&s.to_bytes().unwrap()).unwrap();
+    // 1003 samples are 71 frames and 9 samples, which end 5 bytes into the last frame.
+    assert_eq!(s.info.last_block_size, 71 * 8 + 6);
+    let AdpcmInfo::Dsp(d) = &s.channels[0] else {
+        panic!("not DSP");
+    };
+    let mut data: Vec<u8> = (0..2)
+        .flat_map(|b| s.block(b, 0).unwrap().to_vec())
+        .collect();
+    data.resize(sarkit_codec::dsp::frame_bytes(a.len()), 0);
+    let want = DspDecoder::new(d.coefficients, DspHistory::default())
+        .decode(&data, a.len())
+        .unwrap();
+    let mut reader = StreamReader::new(Box::new(MemoryStream::new(s)), &[0]).unwrap();
+    assert_eq!(read(&mut reader, a.len()), want);
+    assert!(reader.next().is_none());
+    assert!(reader.error().is_none());
+}
