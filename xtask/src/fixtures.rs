@@ -15,8 +15,8 @@ use sarkit_format::sar::info::{
     BankInfo, FileInfo, FileLocation, Info, SequenceSoundInfo, SimpleInfo, SoundDetail, SoundInfo,
 };
 use sarkit_format::seq::{Arg, Command, Event, Label, TimeMode, encode};
-use sarkit_format::stm::{SeekEntry, StreamInfo, Track as StreamTrack};
-use sarkit_format::wav::{AdpcmInfo, Codec, DspAdpcmInfo, WaveSpec};
+use sarkit_format::stm::{StreamSpec, Track as StreamTrack};
+use sarkit_format::wav::{Codec, WaveSpec};
 use sarkit_format::wsd::{
     NoteEvent, NoteInfo, Sends, Track as WsdTrack, WaveSound, WaveSoundInfo, sound_bit,
 };
@@ -24,8 +24,6 @@ use sarkit_format::{
     Endian, FileHeader, Flavor, Group, ItemId, Sequence, SizedReference, SoundArchive, Stream,
     Strg, Wave, WaveArchive, WaveSoundSet, Writer,
 };
-
-use sarkit_codec::{DspDecoder, DspHistory};
 
 use crate::sha256::hex_digest;
 
@@ -159,95 +157,22 @@ fn sine_dsp() -> Result<Vec<u8>, String> {
     sine_wave(Codec::DspAdpcm)
 }
 
-/// DSP data for the sine up to the loop end, its ADPCM info and the decoded samples.
-fn sine_dsp_parts() -> Result<(Vec<u8>, DspAdpcmInfo, Vec<i16>), String> {
-    let wave = Wave::from_bytes(&sine_dsp()?).map_err(err)?;
-    let AdpcmInfo::Dsp(info) = wave.channels[0].adpcm else {
-        return Err("the DSP wave has no DSP-ADPCM info".into());
-    };
-    let bytes = wave
-        .samples(0)
-        .ok_or("the DSP wave has no samples")?
-        .to_vec();
-    let history = DspHistory {
-        history1: info.context.history1,
-        history2: info.context.history2,
-    };
-    let decoded = DspDecoder::new(info.coefficients, history)
-        .decode(&bytes, FRAMES)
-        .map_err(err)?;
-    Ok((bytes, info, decoded))
-}
-
-/// Samples in each stream block: 32 DSP frames of 14 samples.
-const STREAM_BLOCK_SAMPLES: usize = 32 * 14;
+/// Bytes per channel in each stream block: 32 DSP frames.
+const STREAM_BLOCK_BYTES: u32 = 32 * 8;
 
 /// A mono DSP stream of the sine, in four blocks with a seek table.
 fn stream() -> Result<Vec<u8>, String> {
-    let (bytes, info, decoded) = sine_dsp_parts()?;
-    let block_size = STREAM_BLOCK_SAMPLES / 14 * 8;
-    let block_count = bytes.len().div_ceil(block_size);
-    let last_size = bytes.len() - (block_count - 1) * block_size;
-    let last_samples = FRAMES - (block_count - 1) * STREAM_BLOCK_SAMPLES;
-    let mut data = vec![0; 0x18];
-    data.extend_from_slice(&bytes);
-    data.resize(
-        0x18 + (block_count - 1) * block_size + last_size.next_multiple_of(0x20),
-        0,
-    );
-    let seek = (0..block_count)
-        .map(|i| {
-            let at = i * STREAM_BLOCK_SAMPLES;
-            let h = |back: usize| at.checked_sub(back).map_or(0, |j| decoded[j]);
-            SeekEntry {
-                history1: h(1),
-                history2: h(2),
-            }
-        })
-        .collect();
-    Stream {
-        header: header(
-            b"CSTM",
-            0x0200_0000,
-            0x40,
-            &[
-                type_id::STREAM_INFO_BLOCK,
-                type_id::STREAM_SEEK_BLOCK,
-                type_id::STREAM_DATA_BLOCK,
-            ],
-        ),
-        info: StreamInfo {
-            encoding: 2,
-            loop_flag: 1,
-            channel_count: 1,
-            reserved: 0,
-            sample_rate: SAMPLE_RATE,
-            loop_start: 0,
-            loop_end: FRAMES as u32,
-            block_count: block_count as u32,
-            block_size: block_size as u32,
-            block_samples: STREAM_BLOCK_SAMPLES as u32,
-            last_block_size: last_size as u32,
-            last_block_samples: last_samples as u32,
-            last_block_padded_size: last_size.next_multiple_of(0x20) as u32,
-            seek_size: 4,
-            seek_interval: STREAM_BLOCK_SAMPLES as u32,
-            sample_offset: 0x18,
-            region: None,
-            no_tracks_type: 0,
-        },
-        tracks: Some(vec![StreamTrack {
-            volume: 127,
-            pan: 64,
-            reserved: 0,
-            channels: vec![0],
-        }]),
-        channels: vec![AdpcmInfo::Dsp(info)],
-        seek,
-        data,
-    }
-    .to_bytes()
-    .map_err(err)
+    let samples = sine();
+    let mut spec =
+        StreamSpec::new(vec![&samples], Codec::DspAdpcm, SAMPLE_RATE).looped(0, FRAMES as u32);
+    spec.block_bytes = STREAM_BLOCK_BYTES;
+    spec.tracks = Some(vec![StreamTrack {
+        volume: 127,
+        pan: 64,
+        reserved: 0,
+        channels: vec![0],
+    }]);
+    Stream::build(&spec).and_then(|s| s.to_bytes()).map_err(err)
 }
 
 /// One wave sound that plays the DSP sine from wave archive 0.
@@ -572,6 +497,28 @@ fn archive(seq: Vec<u8>, bank: Vec<u8>, warc: Vec<u8>) -> Result<Vec<u8>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sarkit_codec::{DspDecoder, DspHistory};
+    use sarkit_format::wav::{AdpcmInfo, DspAdpcmInfo};
+
+    /// DSP data for the sine up to the loop end, its ADPCM info and the decoded samples.
+    fn sine_dsp_parts() -> Result<(Vec<u8>, DspAdpcmInfo, Vec<i16>), String> {
+        let wave = Wave::from_bytes(&sine_dsp()?).map_err(err)?;
+        let AdpcmInfo::Dsp(info) = wave.channels[0].adpcm else {
+            return Err("the DSP wave has no DSP-ADPCM info".into());
+        };
+        let bytes = wave
+            .samples(0)
+            .ok_or("the DSP wave has no samples")?
+            .to_vec();
+        let history = DspHistory {
+            history1: info.context.history1,
+            history2: info.context.history2,
+        };
+        let decoded = DspDecoder::new(info.coefficients, history)
+            .decode(&bytes, FRAMES)
+            .map_err(err)?;
+        Ok((bytes, info, decoded))
+    }
 
     #[test]
     fn build_is_reproducible() {
@@ -595,7 +542,7 @@ mod tests {
             .collect();
         assert_eq!(blocks, bytes);
         for (i, entry) in stream.seek.iter().enumerate().skip(1) {
-            let at = i * STREAM_BLOCK_SAMPLES;
+            let at = i * stream.info.block_samples as usize;
             assert_eq!(
                 (entry.history1, entry.history2),
                 (decoded[at - 1], decoded[at - 2])

@@ -9,6 +9,10 @@ use crate::reader::{Endian, Reader};
 use crate::wav::{AdpcmInfo, Codec};
 use crate::writer::Writer;
 
+mod build;
+
+pub use build::{BLOCK_BYTES, StreamSpec, VERSION, block_samples};
+
 /// Reference type of the stream info.
 const STREAM_INFO: u16 = 0x4100;
 /// Reference type of a track info entry.

@@ -109,7 +109,8 @@ fn stream() {
         .flat_map(|i| stream.block(i, 0).unwrap().to_vec())
         .collect();
     assert_eq!(blocks, wave.samples(0).unwrap());
-    assert_eq!(stream.seek.len(), 4);
+    // The loop tail spills past the last block, which adds a seek entry.
+    assert_eq!(stream.seek.len(), 5);
 }
 
 #[test]

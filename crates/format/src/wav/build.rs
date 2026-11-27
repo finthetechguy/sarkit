@@ -88,6 +88,24 @@ pub fn with_loop_tail(samples: &[i16], loop_points: Option<(u32, u32)>, tail: bo
     out
 }
 
+/// Moves the loop start forward to a multiple of `align` by repeating the start of the loop
+/// after its end, so the sound plays the same; returns the samples and the new loop points.
+pub fn align_loop(samples: &[i16], start: u32, end: u32, align: u32) -> (Vec<i16>, u32, u32) {
+    let (start_at, end_at) = (start as usize, end as usize);
+    let shift = if align == 0 {
+        0
+    } else {
+        (align - start % align) % align
+    };
+    let mut out = samples[..end_at.min(samples.len())].to_vec();
+    if start_at < out.len() {
+        for i in 0..shift as usize {
+            out.push(out[start_at + i]);
+        }
+    }
+    (out, start + shift, end + shift)
+}
+
 /// Encodes one channel; `samples` already holds any loop tail.
 pub fn encode_channel(
     samples: &[i16],
@@ -322,6 +340,20 @@ mod tests {
             u16::from(wave.data[0x18 + 896 / 14 * 8])
         );
         assert_eq!(d.context.predictor_scale, u16::from(wave.data[0x18]));
+    }
+
+    #[test]
+    fn align_loop_unrolls_the_start() {
+        let a: Vec<i16> = (0..100).collect();
+        let (out, start, end) = align_loop(&a, 30, 90, 16);
+        assert_eq!((start, end), (32, 92));
+        assert_eq!(&out[..90], &a[..90]);
+        assert_eq!(&out[90..], &[30, 31]);
+        let (out, start, end) = align_loop(&a, 32, 90, 16);
+        assert_eq!((out.len(), start, end), (90, 32, 90));
+        let (out, start, end) = align_loop(&a, 10, 13, 16);
+        assert_eq!((start, end), (16, 19));
+        assert_eq!(&out[13..], &[10, 11, 12, 10, 11, 12]);
     }
 
     #[test]

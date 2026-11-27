@@ -269,3 +269,48 @@ fn archive_track_allocation_picks_the_tracks() {
         play_multi(Some(7), 0),
     );
 }
+
+/// A tone that does not repeat within the loop, so a wrong jump shows.
+fn tone(len: usize) -> Vec<i16> {
+    (0..len)
+        .map(|i| ((i * 7919 % 4001) as i32 - 2000) as i16 * 8)
+        .collect()
+}
+
+#[test]
+fn built_pcm_stream_plays_the_source_loop() {
+    use sarkit_format::stm::StreamSpec;
+    use sarkit_format::wav::Codec;
+    let (a, b) = (tone(9000), tone(9001)[1..].to_vec());
+    let spec = StreamSpec::new(vec![&a, &b], Codec::Pcm16, 32000).looped(1000, 9000);
+    let built = Stream::build(&spec).unwrap();
+    let s = Stream::from_bytes(&built.to_bytes().unwrap()).unwrap();
+    assert_eq!(s.info.loop_start % s.info.block_samples, 0);
+    let mut reader = StreamReader::new(Box::new(MemoryStream::new(s)), &[0, 1]).unwrap();
+    for p in 0..30_000usize {
+        let src = if p < 9000 {
+            p
+        } else {
+            1000 + (p - 9000) % 8000
+        };
+        let frame = reader.next().unwrap();
+        assert_eq!(frame, [a[src], b[src]], "sample {p}");
+    }
+}
+
+#[test]
+fn built_dsp_stream_loops_seamlessly() {
+    use sarkit_format::stm::StreamSpec;
+    use sarkit_format::wav::Codec;
+    let a = tone(40_000);
+    let spec = StreamSpec::new(vec![&a], Codec::DspAdpcm, 32000).looped(5000, 40_000);
+    let s = Stream::build(&spec).unwrap();
+    let s = Stream::from_bytes(&s.to_bytes().unwrap()).unwrap();
+    let r = reference(&s);
+    let len = s.info.loop_end;
+    let mut reader = StreamReader::new(Box::new(MemoryStream::new(s.clone())), &[0]).unwrap();
+    let got = read(&mut reader, 3 * len as usize);
+    for (k, &v) in got.iter().enumerate() {
+        assert_eq!(v, expected(&r, &s, 0, k as u32), "sample {k}");
+    }
+}

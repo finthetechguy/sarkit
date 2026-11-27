@@ -1,5 +1,5 @@
-//! `decode` gives the same samples as `vgmstream-cli` for the synthetic streams and waves, and for every loose
-//! corpus wave and stream. Skipped when `vgmstream-cli` is not installed.
+//! `decode` gives the same samples as `vgmstream-cli` for the synthetic streams and waves, for streams built
+//! with each PCM and DSP codec, and for every loose corpus wave and stream. Skipped when `vgmstream-cli` is not installed.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -70,6 +70,29 @@ fn compare(file: &Path, out: &Path) -> Option<Result<(), String>> {
     })
 }
 
+/// Stereo streams built with the default retail layout, written to `dir`.
+fn built_streams(dir: &Path) -> Vec<PathBuf> {
+    use sarkit_format::Stream;
+    use sarkit_format::stm::StreamSpec;
+    use sarkit_format::wav::Codec;
+    let tone = |phase: usize| -> Vec<i16> {
+        (0..50_000)
+            .map(|i| (((i + phase) * 7919 % 4001) as i32 - 2000) as i16 * 6)
+            .collect()
+    };
+    let (a, b) = (tone(0), tone(13));
+    [Codec::DspAdpcm, Codec::Pcm16, Codec::Pcm8]
+        .iter()
+        .map(|&codec| {
+            let spec = StreamSpec::new(vec![&a, &b], codec, 32728).looped(3000, 49_000);
+            let bytes = Stream::build(&spec).unwrap().to_bytes().unwrap();
+            let path = dir.join(format!("built_{codec:?}.bcstm"));
+            std::fs::write(&path, bytes).unwrap();
+            path
+        })
+        .collect()
+}
+
 #[test]
 fn decode_matches_vgmstream() {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/synthetic");
@@ -86,6 +109,7 @@ fn decode_matches_vgmstream() {
     }
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("vgmstream");
     std::fs::create_dir_all(&out).unwrap();
+    files.extend(built_streams(&out));
     let mut failures = Vec::new();
     for file in &files {
         match compare(file, &out) {
