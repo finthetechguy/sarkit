@@ -791,6 +791,8 @@ fn daw_forms(
             let options = MidiOptions {
                 note_mask: note_mask_from_track_mask(info.track_mask()),
                 name: name.clone(),
+                // Plain programs, so the MIDI file compiles back to programs the game's banks have.
+                variants: false,
                 ..MidiOptions::default()
             };
             let m = midi::export(

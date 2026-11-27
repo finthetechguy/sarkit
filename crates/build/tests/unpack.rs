@@ -256,3 +256,58 @@ fn corpus_edits_change_only_their_file() {
     assert_eq!(changed_files(&bytes, &built.archive), [warc_file]);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Renders sound `name` of `archive` for a few seconds.
+fn render(archive: &[u8], name: &str) -> Vec<f32> {
+    let archive = SoundArchive::from_bytes(archive).unwrap();
+    let items = ArchiveItems::from_archive(&archive).unwrap();
+    let i = items
+        .sounds
+        .iter()
+        .position(|s| s.name.as_deref() == Some(name))
+        .unwrap();
+    let options = sarkit_engine::render::RenderOptions {
+        seconds: 8.0,
+        ..Default::default()
+    };
+    sarkit_engine::render::render_sound(&archive, i as u32, &options)
+        .unwrap()
+        .samples
+}
+
+#[test]
+fn corpus_daw_midi_plays_like_the_original() {
+    let Some(root) = sarkit_testkit::corpus_dir() else {
+        return;
+    };
+    let path = root.join("mset.bcsar");
+    if !path.is_file() {
+        eprintln!("skipped: no mset archive");
+        return;
+    }
+    let bytes = fs::read(&path).unwrap();
+    let dir = scratch("daw");
+    let mut project = unpack_and_check(&bytes, &dir, None);
+    let seq = project
+        .sequences
+        .iter_mut()
+        .find(|s| s.name == "BGM_CTR_MSET")
+        .unwrap();
+    seq.source = "daw/BGM_CTR_MSET.mid".into();
+    seq.label = None;
+    seq.start_offset = None;
+    let built = build(&project, &dir, &Cache::none()).unwrap();
+    let (a, b) = (
+        render(&bytes, "BGM_CTR_MSET"),
+        render(&built.archive, "BGM_CTR_MSET"),
+    );
+    let energy: f64 = a.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
+    let noise: f64 = a
+        .iter()
+        .zip(&b)
+        .map(|(&x, &y)| (f64::from(x) - f64::from(y)).powi(2))
+        .sum();
+    let snr = 10.0 * (energy / noise.max(1e-12)).log10();
+    assert!(energy > 0.0 && snr > 60.0, "snr {snr:.1} dB");
+    let _ = fs::remove_dir_all(&dir);
+}
