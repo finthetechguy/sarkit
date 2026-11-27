@@ -16,6 +16,7 @@ serde = { version = "1", features = ["derive"] }
 toml = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]
+midly = { version = "0.5", default-features = false, features = ["std"] }
 sarkit-testkit.workspace = true
 
 [lints]

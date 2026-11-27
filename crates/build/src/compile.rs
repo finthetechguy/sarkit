@@ -90,7 +90,7 @@ impl WarcContent {
     }
 }
 
-fn codec(e: Encoding) -> Codec {
+pub(crate) fn codec(e: Encoding) -> Codec {
     match e {
         Encoding::Adpcm => Codec::DspAdpcm,
         Encoding::Pcm16 => Codec::Pcm16,
@@ -163,20 +163,29 @@ pub(crate) fn compile_sequence(
     base: &Path,
     cache: &Cache,
 ) -> Result<SeqFile, BuildError> {
-    let what = s.source.display().to_string();
-    let source = read(base, &s.source)?;
-    let stem = s
-        .source
+    compile_sequence_file(&s.source, s.timebase, base, cache)
+}
+
+/// Compiles a MIDI, text MML or `.bcseq` file into a sequence file.
+pub(crate) fn compile_sequence_file(
+    path: &Path,
+    timebase: u16,
+    base: &Path,
+    cache: &Cache,
+) -> Result<SeqFile, BuildError> {
+    let what = path.display().to_string();
+    let source = read(base, path)?;
+    let stem = path
         .file_stem()
         .and_then(|n| n.to_str())
         .unwrap_or("sequence")
         .to_string();
-    let (bytes, default_label) = match ext(&s.source).as_str() {
+    let (bytes, default_label) = match ext(path).as_str() {
         "mid" | "midi" | "smf" => {
-            let key = format!("smf {stem} {}", s.timebase);
+            let key = format!("smf {stem} {timebase}");
             let bytes = cache.get_or(&key, &[&source], || {
                 let mut options = smf::CompileOptions::new(&stem);
-                options.timebase = s.timebase;
+                options.timebase = timebase;
                 let compiled =
                     smf::compile(&source, &options).map_err(|e| err(format!("{what}: {e}")))?;
                 compiled
@@ -211,7 +220,7 @@ pub(crate) fn compile_sequence(
 /// The tracks a sequence allocates when it starts at `pc`, from an `alloc_track` there or just before it.
 ///
 /// Track 0 is always allocated.
-fn alloc_tracks(seq: &Sequence, pc: u32) -> u32 {
+pub(crate) fn alloc_tracks(seq: &Sequence, pc: u32) -> u32 {
     let at = |start: usize| match decode(seq.data(), start, seq.data_endian()) {
         Ok((event, next)) => match event.command {
             Command::AllocTrack(mask) => Some((u32::from(mask), next)),

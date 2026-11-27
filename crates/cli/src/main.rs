@@ -11,6 +11,7 @@ mod disasm;
 mod encode;
 mod export;
 mod extract;
+mod patch;
 mod play;
 mod render;
 mod report;
@@ -116,6 +117,18 @@ enum Cmd {
         out: PathBuf,
         #[command(flatten)]
         options: unpack::Options,
+    },
+    /// Give some sounds or banks of an archive new sources, and keep everything else as it is.
+    ///
+    /// Item IDs and names stay the same. New stream files are written next to the new archive.
+    Patch {
+        /// The `.bcsar` file.
+        archive: PathBuf,
+        /// `.bcsar` file to write.
+        #[arg(short, long)]
+        out: PathBuf,
+        #[command(flatten)]
+        options: patch::Options,
     },
     /// Compile a MIDI file into a `.bcseq` file, as SoundMaker converts MIDI files.
     ///
@@ -314,6 +327,15 @@ fn run(cli: Cli) -> Result<(), String> {
         emit(&unpack::run(archive, out, options)?);
         return Ok(());
     }
+    if let Cmd::Patch {
+        archive,
+        out,
+        options,
+    } = &cli.command
+    {
+        emit(&patch::run(archive, out, options)?);
+        return Ok(());
+    }
     if let Cmd::Compile { file, out, options } = &cli.command {
         emit(&compile::run(file, out, options)?);
         return Ok(());
@@ -422,6 +444,7 @@ fn run(cli: Cli) -> Result<(), String> {
         | Cmd::Asm { .. }
         | Cmd::Build { .. }
         | Cmd::Unpack { .. }
+        | Cmd::Patch { .. }
         | Cmd::Compile { .. }
         | Cmd::Bank { .. }
         | Cmd::Decode { .. }
@@ -445,6 +468,7 @@ fn run(cli: Cli) -> Result<(), String> {
         | Cmd::Asm { .. }
         | Cmd::Build { .. }
         | Cmd::Unpack { .. }
+        | Cmd::Patch { .. }
         | Cmd::Compile { .. }
         | Cmd::Bank { .. }
         | Cmd::Decode { .. }

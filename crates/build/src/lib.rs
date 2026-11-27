@@ -8,6 +8,7 @@ pub mod decode;
 pub mod ids;
 pub mod layout;
 pub mod manifest;
+pub mod patch;
 pub mod unpack;
 
 pub use cache::Cache;

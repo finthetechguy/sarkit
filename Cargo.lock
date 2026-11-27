@@ -833,6 +833,7 @@ dependencies = [
 name = "sarkit-build"
 version = "0.2.0"
 dependencies = [
+ "midly",
  "sarkit-convert",
  "sarkit-engine",
  "sarkit-format",

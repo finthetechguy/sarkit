@@ -1,0 +1,339 @@
+//! Patching: only the replaced files change, group copies follow, and the result plays.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use sarkit_build::patch::{Addition, PatchOptions, patch};
+use sarkit_build::unpack::{UnpackOptions, unpack};
+use sarkit_build::{BuildError, Cache};
+use sarkit_format::sar::{ArchiveFile, ArchiveItems};
+use sarkit_format::{SoundArchive, grp::Group};
+
+fn scratch(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("sarkit-patch-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn items(bytes: &[u8]) -> ArchiveItems {
+    ArchiveItems::from_archive(&SoundArchive::from_bytes(bytes).unwrap()).unwrap()
+}
+
+fn data(items: &ArchiveItems, id: usize) -> Option<&[u8]> {
+    match &items.files[id] {
+        ArchiveFile::Internal(d) | ArchiveFile::GroupOnly(d) => Some(d),
+        _ => None,
+    }
+}
+
+/// File IDs whose data differ.
+fn changed(a: &ArchiveItems, b: &ArchiveItems) -> Vec<usize> {
+    (0..a.files.len().max(b.files.len()))
+        .filter(|&i| a.files.get(i) != b.files.get(i))
+        .collect()
+}
+
+/// The archive reads and writes back to the same bytes, as items too.
+fn identity(bytes: &[u8]) {
+    let archive = SoundArchive::from_bytes(bytes).unwrap();
+    assert!(archive.to_bytes().unwrap() == bytes, "archive identity");
+    let built = items(bytes).build().unwrap().to_bytes().unwrap();
+    assert!(built == bytes, "items identity");
+}
+
+/// The peak level of sound `name` over a few seconds.
+fn peak(bytes: &[u8], name: &str) -> f32 {
+    let archive = SoundArchive::from_bytes(bytes).unwrap();
+    let i = items(bytes)
+        .sounds
+        .iter()
+        .position(|s| s.name.as_deref() == Some(name))
+        .unwrap();
+    let options = sarkit_engine::render::RenderOptions {
+        seconds: 4.0,
+        ..Default::default()
+    };
+    let out = sarkit_engine::render::render_sound(&archive, i as u32, &options).unwrap();
+    out.samples.iter().fold(0f32, |m, s| m.max(s.abs()))
+}
+
+/// Raises the first note of a MIDI file by a whole tone.
+fn edit_first_note(midi: &[u8]) -> Vec<u8> {
+    use midly::{MidiMessage, Smf, TrackEventKind};
+    let mut smf = Smf::parse(midi).unwrap();
+    let mut target = None;
+    'tracks: for track in &mut smf.tracks {
+        for e in track.iter_mut() {
+            if let TrackEventKind::Midi { channel, message } = &mut e.kind {
+                match (message, target) {
+                    (MidiMessage::NoteOn { key, vel }, None) if vel.as_int() > 0 => {
+                        target = Some((*channel, key.as_int()));
+                        *key = (key.as_int() + 2).into();
+                    }
+                    (MidiMessage::NoteOff { key, .. }, Some((c, k)))
+                    | (MidiMessage::NoteOn { key, .. }, Some((c, k)))
+                        if *channel == c && key.as_int() == k =>
+                    {
+                        *key = (k + 2).into();
+                        break 'tracks;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(target.is_some(), "a note to edit");
+    let mut out = Vec::new();
+    smf.write_std(&mut out).unwrap();
+    out
+}
+
+fn corpus_file(path: &str) -> Option<Vec<u8>> {
+    let root = sarkit_testkit::corpus_dir()?;
+    let full = root.join(path);
+    match full.is_file() {
+        true => Some(fs::read(full).unwrap()),
+        false => {
+            eprintln!("skipped: no {path}");
+            None
+        }
+    }
+}
+
+#[test]
+fn corpus_mset_bgm_from_edited_midi() {
+    let Some(bytes) = corpus_file("mset.bcsar") else {
+        return;
+    };
+    let dir = scratch("mset");
+    let unpacked = unpack(
+        &bytes,
+        &UnpackOptions {
+            daw: true,
+            external_root: None,
+        },
+    )
+    .unwrap();
+    let (_, midi) = unpacked
+        .files
+        .iter()
+        .find(|(p, _)| p == Path::new("daw/BGM_CTR_MSET.mid"))
+        .unwrap();
+    let source = dir.join("BGM_CTR_MSET.mid");
+    fs::write(&source, edit_first_note(midi)).unwrap();
+    let options = PatchOptions {
+        replace: vec![("BGM_CTR_MSET".into(), source)],
+        ..PatchOptions::default()
+    };
+    let patched = patch(&bytes, &options, &Cache::none()).unwrap();
+    let (before, after) = (items(&bytes), items(&patched.archive));
+    let i = before
+        .sounds
+        .iter()
+        .position(|s| s.name.as_deref() == Some("BGM_CTR_MSET"))
+        .unwrap();
+    let file = before.sounds[i].item.file_id as usize;
+    assert_eq!(changed(&before, &after), [file]);
+    assert_eq!(before.banks, after.banks);
+    assert_eq!(before.wave_archives, after.wave_archives);
+    assert_eq!(before.players, after.players);
+    // Only the sounds that play the replaced file change, and keep their names and IDs.
+    for (x, y) in before.sounds.iter().zip(&after.sounds) {
+        assert_eq!(x.name, y.name);
+        assert_eq!(x.item.file_id, y.item.file_id);
+        if x.item.file_id as usize != file {
+            assert_eq!(x, y);
+        }
+    }
+    assert!(
+        patched
+            .warnings
+            .iter()
+            .any(|w| w.contains("BGM_CTR_MSET_NET"))
+    );
+    identity(&patched.archive);
+    assert!(peak(&patched.archive, "BGM_CTR_MSET") > 0.01);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn corpus_group_copies_follow() {
+    let Some(bytes) = corpus_file("TetrisAxis/simple.bcsar") else {
+        return;
+    };
+    let dir = scratch("group");
+    let before = items(&bytes);
+    let i = before
+        .sounds
+        .iter()
+        .position(|s| s.name.as_deref() == Some("SEQ_MARIOKART"))
+        .unwrap();
+    let file = before.sounds[i].item.file_id;
+    let seq = sarkit_format::Sequence::from_bytes(data(&before, file as usize).unwrap()).unwrap();
+    let text = sarkit_convert::mml::listing(&seq);
+    let at = text.find("    cn").expect("a C note");
+    let edited = format!("{}    dn{}", &text[..at], &text[at + 6..]);
+    let source = dir.join("SEQ_MARIOKART.mml");
+    fs::write(&source, edited).unwrap();
+    let options = PatchOptions {
+        replace: vec![("SEQ_MARIOKART".into(), source)],
+        ..PatchOptions::default()
+    };
+    let patched = patch(&bytes, &options, &Cache::none()).unwrap();
+    let after = items(&patched.archive);
+    assert_eq!(changed(&before, &after), [file as usize]);
+    let new = data(&after, file as usize).unwrap();
+    assert!(new != data(&before, file as usize).unwrap());
+
+    // The group that embeds the file holds the new bytes.
+    let archive = SoundArchive::from_bytes(&patched.archive).unwrap();
+    let mut copies = 0;
+    for g in &after.groups {
+        let group = Group::from_bytes(archive.file_data(g.item.fields[0]).unwrap()).unwrap();
+        for e in &group.entries {
+            if e.file_id == file {
+                if let Some(d) = &e.data {
+                    assert!(d.as_slice() == new);
+                    copies += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(copies, 1);
+    identity(&patched.archive);
+    assert!(peak(&patched.archive, "SEQ_MARIOKART") > 0.01);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A WAV file of a short tone.
+fn tone(rate: u32, seconds: f32) -> Vec<u8> {
+    let n = (rate as f32 * seconds) as usize;
+    let samples: Vec<i16> = (0..n)
+        .map(|k| ((k as f32 * 440.0 * std::f32::consts::TAU / rate as f32).sin() * 12000.0) as i16)
+        .collect();
+    sarkit_convert::audio::wav_bytes(&[samples], rate, None)
+}
+
+#[test]
+fn corpus_waves_streams_banks_and_new_sounds() {
+    let Some(bytes) = corpus_file("TetrisAxis/simple.bcsar") else {
+        return;
+    };
+    let dir = scratch("kinds");
+    let wav = dir.join("tone.wav");
+    fs::write(&wav, tone(32000, 0.5)).unwrap();
+    let before = items(&bytes);
+
+    // A wave sound: only its wave archive changes.
+    let options = PatchOptions {
+        replace: vec![("SE_YOSHI".into(), wav.clone())],
+        ..PatchOptions::default()
+    };
+    let patched = patch(&bytes, &options, &Cache::none()).unwrap();
+    assert_eq!(changed(&before, &items(&patched.archive)), [12]);
+    assert!(peak(&patched.archive, "SE_YOSHI") > 0.05);
+    identity(&patched.archive);
+
+    // A stream: a new stream file, and the archive keeps its path.
+    let options = PatchOptions {
+        replace: vec![("STRM_MARIOKART".into(), wav.clone())],
+        ..PatchOptions::default()
+    };
+    let patched = patch(&bytes, &options, &Cache::none()).unwrap();
+    assert_eq!(patched.streams.len(), 1);
+    assert_eq!(patched.streams[0].0, "stream/STRM_MARIOKART.bcstm");
+    assert!(sarkit_format::Stream::from_bytes(&patched.streams[0].1).is_ok());
+    assert!(changed(&before, &items(&patched.archive)).is_empty());
+
+    // A bank from its own TOML text.
+    let bank = sarkit_format::Bank::from_bytes(data(&before, 8).unwrap()).unwrap();
+    let toml = dir.join("bank.toml");
+    fs::write(&toml, sarkit_convert::bank_toml::to_toml(&bank)).unwrap();
+    let options = PatchOptions {
+        replace: vec![("BANK_BGM".into(), toml)],
+        ..PatchOptions::default()
+    };
+    let patched = patch(&bytes, &options, &Cache::none()).unwrap();
+    assert!(patched.archive == bytes);
+
+    // A new sequence sound, loaded with the group of the sound it copies.
+    let mml = dir.join("new.mml");
+    fs::write(
+        &mml,
+        "SEQ_NEW:\n    prg 0\n    cn4 100, 96\n    wait 96\n    fin\n",
+    )
+    .unwrap();
+    let options = PatchOptions {
+        add: vec![Addition {
+            name: "SEQ_NEW".into(),
+            like: "SEQ_MARIOKART".into(),
+            source: mml,
+        }],
+        ..PatchOptions::default()
+    };
+    let patched = patch(&bytes, &options, &Cache::none()).unwrap();
+    let after = items(&patched.archive);
+    assert_eq!(after.sounds.len(), before.sounds.len() + 1);
+    assert_eq!(
+        after.sounds.last().unwrap().name.as_deref(),
+        Some("SEQ_NEW")
+    );
+    assert_eq!(before.sounds[..], after.sounds[..before.sounds.len()]);
+    let new_file = after.files.len() as u32 - 1;
+    let in_group = after.files.iter().any(|f| match f {
+        ArchiveFile::Group(g) => g.files.iter().any(|e| e.file_id == new_file && e.embedded),
+        _ => false,
+    });
+    assert!(in_group);
+    assert!(peak(&patched.archive, "SEQ_NEW") > 0.01);
+    identity(&patched.archive);
+
+    // A new stream sound gets its own stream file next to the one it copies.
+    let options = PatchOptions {
+        add: vec![Addition {
+            name: "STRM_NEW".into(),
+            like: "STRM_MARIOKART".into(),
+            source: wav.clone(),
+        }],
+        ..PatchOptions::default()
+    };
+    let patched = patch(&bytes, &options, &Cache::none()).unwrap();
+    assert_eq!(patched.streams[0].0, "stream/STRM_NEW.bcstm");
+    let after = items(&patched.archive);
+    assert_eq!(
+        after.files.last(),
+        Some(&ArchiveFile::External("stream/STRM_NEW.bcstm".into()))
+    );
+    identity(&patched.archive);
+
+    // Mistakes are reported.
+    let bad = |options: PatchOptions| -> String {
+        let e: BuildError = patch(&bytes, &options, &Cache::none()).unwrap_err();
+        e.0
+    };
+    let e = bad(PatchOptions {
+        replace: vec![("NO_SUCH".into(), wav.clone())],
+        ..PatchOptions::default()
+    });
+    assert!(e.contains("no sound or bank named `NO_SUCH`"), "{e}");
+    let e = bad(PatchOptions {
+        add: vec![Addition {
+            name: "SEQ_COIN".into(),
+            like: "SEQ_JUMP".into(),
+            source: wav.clone(),
+        }],
+        ..PatchOptions::default()
+    });
+    assert!(e.contains("already used"), "{e}");
+    let e = bad(PatchOptions {
+        add: vec![Addition {
+            name: "SE_NEW".into(),
+            like: "SE_YOSHI".into(),
+            source: wav,
+        }],
+        ..PatchOptions::default()
+    });
+    assert!(e.contains("new wave sounds cannot be added"), "{e}");
+    let _ = fs::remove_dir_all(&dir);
+}
