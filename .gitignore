@@ -9,3 +9,6 @@
 !**/tests/fixtures/**/*.wav
 !**/tests/fixtures/**/*.sf2
 !**/tests/fixtures/**/*.mid
+.sarkit-cache/
+!examples/**/*.wav
+!examples/**/*.mid

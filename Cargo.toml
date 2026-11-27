@@ -11,6 +11,7 @@ authors = ["The sarkit contributors"]
 repository = "https://github.com/finthetechguy/sarkit"
 
 [workspace.dependencies]
+sarkit-build = { path = "crates/build", version = "0.2.0" }
 sarkit-codec = { path = "crates/codec", version = "0.2.0" }
 sarkit-convert = { path = "crates/convert", version = "0.2.0" }
 sarkit-engine = { path = "crates/engine", version = "0.2.0" }

@@ -1,0 +1,73 @@
+# A small project that uses every kind of sound. Build it with
+# `sarkit build examples/project/project.toml -o demo.bcsar`.
+
+[archive.limits]
+streams = 1
+stream_tracks = 2
+stream_channels = 2
+
+[[players]]
+name = "PLAYER_BGM"
+
+[[players]]
+name = "PLAYER_SE"
+max_sounds = 4
+
+[[streams]]
+name = "STRM_DEMO"
+player = "PLAYER_BGM"
+loop = true
+tracks = [
+  { source = "audio/lead.wav" },
+  { source = "audio/bass.wav", volume = 100, pan = 40 },
+]
+
+[[wave_sound_sets]]
+name = "WSDSET_SE"
+
+[[wave_sounds]]
+name = "SE_BEEP"
+set = "WSDSET_SE"
+player = "PLAYER_SE"
+source = "audio/beep.wav"
+encoding = "pcm16"
+
+[[wave_sounds]]
+name = "SE_NOISE"
+set = "WSDSET_SE"
+player = "PLAYER_SE"
+source = "audio/noise.wav"
+pan = 96
+
+[[sequence_sets]]
+name = "SEQSET_SE"
+
+[[sequences]]
+name = "SEQ_JINGLE"
+set = "SEQSET_SE"
+player = "PLAYER_SE"
+source = "seq/se.mml"
+label = "jingle"
+banks = ["BANK_SYNTH"]
+
+[[sequences]]
+name = "SEQ_ARP"
+set = "SEQSET_SE"
+player = "PLAYER_SE"
+source = "seq/se.mml"
+label = "arp"
+banks = ["BANK_SYNTH"]
+
+[[sequences]]
+name = "SEQ_TUNE"
+player = "PLAYER_BGM"
+source = "midi/tune.mid"
+banks = ["BANK_SYNTH"]
+
+[[banks]]
+name = "BANK_SYNTH"
+source = "banks/synth.toml"
+
+[[groups]]
+name = "GROUP_SE"
+items = ["WSDSET_SE", "SEQSET_SE"]

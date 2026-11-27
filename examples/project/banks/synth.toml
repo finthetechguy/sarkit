@@ -1,0 +1,19 @@
+# One instrument that plays the looping tone over every key.
+programs = 1
+
+[[waves]]
+source = "../audio/tone.wav"
+
+[[instruments]]
+programs = [0]
+
+[[instruments.key_region]]
+
+[[instruments.key_region.velocity_region]]
+wave = 0
+original_key = 59
+volume = 127
+pan = 64
+pitch = 1.0
+note_off = "release"
+envelope = { attack = 127, decay = 127, sustain = 127, hold = 0, release = 110 }

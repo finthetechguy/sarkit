@@ -833,6 +833,9 @@ dependencies = [
 name = "sarkit-build"
 version = "0.2.0"
 dependencies = [
+ "sarkit-convert",
+ "sarkit-engine",
+ "sarkit-format",
  "sarkit-testkit",
  "serde",
  "toml",
@@ -844,6 +847,7 @@ version = "0.2.0"
 dependencies = [
  "clap",
  "ctrlc",
+ "sarkit-build",
  "sarkit-convert",
  "sarkit-engine",
  "sarkit-format",

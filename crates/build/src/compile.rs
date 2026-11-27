@@ -1,0 +1,1247 @@
+//! Compiling a project into a sound archive and its stream files.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use sarkit_convert::{asm, audio, bank_toml, bank_xml, compile as smf, sf2_import};
+use sarkit_format::common::{
+    FileHeader, FileKind, Flavor, ItemId, OptionParams, item_type, type_id,
+};
+use sarkit_format::sar::info::{
+    BankInfo, GroupInfo, PlayerInfo, SequenceSoundInfo, Sound3dInfo, SoundDetail, SoundGroupInfo,
+    SoundInfo, WaveArchiveInfo, WaveSoundGroupInfo, WaveSoundInfo, option_bit,
+};
+use sarkit_format::sar::{ArchiveFile, ArchiveItems, GroupFile, GroupSpec, Named, PlayerSettings};
+use sarkit_format::seq::event::{Command, decode};
+use sarkit_format::stm::{StreamSpec, Track};
+use sarkit_format::wav::{Codec, WaveSpec};
+use sarkit_format::wsd::{self, NoteEvent, NoteInfo, Sends, WaveSound, WaveSoundSet};
+use sarkit_format::{Sequence, Stream, Wave, WaveArchive as WarFile};
+
+use crate::cache::Cache;
+use crate::manifest::{
+    self, DecayCurve, Encoding, GroupOutput, Loop, PanMode, Project, Sound3d, assign_ids,
+};
+
+/// Version of the group files SoundMaker writes into archives.
+const GROUP_VERSION: u32 = 0x0100_0000;
+/// Version of the wave sound set files SoundMaker writes.
+const WSD_VERSION: u32 = 0x0100_0000;
+/// Reference type of a table of item IDs.
+const TABLE: u16 = type_id::BYTE_TABLE;
+
+/// Why a project could not be built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildError(pub String);
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for BuildError {}
+
+fn err(message: impl Into<String>) -> BuildError {
+    BuildError(message.into())
+}
+
+/// A built archive.
+#[derive(Debug, Clone)]
+pub struct Built {
+    /// The archive's items.
+    pub items: ArchiveItems,
+    /// The archive file.
+    pub archive: Vec<u8>,
+    /// Stream files, by the path the archive stores, relative to the archive.
+    pub streams: Vec<(String, Vec<u8>)>,
+    /// Settings that were left out, and other notes.
+    pub warnings: Vec<String>,
+}
+
+/// A wave in a wave archive that is built from source files.
+#[derive(Debug, Clone, PartialEq)]
+struct WaveEntry {
+    path: PathBuf,
+    codec: Codec,
+    looping: Loop,
+}
+
+/// What fills a wave archive.
+#[derive(Debug, Clone, Default)]
+struct WarcContent {
+    name: Option<String>,
+    ready: Option<PathBuf>,
+    waves: Vec<WaveEntry>,
+    imported: Option<Vec<u8>>,
+    load_individually: bool,
+}
+
+impl WarcContent {
+    fn add(&mut self, entry: WaveEntry) -> u32 {
+        match self.waves.iter().position(|w| *w == entry) {
+            Some(i) => i as u32,
+            None => {
+                self.waves.push(entry);
+                self.waves.len() as u32 - 1
+            }
+        }
+    }
+}
+
+fn codec(e: Encoding) -> Codec {
+    match e {
+        Encoding::Adpcm => Codec::DspAdpcm,
+        Encoding::Pcm16 => Codec::Pcm16,
+        Encoding::Pcm8 => Codec::Pcm8,
+    }
+}
+
+fn read(base: &Path, path: &Path) -> Result<Vec<u8>, BuildError> {
+    let full = base.join(path);
+    std::fs::read(&full).map_err(|e| err(format!("{}: {e}", full.display())))
+}
+
+fn ext(path: &Path) -> String {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// Reads an audio file and applies a loop setting.
+fn load_audio(path: &Path, looping: Loop) -> Result<audio::Audio, BuildError> {
+    let bytes = std::fs::read(path).map_err(|e| err(format!("{}: {e}", path.display())))?;
+    let mut a = audio::read(&bytes).map_err(|e| err(format!("{}: {e}", path.display())))?;
+    if a.is_empty() {
+        return Err(err(format!("{}: no samples", path.display())));
+    }
+    match looping {
+        Loop::FromSource => {}
+        Loop::Whole(false) => a.loop_points = None,
+        Loop::Whole(true) => a.loop_points = Some((0, a.len() as u32)),
+        Loop::Points([s, e]) => {
+            if e as usize > a.len() {
+                return Err(err(format!(
+                    "{}: loop end {e} is past the last sample {}",
+                    path.display(),
+                    a.len()
+                )));
+            }
+            a.loop_points = Some((s, e));
+        }
+    }
+    Ok(a)
+}
+
+/// Encodes one wave as SoundMaker does.
+fn encode_wave(entry: &WaveEntry, cache: &Cache) -> Result<Vec<u8>, BuildError> {
+    let source =
+        std::fs::read(&entry.path).map_err(|e| err(format!("{}: {e}", entry.path.display())))?;
+    let key = format!("wave {:?} {:?}", entry.codec, entry.looping);
+    cache.get_or(&key, &[&source], || {
+        let a = load_audio(&entry.path, entry.looping)?;
+        let channels: Vec<&[i16]> = a.channels.iter().map(Vec::as_slice).collect();
+        let mut spec = WaveSpec::sound_maker(channels, entry.codec, a.sample_rate);
+        spec.loop_points = a.loop_points;
+        Wave::build(&spec)
+            .and_then(|w| w.to_bytes())
+            .map_err(|e| err(format!("{}: {e}", entry.path.display())))
+    })
+}
+
+/// A compiled sequence file with its labels.
+struct SeqFile {
+    bytes: Vec<u8>,
+    sequence: Sequence,
+    default_label: Option<String>,
+}
+
+fn compile_sequence(
+    s: &manifest::SequenceSound,
+    base: &Path,
+    cache: &Cache,
+) -> Result<SeqFile, BuildError> {
+    let what = s.source.display().to_string();
+    let source = read(base, &s.source)?;
+    let stem = s
+        .source
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .unwrap_or("sequence")
+        .to_string();
+    let (bytes, default_label) = match ext(&s.source).as_str() {
+        "mid" | "midi" | "smf" => {
+            let key = format!("smf {stem} {}", s.timebase);
+            let bytes = cache.get_or(&key, &[&source], || {
+                let mut options = smf::CompileOptions::new(&stem);
+                options.timebase = s.timebase;
+                let compiled =
+                    smf::compile(&source, &options).map_err(|e| err(format!("{what}: {e}")))?;
+                compiled
+                    .sequence
+                    .to_sequence()
+                    .to_bytes()
+                    .map_err(|e| err(format!("{what}: {e}")))
+            })?;
+            (bytes, Some(format!("SMF_{stem}_Start")))
+        }
+        "bcseq" => (source, None),
+        _ => {
+            let bytes = cache.get_or("mml", &[&source], || {
+                let text = asm::decode_text(&source);
+                let assembled = asm::assemble(&text).map_err(|e| err(format!("{what}: {e}")))?;
+                assembled
+                    .to_sequence()
+                    .to_bytes()
+                    .map_err(|e| err(format!("{what}: {e}")))
+            })?;
+            (bytes, None)
+        }
+    };
+    let sequence = Sequence::from_bytes(&bytes).map_err(|e| err(format!("{what}: {e}")))?;
+    Ok(SeqFile {
+        bytes,
+        sequence,
+        default_label,
+    })
+}
+
+/// The tracks a sequence allocates when it starts at `pc`, from an `alloc_track` there or just before it.
+///
+/// Track 0 is always allocated.
+fn alloc_tracks(seq: &Sequence, pc: u32) -> u32 {
+    let at = |start: usize| match decode(seq.data(), start, seq.data_endian()) {
+        Ok((event, next)) => match event.command {
+            Command::AllocTrack(mask) => Some((u32::from(mask), next)),
+            _ => None,
+        },
+        Err(_) => None,
+    };
+    let pc = pc as usize;
+    let mask = at(pc)
+        .map(|(m, _)| m)
+        .or_else(|| {
+            let before = pc.checked_sub(3)?;
+            at(before).filter(|&(_, next)| next == pc).map(|(m, _)| m)
+        })
+        .unwrap_or(0);
+    mask | 1
+}
+
+fn sound_options(
+    pan_mode: PanMode,
+    pan_curve: manifest::PanCurve,
+    priority: u8,
+    actor: u8,
+    front_bypass: bool,
+    user_param: u32,
+) -> OptionParams {
+    let mut o = OptionParams::default();
+    let mode = match pan_mode {
+        PanMode::Dual => 0,
+        PanMode::Balance => 1,
+    };
+    o.set(option_bit::SOUND_PAN, mode | (pan_curve as u32) << 8);
+    o.set(
+        option_bit::SOUND_PRIORITY,
+        u32::from(priority) | u32::from(actor) << 8,
+    );
+    if front_bypass {
+        o.set(option_bit::SOUND_FRONT_BYPASS, 1);
+    }
+    o.set(31, user_param);
+    o
+}
+
+fn sound_3d(s: &Option<Sound3d>) -> Option<Sound3dInfo> {
+    let s = s.as_ref()?;
+    let flags = [s.volume, s.priority, s.pan, s.surround_pan, s.filter]
+        .iter()
+        .enumerate()
+        .map(|(i, &on)| u32::from(on) << i)
+        .sum();
+    Some(Sound3dInfo {
+        flags,
+        decay_ratio: s.decay_ratio.to_bits(),
+        decay_curve: match s.decay_curve {
+            DecayCurve::Log => 1,
+            DecayCurve::Linear => 2,
+        },
+        doppler_factor: s.doppler_factor,
+        reserved: [0; 6],
+        extra: Vec::new(),
+    })
+}
+
+fn priority_option(priority: u8, fixed: bool) -> OptionParams {
+    let mut o = OptionParams::default();
+    o.set(0, u32::from(priority) | u32::from(fixed) << 8);
+    o
+}
+
+/// Builds a project whose files sit under `base`.
+pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, BuildError> {
+    project
+        .validate(base)
+        .map_err(|e| err(format!("the project is not valid:\n{e}")))?;
+    let flavor = Flavor::Ctr;
+    let mut warnings = Vec::new();
+    let mut items = ArchiveItems::new(flavor, project.version().unwrap_or(0x0200_0000));
+    items.string_table = project.archive.string_table;
+    let l = &project.archive.limits;
+    items.player_settings = PlayerSettings {
+        sequences: l.sequences,
+        sequence_tracks: l.sequence_tracks,
+        streams: l.streams,
+        stream_tracks: l.stream_tracks,
+        stream_channels: l.stream_channels,
+        waves: l.wave_sounds,
+        wave_tracks: l.wave_sound_tracks,
+        stream_buffer_times: l.stream_buffer_times,
+    };
+
+    // Table indices.
+    #[derive(Clone, Copy)]
+    enum Snd {
+        Stream(usize),
+        Wave(usize),
+        Seq(usize),
+    }
+    let mut sound_list: Vec<(&String, Option<u32>, Snd)> = Vec::new();
+    sound_list.extend(
+        project
+            .streams
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (&s.name, s.id, Snd::Stream(i))),
+    );
+    sound_list.extend(
+        project
+            .wave_sounds
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (&s.name, s.id, Snd::Wave(i))),
+    );
+    sound_list.extend(
+        project
+            .sequences
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (&s.name, s.id, Snd::Seq(i))),
+    );
+    let ids =
+        assign_ids(&sound_list.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>()).map_err(err)?;
+    let mut sounds: Vec<Option<Snd>> = vec![None; sound_list.len()];
+    let mut sound_id: BTreeMap<&str, u32> = BTreeMap::new();
+    for (x, &id) in sound_list.iter().zip(&ids) {
+        sounds[id as usize] = Some(x.2);
+        sound_id.insert(x.0, id);
+    }
+    let sounds: Vec<Snd> = sounds.into_iter().flatten().collect();
+
+    let index_of =
+        |list: Vec<(&String, Option<u32>)>| -> Result<BTreeMap<String, u32>, BuildError> {
+            let ids = assign_ids(&list).map_err(err)?;
+            Ok(list
+                .iter()
+                .zip(ids)
+                .map(|(x, id)| (x.0.clone(), id))
+                .collect())
+        };
+    let mut set_list: Vec<(&String, Option<u32>)> = project
+        .wave_sound_sets
+        .iter()
+        .map(|s| (&s.name, s.id))
+        .collect();
+    set_list.extend(project.sequence_sets.iter().map(|s| (&s.name, s.id)));
+    let set_id = index_of(set_list)?;
+    let bank_id = index_of(project.banks.iter().map(|b| (&b.name, b.id)).collect())?;
+    let player_id = index_of(project.players.iter().map(|p| (&p.name, p.id)).collect())?;
+    let group_id = index_of(project.groups.iter().map(|g| (&g.name, g.id)).collect())?;
+    let named_warc_id = index_of(
+        project
+            .wave_archives
+            .iter()
+            .map(|w| (&w.name, w.id))
+            .collect(),
+    )?;
+
+    // Wave archives: named ones first, then one for each set and bank that names none.
+    let mut warcs: Vec<WarcContent> = vec![WarcContent::default(); project.wave_archives.len()];
+    for w in &project.wave_archives {
+        let c = &mut warcs[named_warc_id[&w.name] as usize];
+        c.name = (!w.name.is_empty()).then(|| w.name.clone());
+        c.ready = w.file.as_ref().map(|f| base.join(f));
+        c.load_individually = w.load_individually;
+    }
+    let named_warcs = warcs.len();
+    let mut set_warc: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut wsets: Vec<&manifest::WaveSoundSet> = project.wave_sound_sets.iter().collect();
+    wsets.sort_by_key(|s| set_id[&s.name]);
+    for s in &wsets {
+        let id = match &s.wave_archive {
+            Some(w) => named_warc_id[w],
+            None if s.file.is_some() => continue,
+            None => {
+                warcs.push(WarcContent::default());
+                warcs.len() as u32 - 1
+            }
+        };
+        set_warc.insert(&s.name, id);
+    }
+    let mut banks: Vec<&manifest::Bank> = project.banks.iter().collect();
+    banks.sort_by_key(|b| bank_id[&b.name]);
+    let mut bank_warcs: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    for b in &banks {
+        let ids = match b.wave_archives.is_empty() {
+            false => b.wave_archives.iter().map(|w| named_warc_id[w]).collect(),
+            true if ext(&b.source) == "bcbnk" => Vec::new(),
+            true => {
+                warcs.push(WarcContent::default());
+                vec![warcs.len() as u32 - 1]
+            }
+        };
+        bank_warcs.insert(&b.name, ids);
+    }
+    let warc_item = |i: u32| ItemId::new(item_type::WAVE_ARCHIVE, i);
+
+    // Banks.
+    let mut bank_files: Vec<Vec<u8>> = Vec::new();
+    for b in &banks {
+        let what = b.source.display().to_string();
+        let own = &bank_warcs[b.name.as_str()];
+        let first = own.first().copied();
+        let bytes = match ext(&b.source).as_str() {
+            "bcbnk" => read(base, &b.source)?,
+            "sf2" => {
+                let id =
+                    first.ok_or_else(|| err(format!("bank `{}` has no wave archive", b.name)))?;
+                let c = &mut warcs[id as usize];
+                if c.ready.is_some() || !c.waves.is_empty() || c.imported.is_some() {
+                    return Err(err(format!(
+                        "bank `{}`: a SoundFont needs a wave archive of its own",
+                        b.name
+                    )));
+                }
+                let source = read(base, &b.source)?;
+                let options = sf2_import::ImportOptions {
+                    archive: warc_item(id),
+                    codec: codec(b.encoding),
+                };
+                let key = format!("sf2 {:?} {id}", options.codec);
+                let both = cache.get_or(&key, &[&source], || {
+                    let imported = sf2_import::import(&source, &options)
+                        .map_err(|e| err(format!("{what}: {e}")))?;
+                    let bank = imported
+                        .bank
+                        .to_bytes()
+                        .map_err(|e| err(format!("{what}: {e}")))?;
+                    let war = imported
+                        .waves
+                        .to_bytes()
+                        .map_err(|e| err(format!("{what}: {e}")))?;
+                    Ok(pack(&[&bank, &war]))
+                })?;
+                let parts = unpack(&both).ok_or_else(|| err("bad cache entry"))?;
+                c.imported = Some(parts[1].clone());
+                parts[0].clone()
+            }
+            "cbnk" | "xml" => {
+                let id =
+                    first.ok_or_else(|| err(format!("bank `{}` has no wave archive", b.name)))?;
+                let text = String::from_utf8(read(base, &b.source)?)
+                    .map_err(|_| err(format!("{what}: not UTF-8 text")))?;
+                let c = &mut warcs[id as usize];
+                let mut table = bank_xml::WaveTable::new(warc_item(id));
+                table.sources = c
+                    .waves
+                    .iter()
+                    .map(|w| bank_xml::WaveSource {
+                        path: w.path.clone(),
+                        codec: w.codec,
+                    })
+                    .collect();
+                let dir = base.join(&b.source);
+                let dir = dir.parent().unwrap_or(base);
+                let bank = bank_xml::read_bank(&text, dir, &mut table)
+                    .map_err(|e| err(format!("{what}: {e}")))?;
+                for s in table.sources.into_iter().skip(c.waves.len()) {
+                    c.waves.push(WaveEntry {
+                        path: s.path,
+                        codec: s.codec,
+                        looping: Loop::FromSource,
+                    });
+                }
+                bank.to_bytes().map_err(|e| err(format!("{what}: {e}")))?
+            }
+            _ => {
+                let text = String::from_utf8(read(base, &b.source)?)
+                    .map_err(|_| err(format!("{what}: not UTF-8 text")))?;
+                let dir = base.join(&b.source);
+                let dir = dir.parent().unwrap_or(base).to_path_buf();
+                let text = resolve_toml_waves(&text, &dir, first, &mut warcs, b.encoding)
+                    .map_err(|e| err(format!("{what}: {e}")))?;
+                let bank = bank_toml::from_toml(&text).map_err(|e| err(format!("{what}: {e}")))?;
+                bank.to_bytes().map_err(|e| err(format!("{what}: {e}")))?
+            }
+        };
+        bank_files.push(bytes);
+    }
+
+    // Wave sound sets.
+    let mut set_sounds: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    for (i, s) in sounds.iter().enumerate() {
+        match *s {
+            Snd::Wave(w) => set_sounds
+                .entry(&project.wave_sounds[w].set)
+                .or_default()
+                .push(i as u32),
+            Snd::Seq(q) => {
+                if let Some(set) = &project.sequences[q].set {
+                    set_sounds.entry(set).or_default().push(i as u32);
+                }
+            }
+            Snd::Stream(_) => {}
+        }
+    }
+    let mut wsd_files: Vec<Vec<u8>> = Vec::new();
+    let mut wave_index: BTreeMap<usize, u32> = BTreeMap::new();
+    for s in &wsets {
+        let members = set_sounds.get(s.name.as_str()).cloned().unwrap_or_default();
+        if let Some(f) = &s.file {
+            wsd_files.push(read(base, f)?);
+            for (n, &sid) in members.iter().enumerate() {
+                if let Snd::Wave(w) = sounds[sid as usize] {
+                    wave_index.insert(w, project.wave_sounds[w].index.unwrap_or(n as u32));
+                }
+            }
+            continue;
+        }
+        let warc = set_warc[s.name.as_str()];
+        let mut set = WaveSoundSet {
+            header: header(FileKind::WaveSound, WSD_VERSION, 0x20, &[0x6800]),
+            waves: Vec::new(),
+            sounds: Vec::new(),
+        };
+        for (n, &sid) in members.iter().enumerate() {
+            let Snd::Wave(w) = sounds[sid as usize] else {
+                continue;
+            };
+            let ws = &project.wave_sounds[w];
+            let path = base.join(ws.source.as_ref().expect("validated"));
+            let index = warcs[warc as usize].add(WaveEntry {
+                path,
+                codec: codec(ws.encoding),
+                looping: ws.looping,
+            });
+            let wref = sarkit_format::bnk::WaveRef {
+                archive: warc_item(warc),
+                index,
+            };
+            let table_index = match set.waves.iter().position(|r| *r == wref) {
+                Some(i) => i,
+                None => {
+                    set.waves.push(wref);
+                    set.waves.len() - 1
+                }
+            };
+            set.sounds
+                .push(wave_sound(ws, table_index as u32, &mut warnings));
+            wave_index.insert(w, n as u32);
+        }
+        wsd_files.push(
+            set.to_bytes()
+                .map_err(|e| err(format!("set `{}`: {e}", s.name)))?,
+        );
+    }
+
+    // Sequence files, one per distinct source.
+    let mut seq_sources: Vec<&Path> = Vec::new();
+    let mut seq_files: Vec<SeqFile> = Vec::new();
+    for s in &sounds {
+        if let Snd::Seq(q) = *s {
+            let src = project.sequences[q].source.as_path();
+            if !seq_sources.contains(&src) {
+                seq_sources.push(src);
+                seq_files.push(compile_sequence(&project.sequences[q], base, cache)?);
+            }
+        }
+    }
+
+    // Streams.
+    let mut stream_files: Vec<(String, Vec<u8>, u16, u16)> = Vec::new();
+    for s in &sounds {
+        if let Snd::Stream(i) = *s {
+            stream_files.push(build_stream(
+                project,
+                &project.streams[i],
+                base,
+                cache,
+                &mut warnings,
+            )?);
+        }
+    }
+
+    // File IDs, in the order SoundMaker gives them.
+    let n_streams = stream_files.len();
+    let seq_base = n_streams;
+    let wsd_base = seq_base + seq_files.len();
+    let bank_base = wsd_base + wsd_files.len();
+    let warc_base = bank_base + bank_files.len();
+    let group_base = warc_base + named_warcs;
+    let auto_base = group_base + project.groups.len();
+    let warc_file = |i: u32| -> u32 {
+        let i = i as usize;
+        if i < named_warcs {
+            (warc_base + i) as u32
+        } else {
+            (auto_base + i - named_warcs) as u32
+        }
+    };
+
+    for (path, ..) in &stream_files {
+        items.files.push(ArchiveFile::External(path.clone()));
+    }
+    for f in &seq_files {
+        items.files.push(ArchiveFile::Internal(f.bytes.clone()));
+    }
+    for f in wsd_files {
+        items.files.push(ArchiveFile::Internal(f));
+    }
+    for f in bank_files {
+        items.files.push(ArchiveFile::Internal(f));
+    }
+    let mut warc_bytes = Vec::with_capacity(warcs.len());
+    for (i, c) in warcs.iter().enumerate() {
+        let bytes = if let Some(p) = &c.ready {
+            std::fs::read(p).map_err(|e| err(format!("{}: {e}", p.display())))?
+        } else if let Some(b) = &c.imported {
+            b.clone()
+        } else {
+            let waves = c
+                .waves
+                .iter()
+                .map(|w| encode_wave(w, cache))
+                .collect::<Result<Vec<_>, _>>()?;
+            if waves.is_empty() {
+                warnings.push(format!("wave archive {i} has no waves"));
+            }
+            WarFile::build(flavor, waves)
+                .to_bytes()
+                .map_err(|e| err(format!("wave archive {i}: {e}")))?
+        };
+        warc_bytes.push(bytes);
+    }
+    for b in &warc_bytes[..named_warcs] {
+        items.files.push(ArchiveFile::Internal(b.clone()));
+    }
+    let group_slot = items.files.len();
+    for _ in &project.groups {
+        items.files.push(ArchiveFile::None);
+    }
+    for b in &warc_bytes[named_warcs..] {
+        items.files.push(ArchiveFile::Internal(b.clone()));
+    }
+
+    // Sound table.
+    let player_of = |p: &Option<String>| -> ItemId {
+        let i = match p {
+            Some(p) => player_id[p],
+            None => 0,
+        };
+        ItemId::new(item_type::PLAYER, i)
+    };
+    let mut seq_start: Vec<(u32, u32)> = Vec::new();
+    let mut stream_n = 0;
+    for (i, s) in sounds.iter().enumerate() {
+        let (name, info) = match *s {
+            Snd::Stream(k) => {
+                let st = &project.streams[k];
+                let (_, _, tracks, channels) = &stream_files[stream_n];
+                let mut detail = Vec::with_capacity(8);
+                detail.extend_from_slice(&((1u32 << tracks) - 1).to_le_bytes()[..2]);
+                detail.extend_from_slice(&channels.to_le_bytes());
+                detail.extend_from_slice(&[0; 4]);
+                let file_id = stream_n as u32;
+                stream_n += 1;
+                if st.pitch != 1.0 || st.sends != manifest::Sends::default() {
+                    warnings.push(format!(
+                        "stream `{}`: pitch and sends are not stored yet",
+                        st.name
+                    ));
+                }
+                (
+                    &st.name,
+                    SoundInfo {
+                        file_id,
+                        player_id: player_of(&st.player),
+                        volume: st.volume,
+                        remote_filter: st.remote_filter,
+                        reserved: 0,
+                        detail_reserved: 0,
+                        options: sound_options(
+                            st.pan_mode,
+                            st.pan_curve,
+                            st.player_priority,
+                            st.actor_player,
+                            st.front_bypass,
+                            st.user_param,
+                        ),
+                        sound_3d: sound_3d(&st.sound_3d),
+                        detail: SoundDetail::Stream(detail),
+                        tail: Vec::new(),
+                    },
+                )
+            }
+            Snd::Wave(k) => {
+                let w = &project.wave_sounds[k];
+                let set_pos = wsets
+                    .iter()
+                    .position(|s| s.name == w.set)
+                    .expect("validated");
+                (
+                    &w.name,
+                    SoundInfo {
+                        file_id: (wsd_base + set_pos) as u32,
+                        player_id: player_of(&w.player),
+                        volume: w.volume,
+                        remote_filter: w.remote_filter,
+                        reserved: 0,
+                        detail_reserved: 0,
+                        options: sound_options(
+                            w.pan_mode,
+                            w.pan_curve,
+                            w.player_priority,
+                            w.actor_player,
+                            w.front_bypass,
+                            w.user_param,
+                        ),
+                        sound_3d: sound_3d(&w.sound_3d),
+                        detail: SoundDetail::Wave(WaveSoundInfo {
+                            index: wave_index[&k],
+                            alloc_track_count: 1,
+                            options: priority_option(w.channel_priority, w.release_priority_fixed),
+                        }),
+                        tail: Vec::new(),
+                    },
+                )
+            }
+            Snd::Seq(k) => {
+                let q = &project.sequences[k];
+                let f = seq_sources
+                    .iter()
+                    .position(|p| *p == q.source.as_path())
+                    .expect("compiled");
+                let file = &seq_files[f];
+                let start = match (&q.label, q.start_offset) {
+                    (_, Some(o)) => o,
+                    (Some(l), None) => {
+                        file.sequence.label(l).map(|l| l.offset).ok_or_else(|| {
+                            err(format!(
+                                "sequence `{}`: no label `{l}` in {}",
+                                q.name,
+                                q.source.display()
+                            ))
+                        })?
+                    }
+                    (None, None) => file
+                        .default_label
+                        .as_deref()
+                        .and_then(|l| file.sequence.label(l))
+                        .map_or(0, |l| l.offset),
+                };
+                seq_start.push((i as u32, start));
+                let mut user = q.user_param;
+                if let Some(tracks) = &q.tracks {
+                    let mask: u32 = tracks.iter().map(|&t| 0x8000u32 >> t).fold(0, |a, b| a | b);
+                    user = mask << 16 | (user & 0xffff);
+                }
+                let mut options = OptionParams::default();
+                options.set(option_bit::SEQ_START_OFFSET, start);
+                options.set(
+                    option_bit::SEQ_PRIORITY,
+                    u32::from(q.channel_priority) | u32::from(q.release_priority_fixed) << 8,
+                );
+                (
+                    &q.name,
+                    SoundInfo {
+                        file_id: (seq_base + f) as u32,
+                        player_id: player_of(&q.player),
+                        volume: q.volume,
+                        remote_filter: q.remote_filter,
+                        reserved: 0,
+                        detail_reserved: 0,
+                        options: sound_options(
+                            q.pan_mode,
+                            q.pan_curve,
+                            q.player_priority,
+                            q.actor_player,
+                            q.front_bypass,
+                            user,
+                        ),
+                        sound_3d: sound_3d(&q.sound_3d),
+                        detail: SoundDetail::Sequence(SequenceSoundInfo {
+                            bank_table_type: TABLE,
+                            banks: q
+                                .banks
+                                .iter()
+                                .map(|b| ItemId::new(item_type::BANK, bank_id[b]))
+                                .collect(),
+                            alloc_track_flags: q
+                                .alloc_tracks
+                                .unwrap_or_else(|| alloc_tracks(&file.sequence, start)),
+                            options,
+                        }),
+                        tail: Vec::new(),
+                    },
+                )
+            }
+        };
+        items.sounds.push(Named::new(name, info));
+    }
+
+    // Sound groups.
+    let mut sets: Vec<(&String, bool)> = project
+        .wave_sound_sets
+        .iter()
+        .map(|s| (&s.name, true))
+        .collect();
+    sets.extend(project.sequence_sets.iter().map(|s| (&s.name, false)));
+    sets.sort_by_key(|s| set_id[s.0]);
+    for (name, wave) in sets {
+        let members = set_sounds.get(name.as_str()).cloned().unwrap_or_default();
+        let (Some(&first), Some(&last)) = (members.first(), members.last()) else {
+            return Err(err(format!("set `{name}` has no sounds")));
+        };
+        if last - first + 1 != members.len() as u32 {
+            return Err(err(format!(
+                "the sounds of set `{name}` are not next to each other in the sound table; give them fixed ids or list them together"
+            )));
+        }
+        let mut file_ids: Vec<u32> = Vec::new();
+        for &m in &members {
+            let f = items.sounds[m as usize].item.file_id;
+            if !file_ids.contains(&f) {
+                file_ids.push(f);
+            }
+        }
+        items.sound_groups.push(Named::new(
+            name,
+            SoundGroupInfo {
+                start_id: ItemId::new(item_type::SOUND, first),
+                end_id: ItemId::new(item_type::SOUND, last),
+                file_table_type: TABLE,
+                file_ids: Some(file_ids),
+                options: OptionParams::default(),
+                detail_type: if wave {
+                    type_id::WAVE_SOUND_GROUP_INFO
+                } else {
+                    0
+                },
+                wave_sound_group: wave.then(|| WaveSoundGroupInfo {
+                    table_type: TABLE,
+                    wave_archives: Some(Vec::new()),
+                    options: OptionParams::default(),
+                }),
+                tail: Vec::new(),
+            },
+        ));
+    }
+
+    // Banks, wave archives and players.
+    for (i, b) in banks.iter().enumerate() {
+        items.banks.push(Named::new(
+            &b.name,
+            BankInfo {
+                file_id: (bank_base + i) as u32,
+                table_type: TABLE,
+                wave_archives: Some(
+                    bank_warcs[b.name.as_str()]
+                        .iter()
+                        .map(|&w| warc_item(w))
+                        .collect(),
+                ),
+                options: OptionParams::default(),
+                tail: Vec::new(),
+            },
+        ));
+    }
+    for (i, c) in warcs.iter().enumerate() {
+        items.wave_archives.push(Named {
+            name: c.name.clone(),
+            item: WaveArchiveInfo {
+                fields: [warc_file(i as u32), u32::from(c.load_individually)],
+                options: OptionParams::default(),
+                tail: Vec::new(),
+            },
+        });
+    }
+    let mut players: Vec<&manifest::Player> = project.players.iter().collect();
+    players.sort_by_key(|p| player_id[&p.name]);
+    for p in players {
+        let mut options = OptionParams::default();
+        if let Some(h) = p.heap_size {
+            options.set(option_bit::PLAYER_HEAP_SIZE, h);
+        }
+        items.players.push(Named::new(
+            &p.name,
+            PlayerInfo {
+                fields: [p.max_sounds],
+                options,
+                tail: Vec::new(),
+            },
+        ));
+    }
+
+    // Groups.
+    let bank_needs: Vec<Vec<u32>> = items
+        .banks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let mut v = vec![(bank_base + i) as u32];
+            v.extend(
+                b.item
+                    .wave_archives
+                    .iter()
+                    .flatten()
+                    .map(|w| warc_file(w.index())),
+            );
+            v
+        })
+        .collect();
+    let sound_needs: Vec<Vec<u32>> = items
+        .sounds
+        .iter()
+        .zip(&sounds)
+        .map(|(s, kind)| {
+            let mut v = vec![s.item.file_id];
+            if let SoundDetail::Sequence(q) = &s.item.detail {
+                for b in &q.banks {
+                    v.extend_from_slice(&bank_needs[b.index() as usize]);
+                }
+            }
+            if let Snd::Wave(w) = *kind {
+                if let Some(&warc) = set_warc.get(project.wave_sounds[w].set.as_str()) {
+                    v.push(warc_file(warc));
+                }
+            }
+            v
+        })
+        .collect();
+    let mut groups: Vec<&manifest::Group> = project.groups.iter().collect();
+    groups.sort_by_key(|g| group_id[&g.name]);
+    for (i, g) in groups.iter().enumerate() {
+        let mut needs: Vec<u32> = Vec::new();
+        for name in &g.items {
+            if let Some(&s) = sound_id.get(name.as_str()) {
+                needs.extend_from_slice(&sound_needs[s as usize]);
+            } else if let Some(members) = set_sounds.get(name.as_str()) {
+                for &s in members {
+                    needs.extend_from_slice(&sound_needs[s as usize]);
+                }
+            } else if let Some(&b) = bank_id.get(name) {
+                needs.extend_from_slice(&bank_needs[b as usize]);
+            } else if let Some(&w) = named_warc_id.get(name) {
+                needs.push(warc_file(w));
+            }
+        }
+        let mut files: Vec<GroupFile> = Vec::new();
+        for file_id in needs {
+            let external = matches!(items.files[file_id as usize], ArchiveFile::External(_));
+            if !external && !files.iter().any(|f| f.file_id == file_id) {
+                files.push(GroupFile {
+                    file_id,
+                    embedded: g.output == GroupOutput::Embed,
+                });
+            }
+        }
+        items.files[group_slot + i] = ArchiveFile::Group(GroupSpec {
+            version: GROUP_VERSION,
+            files,
+            dependencies: None,
+        });
+        items.groups.push(Named::new(
+            &g.name,
+            GroupInfo {
+                fields: [(group_base + i) as u32],
+                options: OptionParams::default(),
+                tail: Vec::new(),
+            },
+        ));
+    }
+
+    let archive = items
+        .build()
+        .and_then(|a| a.to_bytes())
+        .map_err(|e| err(format!("archive: {e}")))?;
+    Ok(Built {
+        items,
+        archive,
+        streams: stream_files.into_iter().map(|(p, b, ..)| (p, b)).collect(),
+        warnings,
+    })
+}
+
+/// The wave sound entry of a set file.
+fn wave_sound(ws: &manifest::WaveSound, table_index: u32, warnings: &mut Vec<String>) -> WaveSound {
+    let mut options = OptionParams::default();
+    options.set(
+        wsd::sound_bit::PAN,
+        u32::from(ws.pan) | u32::from(ws.surround_pan) << 8,
+    );
+    options.set(wsd::sound_bit::PITCH, ws.pitch.to_bits());
+    options.set(wsd::sound_bit::SENDS, 0);
+    let envelope = (ws.release != 127).then(|| {
+        options.set(wsd::sound_bit::ENVELOPE, 0);
+        sarkit_format::bnk::Envelope {
+            attack: 127,
+            decay: 127,
+            sustain: 127,
+            hold: 0,
+            release: ws.release,
+        }
+    });
+    if ws.filters != manifest::Filters::default() {
+        warnings.push(format!(
+            "wave sound `{}`: filters are not stored yet",
+            ws.name
+        ));
+    }
+    let mut fx = [0; 6];
+    fx[0] = ws.sends.aux_a;
+    fx[1] = ws.sends.aux_b;
+    WaveSound {
+        info: wsd::WaveSoundInfo {
+            options,
+            sends: Some(Sends {
+                main: ws.sends.main,
+                fx_count: 2,
+                fx,
+            }),
+            envelope,
+        },
+        tracks: vec![wsd::Track {
+            events: vec![NoteEvent {
+                position: 0.0,
+                length: 0.0,
+                note: 0,
+                reserved: 0,
+            }],
+        }],
+        notes: vec![NoteInfo {
+            wave: table_index,
+            options: OptionParams::default(),
+        }],
+    }
+}
+
+/// A file header with empty blocks of the given types.
+fn header(kind: FileKind, version: u32, size: u16, blocks: &[u16]) -> FileHeader {
+    let flavor = Flavor::Ctr;
+    FileHeader {
+        magic: kind.magic(flavor),
+        endian: flavor.endian(),
+        header_size: size,
+        version,
+        file_size: 0,
+        reserved: 0,
+        padding: vec![0; usize::from(size) - 0x14 - blocks.len() * 12],
+        blocks: blocks
+            .iter()
+            .map(|&t| sarkit_format::SizedReference::new(t, 0, 0))
+            .collect(),
+    }
+}
+
+/// Builds a stream file; returns its path, bytes, track count and channel count.
+fn build_stream(
+    project: &Project,
+    s: &manifest::StreamSound,
+    base: &Path,
+    cache: &Cache,
+    warnings: &mut Vec<String>,
+) -> Result<(String, Vec<u8>, u16, u16), BuildError> {
+    let path = s
+        .path
+        .clone()
+        .unwrap_or_else(|| format!("{}/{}.bcstm", project.archive.stream_dir, s.name));
+    if let Some(f) = &s.file {
+        let bytes = read(base, f)?;
+        let stream =
+            Stream::from_bytes(&bytes).map_err(|e| err(format!("{}: {e}", f.display())))?;
+        let channels = stream.info.channel_count as u16;
+        let tracks = stream.tracks.as_ref().map_or(1, |t| t.len().max(1)) as u16;
+        return Ok((path, bytes, tracks, channels));
+    }
+    for t in &s.tracks {
+        if t.surround_pan != 0
+            || t.front_bypass
+            || t.filters != manifest::Filters::default()
+            || t.sends != manifest::Sends::default()
+        {
+            warnings.push(format!(
+                "stream `{}`: surround pan, front bypass, filters and sends of tracks are not stored yet",
+                s.name
+            ));
+            break;
+        }
+    }
+    let sources: Vec<Vec<u8>> = s
+        .tracks
+        .iter()
+        .map(|t| read(base, &t.source))
+        .collect::<Result<_, _>>()?;
+    let refs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
+    let settings: Vec<(u8, u8)> = s.tracks.iter().map(|t| (t.volume, t.pan)).collect();
+    let key = format!(
+        "stream {:?} {:?} {settings:?} {}",
+        s.encoding, s.looping, project.archive.stream_version
+    );
+    let mut channels = 0u16;
+    for (t, bytes) in s.tracks.iter().zip(&sources) {
+        let a = audio::read(bytes).map_err(|e| err(format!("{}: {e}", t.source.display())))?;
+        channels += a.channels.len() as u16;
+    }
+    let bytes = cache.get_or(&key, &refs, || {
+        let mut audios = Vec::new();
+        for (i, t) in s.tracks.iter().enumerate() {
+            let looping = if i == 0 {
+                s.looping
+            } else {
+                Loop::Whole(false)
+            };
+            audios.push(load_audio(&base.join(&t.source), looping)?);
+        }
+        let rate = audios[0].sample_rate;
+        let len = audios.iter().map(|a| a.len()).max().unwrap_or(0);
+        if audios.iter().any(|a| a.sample_rate != rate) {
+            return Err(err(format!(
+                "stream `{}`: the tracks have different sample rates",
+                s.name
+            )));
+        }
+        let mut all: Vec<Vec<i16>> = Vec::new();
+        let mut tracks = Vec::new();
+        for (a, t) in audios.iter().zip(&s.tracks) {
+            let first = all.len() as u8;
+            for ch in &a.channels {
+                let mut ch = ch.clone();
+                ch.resize(len, 0);
+                all.push(ch);
+            }
+            tracks.push(Track {
+                volume: t.volume,
+                pan: t.pan,
+                reserved: 0,
+                channels: (first..all.len() as u8).collect(),
+            });
+        }
+        let refs: Vec<&[i16]> = all.iter().map(Vec::as_slice).collect();
+        let mut spec = StreamSpec::sound_maker(refs, codec(s.encoding), rate);
+        spec.loop_points = audios[0].loop_points;
+        spec.tracks = Some(tracks);
+        spec.version = project.stream_version().unwrap_or(0x0202_0000);
+        Stream::build(&spec)
+            .and_then(|st| st.to_bytes())
+            .map_err(|e| err(format!("stream `{}`: {e}", s.name)))
+    })?;
+    Ok((path, bytes, s.tracks.len() as u16, channels))
+}
+
+/// Replaces `source` entries in a bank TOML wave table with archive and index pairs, and adds the usual `file` header when there is none.
+fn resolve_toml_waves(
+    text: &str,
+    dir: &Path,
+    warc: Option<u32>,
+    warcs: &mut [WarcContent],
+    encoding: Encoding,
+) -> Result<String, String> {
+    let mut doc: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
+    let mut changed = false;
+    if !doc.contains_key("file") {
+        let mut file = toml::Table::new();
+        file.insert("magic".into(), "CBNK".into());
+        file.insert("endian".into(), "little".into());
+        file.insert(
+            "version".into(),
+            format!("0x{:08x}", bank_xml::VERSION).into(),
+        );
+        doc.insert("file".into(), file.into());
+        changed = true;
+    }
+    let mut empty = Vec::new();
+    let waves = match doc.get_mut("waves") {
+        Some(toml::Value::Array(waves)) => waves,
+        _ => &mut empty,
+    };
+    for w in waves.iter_mut() {
+        let Some(t) = w.as_table_mut() else { continue };
+        let Some(src) = t.remove("source") else {
+            continue;
+        };
+        let src = src
+            .as_str()
+            .ok_or("`source` of a wave must be a path")?
+            .to_string();
+        let enc = match t.remove("encoding") {
+            Some(v) => match v.as_str() {
+                Some("adpcm") => Encoding::Adpcm,
+                Some("pcm16") => Encoding::Pcm16,
+                Some("pcm8") => Encoding::Pcm8,
+                _ => {
+                    return Err(format!(
+                        "`encoding` of wave `{src}` is not adpcm, pcm16 or pcm8"
+                    ));
+                }
+            },
+            None => encoding,
+        };
+        let id = warc.ok_or("a wave with a `source` needs a wave archive built from files")?;
+        let c = &mut warcs[id as usize];
+        if c.ready.is_some() || c.imported.is_some() {
+            return Err("a wave with a `source` needs a wave archive built from files".into());
+        }
+        let index = c.add(WaveEntry {
+            path: dir.join(&src),
+            codec: codec(enc),
+            looping: Loop::FromSource,
+        });
+        t.insert(
+            "archive".into(),
+            toml::Value::String(format!(
+                "0x{:08x}",
+                ItemId::new(item_type::WAVE_ARCHIVE, id).0
+            )),
+        );
+        t.insert("index".into(), toml::Value::Integer(index.into()));
+        changed = true;
+    }
+    match changed {
+        true => toml::to_string(&doc).map_err(|e| e.to_string()),
+        false => Ok(text.to_string()),
+    }
+}
+
+/// Joins byte strings with their lengths.
+fn pack(parts: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in parts {
+        out.extend_from_slice(&(p.len() as u64).to_le_bytes());
+        out.extend_from_slice(p);
+    }
+    out
+}
+
+/// Splits what [`pack`] joined.
+fn unpack(mut b: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let len = u64::from_le_bytes(b.get(..8)?.try_into().ok()?) as usize;
+        out.push(b.get(8..8 + len)?.to_vec());
+        b = &b[8 + len..];
+    }
+    Some(out)
+}

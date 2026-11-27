@@ -80,6 +80,8 @@ pub struct ArchiveSettings {
     pub string_table: bool,
     /// Folder for stream files, next to the archive.
     pub stream_dir: String,
+    /// Version of the stream files that are encoded, such as `"2.2.0"`.
+    pub stream_version: String,
     /// How many sounds and tracks can play at once.
     pub limits: Limits,
 }
@@ -90,6 +92,7 @@ impl Default for ArchiveSettings {
             version: "2.0.0".into(),
             string_table: true,
             stream_dir: "stream".into(),
+            stream_version: "2.2.0".into(),
             limits: Limits::default(),
         }
     }
@@ -392,6 +395,17 @@ macro_rules! sound {
     };
 }
 
+fn packed_version(text: &str) -> Option<u32> {
+    let parts: Vec<u8> = text
+        .split('.')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    match parts[..] {
+        [a, b, c] => Some(u32::from_be_bytes([a, b, c, 0])),
+        _ => None,
+    }
+}
+
 fn volume() -> u8 {
     96
 }
@@ -692,16 +706,12 @@ impl Project {
 
     /// The archive version as a packed number, such as `0x0200_0000` for `"2.0.0"`.
     pub fn version(&self) -> Option<u32> {
-        let parts: Vec<u8> = self
-            .archive
-            .version
-            .split('.')
-            .map(|p| p.parse().ok())
-            .collect::<Option<_>>()?;
-        match parts[..] {
-            [a, b, c] => Some(u32::from_be_bytes([a, b, c, 0])),
-            _ => None,
-        }
+        packed_version(&self.archive.version)
+    }
+
+    /// The version of encoded stream files as a packed number.
+    pub fn stream_version(&self) -> Option<u32> {
+        packed_version(&self.archive.stream_version)
     }
 
     /// Every named item with its kind, in manifest order.
@@ -759,6 +769,15 @@ impl Project {
             problems.push(format!(
                 "archive version `{}` is not like \"2.0.0\"",
                 self.archive.version
+            ));
+        }
+        if !matches!(
+            self.stream_version(),
+            Some(0x0200_0000 | 0x0202_0000 | 0x0203_0000)
+        ) {
+            problems.push(format!(
+                "stream version `{}` is not \"2.0.0\", \"2.2.0\" or \"2.3.0\"",
+                self.archive.stream_version
             ));
         }
         self.check_links(&kinds, &mut problems);

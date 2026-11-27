@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod bank;
+mod build;
 mod census;
 mod compile;
 mod decode;
@@ -89,6 +90,18 @@ enum Cmd {
         /// Sample format of the waves of a SoundFont.
         #[arg(long, value_enum, default_value = "pcm16")]
         codec: encode::CodecArg,
+    },
+    /// Build a sound archive and its stream files from a `project.toml` manifest.
+    ///
+    /// Stream files are written next to the archive, under the folder the manifest names.
+    Build {
+        /// The project manifest.
+        manifest: PathBuf,
+        /// `.bcsar` file to write.
+        #[arg(short, long)]
+        out: PathBuf,
+        #[command(flatten)]
+        options: build::Options,
     },
     /// Compile a MIDI file into a `.bcseq` file, as SoundMaker converts MIDI files.
     ///
@@ -269,6 +282,15 @@ fn run(cli: Cli) -> Result<(), String> {
         emit(&bank::run(file, out, waves.as_deref(), *archive_id, codec)?);
         return Ok(());
     }
+    if let Cmd::Build {
+        manifest,
+        out,
+        options,
+    } = &cli.command
+    {
+        emit(&build::run(manifest, out, options)?);
+        return Ok(());
+    }
     if let Cmd::Compile { file, out, options } = &cli.command {
         emit(&compile::run(file, out, options)?);
         return Ok(());
@@ -375,6 +397,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Extract { .. }
         | Cmd::Disasm { .. }
         | Cmd::Asm { .. }
+        | Cmd::Build { .. }
         | Cmd::Compile { .. }
         | Cmd::Bank { .. }
         | Cmd::Decode { .. }
@@ -396,6 +419,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Extract { .. }
         | Cmd::Disasm { .. }
         | Cmd::Asm { .. }
+        | Cmd::Build { .. }
         | Cmd::Compile { .. }
         | Cmd::Bank { .. }
         | Cmd::Decode { .. }

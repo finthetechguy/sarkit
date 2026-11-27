@@ -261,6 +261,10 @@ fn bad_version() {
     expect(&p, "archive version `2.0` is not like");
     p.archive.version = "3.1.4".into();
     assert_eq!(p.version(), Some(0x0301_0400));
+    p.archive.stream_version = "2.1.0".into();
+    expect(&p, "stream version `2.1.0` is not");
+    p.archive.stream_version = "2.3.0".into();
+    assert_eq!(p.stream_version(), Some(0x0203_0000));
 }
 
 #[test]

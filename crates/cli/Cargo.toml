@@ -13,6 +13,7 @@ categories = ["command-line-utilities", "multimedia::audio"]
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
 ctrlc = "3"
+sarkit-build.workspace = true
 sarkit-convert.workspace = true
 sarkit-engine.workspace = true
 sarkit-format.workspace = true

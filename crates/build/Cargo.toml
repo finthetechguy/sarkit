@@ -2,7 +2,6 @@
 name = "sarkit-build"
 description = "Build, unpack and patch sound archives"
 version.workspace = true
-publish = false
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,10 +9,13 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+sarkit-convert.workspace = true
+sarkit-format.workspace = true
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 
 [dev-dependencies]
+sarkit-engine.workspace = true
 sarkit-testkit.workspace = true
 
 [lints]
