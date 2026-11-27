@@ -38,6 +38,7 @@ pub(crate) struct Options {
     pub(crate) no_loop: bool,
     pub(crate) rate: Option<u32>,
     pub(crate) tracks: Option<Vec<u8>>,
+    pub(crate) sound_maker: bool,
 }
 
 /// Parses `START:END` in samples.
@@ -130,7 +131,11 @@ pub(crate) fn run(input: &Path, out: &Path, opts: &Options) -> Result<String, St
     let codec = Codec::from(opts.codec);
     let fail = |e: sarkit_format::Error| format!("{}: {e}", out.display());
     let (bytes, loop_points) = if stream {
-        let mut spec = StreamSpec::new(channels, codec, audio.sample_rate);
+        let mut spec = if opts.sound_maker {
+            StreamSpec::sound_maker(channels, codec, audio.sample_rate)
+        } else {
+            StreamSpec::new(channels, codec, audio.sample_rate)
+        };
         spec.loop_points = audio.loop_points;
         if let Some(counts) = &opts.tracks {
             spec.tracks = Some(tracks(counts, audio.channels.len())?);
@@ -141,7 +146,11 @@ pub(crate) fn run(input: &Path, out: &Path, opts: &Options) -> Result<String, St
             .then_some((built.info.loop_start, built.info.loop_end));
         (built.to_bytes().map_err(fail)?, looped)
     } else {
-        let mut spec = WaveSpec::new(channels, codec, audio.sample_rate);
+        let mut spec = if opts.sound_maker {
+            WaveSpec::sound_maker(channels, codec, audio.sample_rate)
+        } else {
+            WaveSpec::new(channels, codec, audio.sample_rate)
+        };
         spec.loop_points = audio.loop_points;
         let built = Wave::build(&spec).map_err(fail)?;
         let looped = built.looped().then_some((built.loop_start, built.loop_end));

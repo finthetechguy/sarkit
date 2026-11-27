@@ -40,6 +40,9 @@ pub struct StreamSpec<'a> {
     pub loop_tail: bool,
     /// Bytes per channel in each block, a multiple of 0x20.
     pub block_bytes: u32,
+    /// Fills the seek table with the source samples before each block instead of the decoded ones,
+    /// as SoundMaker does.
+    pub seek_from_source: bool,
 }
 
 impl<'a> StreamSpec<'a> {
@@ -56,6 +59,15 @@ impl<'a> StreamSpec<'a> {
             align_loop: true,
             loop_tail: true,
             block_bytes: BLOCK_BYTES,
+            seek_from_source: false,
+        }
+    }
+
+    /// A one-shot 3DS stream laid out as SoundMaker writes it.
+    pub fn sound_maker(channels: Vec<&'a [i16]>, codec: Codec, sample_rate: u32) -> Self {
+        Self {
+            seek_from_source: true,
+            ..Self::new(channels, codec, sample_rate)
         }
     }
 
@@ -91,6 +103,14 @@ fn used_bytes(codec: Codec, samples: usize) -> usize {
 
 fn invalid(what: &'static str) -> Error {
     Error::new(ErrorKind::Invalid(what), 0)
+}
+
+/// Bytes of the last block that hold encoded data: whole DSP-ADPCM frames, as retail streams store.
+fn stored_bytes(codec: Codec, used: usize) -> usize {
+    match codec {
+        Codec::DspAdpcm => used.next_multiple_of(sarkit_codec::dsp::FRAME_BYTES),
+        _ => used,
+    }
 }
 
 /// Decodes what [`encode_channel`] produced, to read the history at each block start.
@@ -174,12 +194,16 @@ impl Stream {
         for samples in &sources {
             let loop_at = loop_points.map(|(s, _)| s as usize);
             let enc = encode_channel(samples, spec.codec, loop_at, endian);
-            let decoded = decode(spec.codec, &enc.data, &enc.adpcm, total)?;
+            let before = if spec.seek_from_source {
+                samples.clone()
+            } else {
+                decode(spec.codec, &enc.data, &enc.adpcm, total)?
+            };
             histories.push(
                 (0..seek_blocks)
                     .map(|k| {
                         let at = k * bsm_n;
-                        let h = |back: usize| at.checked_sub(back).map_or(0, |i| decoded[i]);
+                        let h = |back: usize| at.checked_sub(back).map_or(0, |i| before[i]);
                         SeekEntry {
                             history1: h(1),
                             history2: h(2),
@@ -198,7 +222,8 @@ impl Stream {
             for ch in &encoded {
                 let start = k * block_bytes;
                 if last {
-                    pad(&mut data, &ch[start..start + last_size], last_padded);
+                    let end = (start + stored_bytes(spec.codec, last_size)).min(ch.len());
+                    pad(&mut data, &ch[start..end], last_padded);
                 } else {
                     data.extend_from_slice(&ch[start..start + block_bytes]);
                 }
@@ -208,11 +233,8 @@ impl Stream {
             let size = used_bytes(spec.codec, overflow);
             for ch in &encoded {
                 let start = block_count as usize * block_bytes;
-                pad(
-                    &mut data,
-                    &ch[start..start + size],
-                    size.next_multiple_of(0x20),
-                );
+                let end = (start + stored_bytes(spec.codec, size)).min(ch.len());
+                pad(&mut data, &ch[start..end], size.next_multiple_of(0x20));
             }
         }
         let seek = (0..seek_blocks)
@@ -389,6 +411,30 @@ mod tests {
         let one_shot = Stream::build(&StreamSpec::new(vec![&a], Codec::DspAdpcm, 32000)).unwrap();
         assert_eq!(one_shot.info.loop_flag, 0);
         assert_eq!(one_shot.info.last_block_size, 357 * 8 + 1 + 1);
+    }
+
+    #[test]
+    fn sound_maker_seek_entries_hold_the_source() {
+        let a = tone(40_050, 0);
+        let spec = StreamSpec::sound_maker(vec![&a], Codec::DspAdpcm, 32000).looped(0, 40_050);
+        let s = Stream::build(&spec).unwrap();
+        for b in 1..s.info.block_count {
+            let at = (b * s.info.block_samples) as usize;
+            let e = s.seek_entry(b, 0).unwrap();
+            assert_eq!((e.history1, e.history2), (a[at - 1], a[at - 2]));
+        }
+        // The last block stores its last frame whole.
+        let last = s.block(s.info.block_count - 1, 0).unwrap();
+        assert_eq!(last.len(), s.info.last_block_size as usize);
+        let used = s.info.last_block_size as usize;
+        let start = s.data.len() - s.info.last_block_padded_size as usize;
+        let stored = &s.data[start..];
+        assert_eq!(stored[..used], *last);
+        assert!(
+            stored[used..used.next_multiple_of(8)]
+                .iter()
+                .any(|&b| b != 0)
+        );
     }
 
     #[test]

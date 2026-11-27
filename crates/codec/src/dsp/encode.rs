@@ -112,7 +112,7 @@ impl DspEncoder {
         self.history
     }
 
-    /// Encodes `samples` into whole frames; a short last frame is padded with zero nibbles.
+    /// Encodes `samples` into whole frames; a short last frame is encoded as if padded with zero samples.
     pub fn encode(&mut self, samples: &[i16]) -> Vec<u8> {
         let mut out = Vec::with_capacity(super::frame_bytes(samples.len()));
         for chunk in samples.chunks(FRAME_SAMPLES) {
@@ -121,7 +121,7 @@ impl DspEncoder {
         out
     }
 
-    /// Encodes up to 14 samples into one frame.
+    /// Encodes up to 14 samples into one frame, treating missing samples as zero.
     pub fn encode_frame(&mut self, samples: &[i16]) -> [u8; FRAME_BYTES] {
         let count = samples.len().min(FRAME_SAMPLES);
         let mut pcm = [0i32; FRAME_SAMPLES + 2];
@@ -136,7 +136,8 @@ impl DspEncoder {
         for index in 0..8 {
             let c1 = i32::from(self.coefficients[index * 2]);
             let c2 = i32::from(self.coefficients[index * 2 + 1]);
-            let trial = Trial::run(&pcm, count, c1, c2);
+            // A short frame is encoded as if the missing samples were zero.
+            let trial = Trial::run(&pcm, c1, c2);
             if trial.error < best_error {
                 best_error = trial.error;
                 best = Trial { index, ..trial };
@@ -174,13 +175,13 @@ struct Trial {
 }
 
 impl Trial {
-    fn run(pcm: &[i32; FRAME_SAMPLES + 2], count: usize, c1: i32, c2: i32) -> Self {
+    fn run(pcm: &[i32; FRAME_SAMPLES + 2], c1: i32, c2: i32) -> Self {
         let mut decoded = [0i32; FRAME_SAMPLES + 2];
         decoded[0] = pcm[0];
         decoded[1] = pcm[1];
 
         let mut distance = 0i32;
-        for s in 0..count {
+        for s in 0..FRAME_SAMPLES {
             let predicted = (pcm[s] * c2 + pcm[s + 1] * c1) / 2048;
             decoded[s + 2] = predicted;
             let residual = (pcm[s + 2] - predicted).clamp(-32768, 32767);
@@ -203,14 +204,14 @@ impl Trial {
             error = 0.0;
             let mut overflow = 0;
             let step = f64::from(1i32 << scale);
-            for s in 0..count {
+            for s in 0..FRAME_SAMPLES {
                 let predicted = decoded[s] * c2 + decoded[s + 1] * c1;
-                let residual = ((pcm[s + 2] << 11) - predicted) / 2048;
+                let residual = f64::from((pcm[s + 2] << 11) - predicted) / 2048.0;
                 let half = f64::from(0.4999999f32);
-                let mut nibble = if residual > 0 {
-                    (f64::from(residual) / step + half) as i32
+                let mut nibble = if residual > 0.0 {
+                    (residual / step + half) as i32
                 } else {
-                    (f64::from(residual) / step - half) as i32
+                    (residual / step - half) as i32
                 };
                 if nibble < -8 {
                     overflow = overflow.max(-8 - nibble);
@@ -237,9 +238,6 @@ impl Trial {
             if scale >= 12 || overflow <= 1 {
                 break;
             }
-        }
-        for n in &mut nibbles[count..] {
-            *n = 0;
         }
         Trial {
             index: 0,
@@ -590,6 +588,25 @@ mod tests {
             .decode(&enc.data, samples.len())
             .unwrap();
         (enc, dec)
+    }
+
+    #[test]
+    fn short_frame_is_encoded_as_if_padded_with_zeros() {
+        let input = sine(19, 31.0, 9000.0);
+        let coefs = design_coefficients(&input);
+        let short = DspEncoder::new(coefs, DspHistory::default()).encode(&input);
+        let mut padded = input.clone();
+        padded.resize(28, 0);
+        let mut enc = DspEncoder::new(coefs, DspHistory::default());
+        assert_eq!(short, enc.encode(&padded));
+        // The history still ends at the last real sample.
+        let mut enc = DspEncoder::new(coefs, DspHistory::default());
+        enc.encode(&input);
+        let dec = crate::DspDecoder::new(coefs, DspHistory::default())
+            .decode(&short, 19)
+            .unwrap();
+        assert_eq!(enc.history().history1, dec[18]);
+        assert_eq!(enc.history().history2, dec[17]);
     }
 
     #[test]

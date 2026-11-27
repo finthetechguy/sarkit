@@ -16,6 +16,12 @@ use crate::reader::Endian;
 pub const LOOP_TAIL: usize = 128;
 /// The wave version most retail files use.
 pub const VERSION: u32 = 0x0201_0000;
+/// The wave version SoundMaker 2.0 writes.
+pub const SOUND_MAKER_VERSION: u32 = 0x0200_0000;
+/// SoundMaker moves a loop start forward to a multiple of this many samples.
+pub const SOUND_MAKER_ALIGN: u32 = 896;
+/// SoundMaker repeats a shorter loop until it is at least this many samples.
+pub const SOUND_MAKER_MIN_LOOP: u32 = 1792;
 /// Offset of the first channel in the DATA block body, so samples start 0x20-aligned.
 const FIRST_CHANNEL: usize = 0x18;
 
@@ -38,6 +44,12 @@ pub struct WaveSpec<'a> {
     pub original_loop_start: u32,
     /// Stores [`LOOP_TAIL`] samples from the loop start after the loop end, as version 2.1 files do.
     pub loop_tail: bool,
+    /// Moves the loop start forward to a multiple of this many samples, or 0 to keep it.
+    pub loop_align: u32,
+    /// Repeats a shorter loop a whole number of times until it is at least this many samples.
+    pub min_loop: u32,
+    /// Ends a one-shot one sample before its last sample, which is still stored.
+    pub drop_last_sample: bool,
 }
 
 impl<'a> WaveSpec<'a> {
@@ -52,6 +64,21 @@ impl<'a> WaveSpec<'a> {
             version: VERSION,
             original_loop_start: 0,
             loop_tail: true,
+            loop_align: 0,
+            min_loop: 0,
+            drop_last_sample: false,
+        }
+    }
+
+    /// A one-shot 3DS wave laid out as SoundMaker 2.0 writes it.
+    pub fn sound_maker(channels: Vec<&'a [i16]>, codec: Codec, sample_rate: u32) -> Self {
+        Self {
+            version: SOUND_MAKER_VERSION,
+            loop_tail: false,
+            loop_align: SOUND_MAKER_ALIGN,
+            min_loop: SOUND_MAKER_MIN_LOOP,
+            drop_last_sample: true,
+            ..Self::new(channels, codec, sample_rate)
         }
     }
 
@@ -91,19 +118,36 @@ pub fn with_loop_tail(samples: &[i16], loop_points: Option<(u32, u32)>, tail: bo
 /// Moves the loop start forward to a multiple of `align` by repeating the start of the loop
 /// after its end, so the sound plays the same; returns the samples and the new loop points.
 pub fn align_loop(samples: &[i16], start: u32, end: u32, align: u32) -> (Vec<i16>, u32, u32) {
-    let (start_at, end_at) = (start as usize, end as usize);
+    unroll_loop(samples, start, end, align, 0)
+}
+
+/// Like [`align_loop`], but first repeats a loop shorter than `min_len` samples a whole number of
+/// times until it is at least that long.
+pub fn unroll_loop(
+    samples: &[i16],
+    start: u32,
+    end: u32,
+    align: u32,
+    min_len: u32,
+) -> (Vec<i16>, u32, u32) {
+    let end_at = (end as usize).min(samples.len());
+    let mut out = samples[..end_at].to_vec();
+    let len = end_at.saturating_sub(start as usize);
+    if len == 0 {
+        return (out, start, end);
+    }
+    let repeats = (min_len as usize).div_ceil(len).max(1);
     let shift = if align == 0 {
         0
     } else {
         (align - start % align) % align
     };
-    let mut out = samples[..end_at.min(samples.len())].to_vec();
-    if start_at < out.len() {
-        for i in 0..shift as usize {
-            out.push(out[start_at + i]);
-        }
+    let total = start as usize + shift as usize + repeats * len;
+    while out.len() < total {
+        out.push(out[out.len() - len]);
     }
-    (out, start + shift, end + shift)
+    let new_start = start + shift;
+    (out, new_start, new_start + (repeats * len) as u32)
 }
 
 /// Encodes one channel; `samples` already holds any loop tail.
@@ -190,19 +234,27 @@ impl Wave {
         if spec.channels.iter().any(|c| c.len() != len) {
             return Err(invalid("channels differ in length"));
         }
-        let (loop_start, loop_end) = match spec.loop_points {
-            Some((start, end)) if start >= end || end as usize > len => {
+        if let Some((start, end)) = spec.loop_points {
+            if start >= end || end as usize > len {
                 return Err(invalid("loop is outside the samples"));
             }
-            Some(points) => points,
-            None => (0, to_u32(len)?),
-        };
+        }
         let endian = spec.flavor.endian();
         let mut data = vec![0; FIRST_CHANNEL];
         let mut channels = Vec::with_capacity(spec.channels.len());
+        let mut loop_points = spec.loop_points;
         for samples in &spec.channels {
-            let samples = with_loop_tail(samples, spec.loop_points, spec.loop_tail);
-            let loop_at = spec.loop_points.map(|(s, _)| s as usize);
+            let (samples, points) = match spec.loop_points {
+                Some((start, end)) if spec.loop_align > 0 || spec.min_loop > 0 => {
+                    let (s, a, b) =
+                        unroll_loop(samples, start, end, spec.loop_align, spec.min_loop);
+                    (s, Some((a, b)))
+                }
+                points => (samples.to_vec(), points),
+            };
+            loop_points = points;
+            let samples = with_loop_tail(&samples, points, spec.loop_tail);
+            let loop_at = points.map(|(s, _)| s as usize);
             let enc = encode_channel(&samples, spec.codec, loop_at, endian);
             data.resize((data.len() + 8).next_multiple_of(0x20) - 8, 0);
             channels.push(Channel {
@@ -212,6 +264,11 @@ impl Wave {
             });
             data.extend_from_slice(&enc.data);
         }
+        let (loop_start, loop_end) = match loop_points {
+            Some(points) => points,
+            None if spec.drop_last_sample => (0, to_u32(len.saturating_sub(1))?),
+            None => (0, to_u32(len)?),
+        };
         Ok(Wave {
             header: header(
                 spec.flavor,
@@ -220,7 +277,7 @@ impl Wave {
                 &[type_id::WAVE_INFO_BLOCK, type_id::WAVE_DATA_BLOCK],
             ),
             encoding: spec.codec as u8,
-            loop_flag: u8::from(spec.loop_points.is_some()),
+            loop_flag: u8::from(loop_points.is_some()),
             reserved: 0,
             sample_rate: spec.sample_rate,
             loop_start,
@@ -340,6 +397,40 @@ mod tests {
             u16::from(wave.data[0x18 + 896 / 14 * 8])
         );
         assert_eq!(d.context.predictor_scale, u16::from(wave.data[0x18]));
+    }
+
+    #[test]
+    fn unroll_loop_repeats_a_short_loop() {
+        let a: Vec<i16> = (0..8000).map(|i| (i % 3000) as i16).collect();
+        let (out, start, end) = unroll_loop(&a, 6687, 7461, 896, 1792);
+        assert_eq!((start, end), (7168, 9490));
+        assert_eq!(out.len(), 9490);
+        assert_eq!(out[..7461], a[..7461]);
+        for (i, &s) in out.iter().enumerate().skip(6687) {
+            assert_eq!(s, a[6687 + (i - 6687) % 774], "sample {i}");
+        }
+        // A loop already long enough is only moved.
+        assert_eq!(
+            unroll_loop(&a, 0, 2000, 896, 1792).1..unroll_loop(&a, 0, 2000, 896, 1792).2,
+            0..2000
+        );
+    }
+
+    #[test]
+    fn sound_maker_layout() {
+        let a = tone(1000);
+        let w = Wave::build(&WaveSpec::sound_maker(vec![&a], Codec::DspAdpcm, 32000)).unwrap();
+        assert_eq!(w.header.version, SOUND_MAKER_VERSION);
+        // A one-shot ends one sample early but stores every sample.
+        assert_eq!((w.loop_flag, w.loop_end), (0, 999));
+        let all = Wave::build(&WaveSpec::new(vec![&a], Codec::DspAdpcm, 32000)).unwrap();
+        assert_eq!(w.samples(0), all.samples(0));
+        let looped =
+            Wave::build(&WaveSpec::sound_maker(vec![&a], Codec::DspAdpcm, 32000).looped(100, 900))
+                .unwrap();
+        // The 800-sample loop is repeated 3 times to reach the minimum length.
+        assert_eq!((looped.loop_start, looped.loop_end), (896, 3296));
+        assert_eq!(looped.samples(0).unwrap().len(), dsp::frame_bytes(3296));
     }
 
     #[test]

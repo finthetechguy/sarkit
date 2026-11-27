@@ -11,7 +11,8 @@ mod build;
 
 pub(crate) use build::header;
 pub use build::{
-    EncodedChannel, LOOP_TAIL, VERSION, WaveSpec, align_loop, encode_channel, with_loop_tail,
+    EncodedChannel, LOOP_TAIL, SOUND_MAKER_ALIGN, SOUND_MAKER_MIN_LOOP, SOUND_MAKER_VERSION,
+    VERSION, WaveSpec, align_loop, encode_channel, unroll_loop, with_loop_tail,
 };
 
 /// Reference type of a channel info entry.

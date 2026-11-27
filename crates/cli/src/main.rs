@@ -144,6 +144,9 @@ enum Cmd {
         /// Group the channels of a stream into tracks of these sizes, in order, such as `2,2`.
         #[arg(long, value_delimiter = ',', value_name = "COUNTS")]
         tracks: Option<Vec<u8>>,
+        /// Lay the file out as SoundMaker does, moving and repeating a wave's loop.
+        #[arg(long)]
+        sound_maker: bool,
     },
     /// Count how each sequence command is used across a folder of archives.
     Census {
@@ -276,6 +279,7 @@ fn run(cli: Cli) -> Result<(), String> {
         no_loop,
         rate,
         tracks,
+        sound_maker,
     } = &cli.command
     {
         let opts = encode::Options {
@@ -284,6 +288,7 @@ fn run(cli: Cli) -> Result<(), String> {
             no_loop: *no_loop,
             rate: *rate,
             tracks: tracks.clone(),
+            sound_maker: *sound_maker,
         };
         emit(&encode::run(file, out, &opts)?);
         return Ok(());
