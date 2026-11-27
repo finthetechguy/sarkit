@@ -269,6 +269,40 @@ fn bank_as_toml_and_back() {
 }
 
 #[test]
+fn bank_from_sound_maker_xml() {
+    let tone = temp("bank-tone.wav");
+    std::fs::write(&tone, tone_wav(32000, 8000, None)).unwrap();
+    let name = tone.file_name().unwrap().to_str().unwrap();
+    let xml = temp("bank.xml");
+    std::fs::write(
+        &xml,
+        format!("<Bank><Body><Bank><Items><Instrument><Parameters><ProgramNo>3</ProgramNo></Parameters>\
+         <Items><KeyRegion><Items><VelocityRegion><Parameters><FilePath>{name}</FilePath>\
+         </Parameters></VelocityRegion></Items></KeyRegion></Items></Instrument></Items></Bank></Body></Bank>"),
+    )
+    .unwrap();
+    let (bank, war) = (temp("bank-xml.bcbnk"), temp("bank-xml.bcwar"));
+    let (ok, out, err) = run(&[
+        "bank",
+        xml.to_str().unwrap(),
+        "-o",
+        bank.to_str().unwrap(),
+        "--waves",
+        war.to_str().unwrap(),
+        "--archive-id",
+        "0x05000002",
+    ]);
+    assert!(ok, "{err}");
+    assert!(out.contains(" bytes, 1 instrument, 1 wave\n"), "{out}");
+    assert!(out.contains("bank-xml.bcwar: "), "{out}");
+    let bank = sarkit_format::Bank::from_bytes(&std::fs::read(&bank).unwrap()).unwrap();
+    assert_eq!(bank.instruments.entries, [None, None, None, Some(0)]);
+    assert_eq!(bank.waves[0].archive.0, 0x0500_0002);
+    let war = sarkit_format::WaveArchive::from_bytes(&std::fs::read(&war).unwrap()).unwrap();
+    assert!(war.wave(0).unwrap().is_ok());
+}
+
+#[test]
 fn census() {
     let dir = fixture().parent().unwrap().to_path_buf();
     let v = json(&["census", "--json", dir.to_str().unwrap()]);

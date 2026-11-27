@@ -71,13 +71,20 @@ enum Cmd {
     },
     /// Write a `.bcbnk` file as TOML text, or TOML text as a `.bcbnk` file, picked by the output name.
     ///
-    /// The text keeps every field, so a bank written as text and back gives the same bytes.
+    /// The text keeps every field, so a bank written as text and back gives the same bytes. A
+    /// SoundMaker XML bank is read too, and `--waves` writes its sounds as a wave archive.
     Bank {
-        /// The `.bcbnk` or `.toml` file.
+        /// The `.bcbnk`, `.toml` or SoundMaker XML bank file.
         file: PathBuf,
         /// `.toml` or `.bcbnk` file to write.
         #[arg(short, long)]
         out: PathBuf,
+        /// `.bcwar` file to write with the sounds of a SoundMaker XML bank.
+        #[arg(long)]
+        waves: Option<PathBuf>,
+        /// Item ID of the wave archive that the bank points at, in hex.
+        #[arg(long, default_value = "05000000", value_parser = parse_hex)]
+        archive_id: u32,
     },
     /// Compile a MIDI file into a `.bcseq` file, as SoundMaker converts MIDI files.
     ///
@@ -246,8 +253,14 @@ fn run(cli: Cli) -> Result<(), String> {
         emit(&disasm::run(archive, sound.as_deref(), *from, *whole)?);
         return Ok(());
     }
-    if let Cmd::Bank { file, out } = &cli.command {
-        emit(&bank::run(file, out)?);
+    if let Cmd::Bank {
+        file,
+        out,
+        waves,
+        archive_id,
+    } = &cli.command
+    {
+        emit(&bank::run(file, out, waves.as_deref(), *archive_id)?);
         return Ok(());
     }
     if let Cmd::Compile { file, out, options } = &cli.command {
@@ -401,4 +414,10 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// A number in hex, with or without `0x`.
+fn parse_hex(text: &str) -> Result<u32, String> {
+    let digits = text.strip_prefix("0x").unwrap_or(text);
+    u32::from_str_radix(digits, 16).map_err(|_| format!("`{text}` is not a hex number"))
 }
