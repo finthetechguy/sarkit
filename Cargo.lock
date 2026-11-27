@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "sarkit-build"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "midly",
  "sarkit-convert",
@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "sarkit-cli"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "clap",
  "ctrlc",
@@ -859,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "sarkit-codec"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "sarkit-format",
  "sarkit-testkit",
@@ -867,7 +867,7 @@ dependencies = [
 
 [[package]]
 name = "sarkit-convert"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "encoding_rs",
  "midly",
@@ -882,7 +882,7 @@ dependencies = [
 
 [[package]]
 name = "sarkit-engine"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "criterion",
  "libm",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "sarkit-format"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "sarkit-codec",
  "sarkit-testkit",
@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "sarkit-output"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "cpal",
  "rtrb",
@@ -912,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "sarkit-testkit"
-version = "0.2.0"
+version = "0.4.0"
 
 [[package]]
 name = "semver"
