@@ -5,6 +5,7 @@
 mod census;
 mod decode;
 mod disasm;
+mod encode;
 mod export;
 mod extract;
 mod play;
@@ -110,13 +111,39 @@ enum Cmd {
         #[command(flatten)]
         output: render::Output,
     },
-    /// Decode a `.bcwav` or `.bcstm` file to a 16-bit WAV at its own rate, once from start to end.
+    /// Decode a `.bcwav` or `.bcstm` file to a 16-bit WAV at its own rate, once from start to end, with the loop in a `smpl` chunk.
     Decode {
         /// The wave or stream file.
         file: PathBuf,
         /// WAV file to write.
         #[arg(short, long)]
         out: PathBuf,
+    },
+    /// Encode a WAV or AIFF file as a `.bcwav` or `.bcstm` file, picked by the output name.
+    ///
+    /// The loop comes from the input's `smpl` or INST chunk unless `--loop` or `--no-loop` is given.
+    /// A stream's loop start moves forward to the next block, with the loop end moving by the same amount.
+    Encode {
+        /// The WAV or AIFF file.
+        file: PathBuf,
+        /// `.bcwav` or `.bcstm` file to write.
+        #[arg(short, long)]
+        out: PathBuf,
+        /// Sample format of the output.
+        #[arg(long, value_enum, default_value = "dsp")]
+        codec: encode::CodecArg,
+        /// Loop from START to END in samples of the input, END being the first sample after the loop.
+        #[arg(long = "loop", value_name = "START:END", value_parser = encode::parse_loop, conflicts_with = "no_loop")]
+        loop_points: Option<(u32, u32)>,
+        /// Play once, ignoring any loop in the input.
+        #[arg(long)]
+        no_loop: bool,
+        /// Resample to this rate in Hz first.
+        #[arg(long)]
+        rate: Option<u32>,
+        /// Group the channels of a stream into tracks of these sizes, in order, such as `2,2`.
+        #[arg(long, value_delimiter = ',', value_name = "COUNTS")]
+        tracks: Option<Vec<u8>>,
     },
     /// Count how each sequence command is used across a folder of archives.
     Census {
@@ -241,6 +268,26 @@ fn run(cli: Cli) -> Result<(), String> {
         emit(&decode::run(file, out)?);
         return Ok(());
     }
+    if let Cmd::Encode {
+        file,
+        out,
+        codec,
+        loop_points,
+        no_loop,
+        rate,
+        tracks,
+    } = &cli.command
+    {
+        let opts = encode::Options {
+            codec: *codec,
+            loop_points: *loop_points,
+            no_loop: *no_loop,
+            rate: *rate,
+            tracks: tracks.clone(),
+        };
+        emit(&encode::run(file, out, &opts)?);
+        return Ok(());
+    }
     if let Cmd::Census { dir, json } = &cli.command {
         emit(&census::run(dir, *json)?);
         return Ok(());
@@ -251,6 +298,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Extract { .. }
         | Cmd::Disasm { .. }
         | Cmd::Decode { .. }
+        | Cmd::Encode { .. }
         | Cmd::Census { .. }
         | Cmd::Render { .. }
         | Cmd::Play { .. }
@@ -268,6 +316,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Extract { .. }
         | Cmd::Disasm { .. }
         | Cmd::Decode { .. }
+        | Cmd::Encode { .. }
         | Cmd::Census { .. }
         | Cmd::Render { .. }
         | Cmd::Play { .. }

@@ -381,6 +381,91 @@ fn finish(mut audio: Audio) -> Result<Audio, AudioError> {
     Ok(audio)
 }
 
+/// Zero crossings of the resampling filter on each side.
+const TAPS: f64 = 16.0;
+/// Filter table entries per input sample.
+const TABLE_STEPS: usize = 512;
+
+/// Converts one channel from `from` Hz to `to` Hz with a windowed-sinc filter.
+pub fn resample(samples: &[i16], from: u32, to: u32) -> Vec<i16> {
+    if from == to || from == 0 || to == 0 {
+        return samples.to_vec();
+    }
+    let cutoff = (f64::from(to) / f64::from(from)).min(1.0);
+    let width = TAPS / cutoff;
+    let table: Vec<f64> = (0..=(width * TABLE_STEPS as f64).ceil() as usize + 1)
+        .map(|i| {
+            let x = i as f64 / TABLE_STEPS as f64;
+            if x >= width {
+                return 0.0;
+            }
+            let sinc = if x == 0.0 {
+                1.0
+            } else {
+                let a = core::f64::consts::PI * cutoff * x;
+                a.sin() / a
+            };
+            // Blackman window over the filter width.
+            let w = core::f64::consts::PI * (x / width + 1.0);
+            let window = 0.42 - 0.5 * w.cos() + 0.08 * (2.0 * w).cos();
+            cutoff * sinc * window
+        })
+        .collect();
+    let kernel = |x: f64| {
+        let pos = x.abs() * TABLE_STEPS as f64;
+        let i = pos as usize;
+        let f = pos - i as f64;
+        match (table.get(i), table.get(i + 1)) {
+            (Some(a), Some(b)) => a + (b - a) * f,
+            _ => 0.0,
+        }
+    };
+    let out_len = scale(samples.len() as u64, from, to) as usize;
+    let span = width.ceil() as i64;
+    (0..out_len as u64)
+        .map(|n| {
+            let pos = n * u64::from(from);
+            let base = (pos / u64::from(to)) as i64;
+            let frac = (pos % u64::from(to)) as f64 / f64::from(to);
+            let mut sum = 0.0;
+            for i in (base - span + 1)..=(base + span) {
+                let Some(&s) = usize::try_from(i).ok().and_then(|i| samples.get(i)) else {
+                    continue;
+                };
+                sum += f64::from(s) * kernel((i - base) as f64 - frac);
+            }
+            sum.round().clamp(-32768.0, 32767.0) as i16
+        })
+        .collect()
+}
+
+/// A sample position or count at `from` Hz moved to `to` Hz, rounded to the nearest sample.
+pub fn scale(pos: u64, from: u32, to: u32) -> u64 {
+    if from == 0 {
+        return pos;
+    }
+    (pos * u64::from(to) * 2 + u64::from(from)) / (u64::from(from) * 2)
+}
+
+impl Audio {
+    /// The audio converted to `rate` Hz, with the loop moved to match.
+    pub fn resampled(&self, rate: u32) -> Audio {
+        let from = self.sample_rate;
+        let at = |p: u32| u32::try_from(scale(u64::from(p), from, rate)).unwrap_or(u32::MAX);
+        Audio {
+            sample_rate: rate,
+            channels: self
+                .channels
+                .iter()
+                .map(|c| resample(c, from, rate))
+                .collect(),
+            loop_points: self.loop_points.map(|(s, e)| (at(s), at(e))),
+            root_key: self.root_key,
+            bits: self.bits,
+        }
+    }
+}
+
 /// The WAV file of 16-bit channels with an optional loop in a `smpl` chunk.
 pub fn wav_bytes(
     channels: &[Vec<i16>],
@@ -548,5 +633,40 @@ mod tests {
         for len in 0..good.len() {
             let _ = read(&good[..len]);
         }
+    }
+    #[test]
+    fn resampling_keeps_a_tone() {
+        let tone = |rate: u32, n: usize| -> Vec<i16> {
+            (0..n)
+                .map(|i| {
+                    let t = i as f64 / f64::from(rate);
+                    ((2.0 * core::f64::consts::PI * 1000.0 * t).sin() * 16000.0).round() as i16
+                })
+                .collect()
+        };
+        for (from, to) in [(48000, 32000), (22050, 32000), (44100, 32728)] {
+            let src = tone(from, from as usize / 4);
+            let out = resample(&src, from, to);
+            let want = tone(to, out.len());
+            assert_eq!(out.len() as u64, scale(src.len() as u64, from, to));
+            // Away from the edges the result is within a few steps of the ideal tone.
+            let worst = out[100..out.len() - 100]
+                .iter()
+                .zip(&want[100..])
+                .map(|(a, b)| (i32::from(*a) - i32::from(*b)).abs())
+                .max()
+                .unwrap();
+            assert!(worst <= 40, "{from} to {to}: {worst}");
+        }
+        assert_eq!(resample(&[1, 2, 3], 8000, 8000), [1, 2, 3]);
+        let audio = Audio {
+            sample_rate: 48000,
+            channels: vec![vec![0; 4800]],
+            loop_points: Some((300, 4800)),
+            root_key: None,
+            bits: 16,
+        };
+        let moved = audio.resampled(32000);
+        assert_eq!((moved.len(), moved.loop_points), (3200, Some((200, 3200))));
     }
 }

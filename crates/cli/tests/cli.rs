@@ -326,25 +326,30 @@ fn synthetic(name: &str) -> PathBuf {
 
 /// Runs `decode` on a synthetic file and returns the WAV's rate, channel count and samples.
 fn decode(name: &str) -> (u32, u16, Vec<i16>) {
+    let audio = decode_audio(&synthetic(name));
+    let channels = audio.channels.len() as u16;
+    let samples = (0..audio.len())
+        .flat_map(|i| audio.channels.iter().map(move |c| c[i]))
+        .collect();
+    (audio.sample_rate, channels, samples)
+}
+
+/// Runs `decode` on a file and reads the WAV back.
+fn decode_audio(file: &std::path::Path) -> sarkit_convert::audio::Audio {
+    let name = file.file_name().unwrap().to_string_lossy();
     let out = std::env::temp_dir().join(format!("sarkit-decode-{}-{name}.wav", std::process::id()));
     let (ok, _, err) = run(&[
         "decode",
-        synthetic(name).to_str().unwrap(),
+        file.to_str().unwrap(),
         "-o",
         out.to_str().unwrap(),
     ]);
     assert!(ok, "{err}");
     let bytes = std::fs::read(&out).unwrap();
     std::fs::remove_file(&out).unwrap();
-    assert_eq!(&bytes[..4], b"RIFF");
-    assert_eq!(u16::from_le_bytes([bytes[34], bytes[35]]), 16);
-    let channels = u16::from_le_bytes([bytes[22], bytes[23]]);
-    let rate = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
-    let samples = bytes[44..]
-        .chunks(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
-        .collect();
-    (rate, channels, samples)
+    let audio = sarkit_convert::audio::read(&bytes).unwrap();
+    assert_eq!(audio.bits, 16);
+    audio
 }
 
 #[test]
@@ -394,4 +399,215 @@ fn decode_refuses_other_files() {
         out.to_str().unwrap(),
     ]);
     assert!(!ok && err.contains("not a wave or stream file"), "{err}");
+}
+
+#[test]
+fn decode_writes_the_loop() {
+    let wave = decode_audio(&synthetic("sine_dsp.bcwav"));
+    let w = sarkit_format::Wave::from_bytes(&std::fs::read(synthetic("sine_dsp.bcwav")).unwrap())
+        .unwrap();
+    assert_eq!(
+        wave.loop_points,
+        w.looped().then_some((w.loop_start, w.loop_end))
+    );
+    let stream = decode_audio(&synthetic("sine.bcstm"));
+    assert_eq!(stream.loop_points, Some((0, stream.len() as u32)));
+}
+
+/// A temporary path for this test run.
+fn temp(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("sarkit-encode-{}-{name}", std::process::id()))
+}
+
+/// A stereo WAV of a 220 Hz tone, the right channel inverted.
+fn tone_wav(rate: u32, frames: u32, looped: Option<(u32, u32)>) -> Vec<u8> {
+    let left: Vec<i16> = (0..frames)
+        .map(|i| {
+            let t = f64::from(i) / f64::from(rate);
+            ((2.0 * std::f64::consts::PI * 220.0 * t).sin() * 8000.0) as i16
+        })
+        .collect();
+    let right = left.iter().map(|s| -s).collect();
+    sarkit_convert::audio::wav_bytes(&[left, right], rate, looped)
+}
+
+#[test]
+fn encode_and_decode_round_trip() {
+    let input = temp("tone.wav");
+    std::fs::write(&input, tone_wav(32000, 40_000, Some((5000, 39_000)))).unwrap();
+    for (codec, ext) in [
+        ("pcm16", "bcwav"),
+        ("pcm8", "bcwav"),
+        ("dsp", "bcwav"),
+        ("ima", "bcwav"),
+        ("pcm16", "bcstm"),
+        ("dsp", "bcstm"),
+        ("ima", "bcstm"),
+    ] {
+        let out = temp(&format!("tone-{codec}.{ext}"));
+        let (ok, text, err) = run(&[
+            "encode",
+            input.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--codec",
+            codec,
+        ]);
+        assert!(ok, "{codec} {ext}: {err}");
+        let back = decode_audio(&out);
+        let bytes = std::fs::read(&out).unwrap();
+        std::fs::remove_file(&out).unwrap();
+        let src = sarkit_convert::audio::read(&std::fs::read(&input).unwrap()).unwrap();
+        assert_eq!(back.sample_rate, 32000);
+        assert_eq!(back.channels.len(), 2);
+        let (start, end) = back.loop_points.unwrap();
+        assert!(text.ends_with(&format!("loop {start}..{end}\n")), "{text}");
+        if ext == "bcwav" {
+            assert_eq!((start, end), (5000, 39_000));
+            if codec == "pcm16" {
+                assert_eq!(
+                    back.channels,
+                    src.channels
+                        .iter()
+                        .map(|c| c[..39_000].to_vec())
+                        .collect::<Vec<_>>()
+                );
+            }
+        } else {
+            // The loop start moves to the next block, and the loop repeats from there.
+            assert_eq!(end - start, 34_000, "{codec}");
+            let c = sarkit_format::Stream::from_bytes(&bytes)
+                .unwrap()
+                .codec()
+                .unwrap();
+            let block = sarkit_format::stm::block_samples(c, sarkit_format::stm::BLOCK_BYTES);
+            assert_eq!(start, 5000u32.next_multiple_of(block), "{codec}");
+        }
+        // IMA-ADPCM needs a few hundred samples to reach the step size of the tone.
+        for (a, b) in back.channels.iter().zip(&src.channels) {
+            let err: i64 = a
+                .iter()
+                .zip(b)
+                .take(5000)
+                .skip(200)
+                .map(|(x, y)| (i64::from(*x) - i64::from(*y)).abs())
+                .max()
+                .unwrap();
+            assert!(err < 700, "{codec} {ext}: {err}");
+        }
+    }
+    std::fs::remove_file(&input).unwrap();
+}
+
+#[test]
+fn encode_options() {
+    let input = temp("opts.wav");
+    std::fs::write(&input, tone_wav(48000, 4800, Some((480, 4800)))).unwrap();
+    let encode = |out: &str, extra: &[&str]| {
+        let out = temp(out);
+        let mut args = vec![
+            "encode",
+            input.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let result = run(&args);
+        (result, out)
+    };
+
+    let ((ok, _, err), out) = encode("r.bcwav", &["--rate", "32000", "--codec", "pcm16"]);
+    assert!(ok, "{err}");
+    let back = decode_audio(&out);
+    assert_eq!(
+        (back.sample_rate, back.len(), back.loop_points),
+        (32000, 3200, Some((320, 3200)))
+    );
+
+    let ((ok, _, err), out) = encode("l.bcwav", &["--loop", "100:200"]);
+    assert!(ok, "{err}");
+    assert_eq!(decode_audio(&out).loop_points, Some((100, 200)));
+    let ((ok, _, err), out) = encode("n.bcwav", &["--no-loop"]);
+    assert!(ok, "{err}");
+    assert_eq!(decode_audio(&out).loop_points, None);
+
+    let ((ok, _, err), out) = encode("t.bcstm", &["--tracks", "1,1"]);
+    assert!(ok, "{err}");
+    let stream = sarkit_format::Stream::from_bytes(&std::fs::read(&out).unwrap()).unwrap();
+    let tracks = stream.tracks.unwrap();
+    assert_eq!(
+        tracks
+            .iter()
+            .map(|t| t.channels.clone())
+            .collect::<Vec<_>>(),
+        [vec![0], vec![1]]
+    );
+
+    for (name, extra, want) in [
+        ("bad.wav", &[][..], "must end in .bcwav or .bcstm"),
+        ("bad1.bcwav", &["--loop", "300:200"][..], "does not fit"),
+        ("bad2.bcwav", &["--loop", "1:99999"][..], "does not fit"),
+        (
+            "bad3.bcwav",
+            &["--tracks", "2"][..],
+            "only applies to .bcstm",
+        ),
+        (
+            "bad4.bcstm",
+            &["--tracks", "1"][..],
+            "gives 1 channel but the input has 2",
+        ),
+        ("bad5.bcwav", &["--loop", "x"][..], "is not START:END"),
+        ("bad6.bcwav", &["--rate", "0"][..], "must be above 0"),
+    ] {
+        let ((ok, _, err), _) = encode(name, extra);
+        assert!(!ok && err.contains(want), "{name}: {err}");
+    }
+    for name in ["r.bcwav", "l.bcwav", "n.bcwav", "t.bcstm"] {
+        std::fs::remove_file(temp(name)).unwrap();
+    }
+    std::fs::remove_file(&input).unwrap();
+}
+
+#[test]
+fn theme_example_from_the_docs() {
+    let docs = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/src/tools.md"),
+    )
+    .unwrap();
+    let theme = &docs[docs.find("### Home Menu theme music").unwrap()..];
+    let block = theme
+        .split("```text\n")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
+    let mut lines = block.lines();
+    let command = lines.next().unwrap().strip_prefix("$ sarkit ").unwrap();
+    let want = lines.next().unwrap();
+
+    // A 90-second stereo song at 44100 Hz.
+    let dir = temp("theme");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("song.wav"), tone_wav(44100, 44100 * 90, None)).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_sarkit"))
+        .args(command.split(' '))
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), want);
+
+    let bytes = std::fs::read(dir.join("bgm.bcstm")).unwrap();
+    assert!(bytes.len() <= 3_371_008);
+    let stream = sarkit_format::Stream::from_bytes(&bytes).unwrap();
+    assert_eq!(stream.codec(), Some(sarkit_format::wav::Codec::DspAdpcm));
+    assert_eq!(stream.info.sample_rate, 32000);
+    assert!(stream.looped());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
