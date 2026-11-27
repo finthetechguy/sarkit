@@ -258,6 +258,22 @@ impl Group {
         finish(w, size, start)
     }
 
+    /// Where each embedded file starts, from the start of the group, with its file ID.
+    pub fn file_offsets(&self) -> Result<Vec<(u32, usize)>> {
+        let start = usize::from(self.header.header_size);
+        let files_body = start + self.info_len()? + 8;
+        let mut pos = 0;
+        let mut out = Vec::new();
+        for e in &self.entries {
+            if let Some(d) = &e.data {
+                pos += pad(files_body + pos);
+                out.push((e.file_id, files_body + pos));
+                pos += d.len();
+            }
+        }
+        Ok(out)
+    }
+
     /// The bytes of an embedded file, by archive file ID.
     pub fn file(&self, file_id: u32) -> Option<&[u8]> {
         self.entries
@@ -372,6 +388,10 @@ mod tests {
                     assert_eq!(back.trailing_padding, trailing);
                     assert_eq!(back.to_bytes().unwrap(), bytes);
                     assert_eq!(back.file(5), Some(&[2u8; 0x10][..]));
+                    for (id, at) in back.file_offsets().unwrap() {
+                        let data = back.file(id).unwrap();
+                        assert_eq!(&bytes[at..at + data.len()], data);
+                    }
                     assert_eq!(back.file(9), None);
                 }
             }
