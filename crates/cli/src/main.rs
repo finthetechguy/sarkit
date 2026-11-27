@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod census;
+mod compile;
 mod decode;
 mod disasm;
 mod encode;
@@ -66,6 +67,18 @@ enum Cmd {
         /// Print the whole sequence file of the sound, with every label.
         #[arg(long)]
         whole: bool,
+    },
+    /// Compile a MIDI file into a `.bcseq` file, as SoundMaker converts MIDI files.
+    ///
+    /// Channel N plays on track N. Markers named `[` and `]` set the loop.
+    Compile {
+        /// The MIDI file.
+        file: PathBuf,
+        /// `.bcseq` file to write.
+        #[arg(short, long)]
+        out: PathBuf,
+        #[command(flatten)]
+        options: compile::Options,
     },
     /// Assemble text MML into a `.bcseq` file.
     ///
@@ -222,6 +235,10 @@ fn run(cli: Cli) -> Result<(), String> {
         emit(&disasm::run(archive, sound.as_deref(), *from, *whole)?);
         return Ok(());
     }
+    if let Cmd::Compile { file, out, options } = &cli.command {
+        emit(&compile::run(file, out, options)?);
+        return Ok(());
+    }
     if let Cmd::Asm { file, out } = &cli.command {
         emit(&disasm::assemble(file, out)?);
         return Ok(());
@@ -324,6 +341,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Extract { .. }
         | Cmd::Disasm { .. }
         | Cmd::Asm { .. }
+        | Cmd::Compile { .. }
         | Cmd::Decode { .. }
         | Cmd::Encode { .. }
         | Cmd::Census { .. }
@@ -343,6 +361,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Extract { .. }
         | Cmd::Disasm { .. }
         | Cmd::Asm { .. }
+        | Cmd::Compile { .. }
         | Cmd::Decode { .. }
         | Cmd::Encode { .. }
         | Cmd::Census { .. }

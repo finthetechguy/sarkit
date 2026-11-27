@@ -12,6 +12,7 @@ categories = ["multimedia::audio", "multimedia::encoding"]
 
 [dependencies]
 encoding_rs = "0.8"
+midly = { version = "0.5", default-features = false, features = ["std"] }
 sarkit-codec.workspace = true
 sarkit-engine.workspace = true
 sarkit-format.workspace = true

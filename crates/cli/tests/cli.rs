@@ -185,6 +185,46 @@ fn whole_listing_assembles_back() {
 }
 
 #[test]
+fn compile_midi() {
+    let path = fixture();
+    let path = path.to_str().unwrap();
+    let mid = temp_wav("compile.mid");
+    let (ok, _, err) = run(&["export", path, "SEQ_SHORT", "--midi", mid.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let (out, mml) = (temp_wav("compile.bcseq"), temp_wav("compile.mml"));
+    let (ok, text, err) = run(&[
+        "compile",
+        mid.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--name",
+        "short",
+        "--timebase",
+        "48",
+        "--mml",
+        mml.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    assert!(text.ends_with(" bytes, 1 track, 0 shared bars\n"), "{text}");
+    let mml = std::fs::read_to_string(&mml).unwrap();
+    assert!(mml.starts_with("SMF_short_Begin:\n"), "{mml}");
+    assert!(!mml.contains("timebase"), "{mml}");
+    // The listing of the compiled file is the text that was written, apart from blank lines.
+    let (ok, listing, err) = run(&["disasm", out.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let lines = |t: &str| {
+        t.lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines(&listing), lines(&mml));
+
+    let (ok, _, err) = run(&["compile", path, "-o", out.to_str().unwrap()]);
+    assert!(!ok && err.contains("not a MIDI file"), "{err}");
+}
+
+#[test]
 fn census() {
     let dir = fixture().parent().unwrap().to_path_buf();
     let v = json(&["census", "--json", dir.to_str().unwrap()]);

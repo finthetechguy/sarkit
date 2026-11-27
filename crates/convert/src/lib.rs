@@ -4,6 +4,7 @@
 
 pub mod asm;
 pub mod audio;
+pub mod compile;
 pub mod midi;
 pub mod mml;
 pub mod plan;
