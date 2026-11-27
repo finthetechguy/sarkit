@@ -124,6 +124,8 @@ enum Cmd {
     Patch {
         /// The `.bcsar` file.
         archive: PathBuf,
+        /// A `patch.toml` file listing replacements and new sounds; its paths count from its folder.
+        patch_file: Option<PathBuf>,
         /// `.bcsar` file to write.
         #[arg(short, long)]
         out: PathBuf,
@@ -329,11 +331,12 @@ fn run(cli: Cli) -> Result<(), String> {
     }
     if let Cmd::Patch {
         archive,
+        patch_file,
         out,
         options,
     } = &cli.command
     {
-        emit(&patch::run(archive, out, options)?);
+        emit(&patch::run(archive, patch_file.as_deref(), out, options)?);
         return Ok(());
     }
     if let Cmd::Compile { file, out, options } = &cli.command {

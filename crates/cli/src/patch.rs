@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use sarkit_build::Cache;
-use sarkit_build::patch::{Addition, PatchOptions, patch};
+use sarkit_build::patch::{Addition, PatchFile, PatchOptions, patch};
 
 /// Options of `patch`.
 #[derive(Debug, clap::Args)]
@@ -17,6 +17,9 @@ pub(crate) struct Options {
     /// Folder that the archive's stream file paths count from [default: the archive's folder].
     #[arg(long, value_name = "DIR")]
     external: Option<PathBuf>,
+    /// Refuse a patch that makes any file or group load larger.
+    #[arg(long)]
+    strict_size: bool,
 }
 
 fn split(arg: &str, what: &str) -> Result<(String, PathBuf), String> {
@@ -27,15 +30,24 @@ fn split(arg: &str, what: &str) -> Result<(String, PathBuf), String> {
 }
 
 /// Runs `patch` and returns a summary.
-pub(crate) fn run(archive: &Path, out: &Path, options: &Options) -> Result<String, String> {
+pub(crate) fn run(
+    archive: &Path,
+    patch_file: Option<&Path>,
+    out: &Path,
+    options: &Options,
+) -> Result<String, String> {
     let bytes = std::fs::read(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
-    let mut o = PatchOptions {
-        external_root: options
+    let mut o = match patch_file {
+        Some(p) => PatchFile::load(p).map_err(|e| e.0)?,
+        None => PatchOptions::default(),
+    };
+    if options.external.is_some() || o.external_root.is_none() {
+        o.external_root = options
             .external
             .clone()
-            .or_else(|| archive.parent().map(Path::to_path_buf)),
-        ..PatchOptions::default()
-    };
+            .or_else(|| archive.parent().map(Path::to_path_buf));
+    }
+    o.strict_size |= options.strict_size;
     for r in &options.replace {
         o.replace.push(split(r, "`NAME=FILE`")?);
     }
@@ -51,7 +63,7 @@ pub(crate) fn run(archive: &Path, out: &Path, options: &Options) -> Result<Strin
         });
     }
     if o.replace.is_empty() && o.add.is_empty() {
-        return Err("nothing to patch: give `--replace` or `--add`".into());
+        return Err("nothing to patch: give a `patch.toml` file, `--replace` or `--add`".into());
     }
     let patched = patch(&bytes, &o, &Cache::none()).map_err(|e| e.0)?;
     for w in &patched.warnings {
@@ -67,10 +79,9 @@ pub(crate) fn run(archive: &Path, out: &Path, options: &Options) -> Result<Strin
         std::fs::write(&full, data).map_err(|e| format!("{}: {e}", full.display()))?;
     }
     Ok(format!(
-        "{}: {} bytes, was {}; {} replaced, {} added, {} stream files\n",
+        "{}{}: {} replaced, {} added, {} stream files\n",
+        patched.report,
         out.display(),
-        patched.archive.len(),
-        bytes.len(),
         o.replace.len(),
         o.add.len(),
         patched.streams.len()

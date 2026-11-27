@@ -35,6 +35,8 @@ pub struct PatchOptions {
     pub add: Vec<Addition>,
     /// Folder that the archive's stream paths count from, to keep the settings of replaced streams.
     pub external_root: Option<PathBuf>,
+    /// Refuse a patch that makes any file or group load larger.
+    pub strict_size: bool,
 }
 
 /// A patched archive.
@@ -50,6 +52,8 @@ pub struct Patched {
     pub streams: Vec<(String, Vec<u8>)>,
     /// Things to know about the result.
     pub warnings: Vec<String>,
+    /// How the sizes of files and group loads changed.
+    pub report: SizeReport,
 }
 
 fn file_data(items: &ArchiveItems, id: u32) -> Option<&[u8]> {
@@ -158,13 +162,299 @@ pub fn patch(bytes: &[u8], options: &PatchOptions, cache: &Cache) -> Result<Patc
         .build()
         .and_then(|a| a.to_bytes())
         .map_err(|e| err(format!("archive: {e}")))?;
+    let report = size_report(bytes, &archive)?;
+    if options.strict_size {
+        let grown: Vec<String> = report
+            .files
+            .iter()
+            .filter(|f| f.after > f.before)
+            .map(|f| f.name.clone())
+            .chain(
+                report
+                    .groups
+                    .iter()
+                    .filter(|g| g.after > g.before)
+                    .map(|g| format!("group {}", g.name)),
+            )
+            .collect();
+        if !grown.is_empty() {
+            return Err(err(format!(
+                "these grow, and strict size checking refuses any growth: {}",
+                grown.join(", ")
+            )));
+        }
+    }
+    warnings.extend(report.warnings.iter().cloned());
     Ok(Patched {
         before,
         after: items,
         archive,
         streams,
         warnings,
+        report,
     })
+}
+
+/// A group load that grows by more than this percentage of its old size gets a warning.
+pub const GROWTH_PERCENT: usize = 2;
+/// A group load that grows by more than this many bytes gets a warning.
+pub const GROWTH_BYTES: usize = 4096;
+
+/// Heap bytes that loading a file of `size` bytes on its own takes.
+pub fn load_cost(size: usize) -> usize {
+    size.next_multiple_of(32) + 32
+}
+
+/// The size of one file before and after a patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSize {
+    /// File ID.
+    pub id: u32,
+    /// The item that uses the file, as text.
+    pub name: String,
+    /// Bytes before; 0 for a new file.
+    pub before: usize,
+    /// Bytes after.
+    pub after: usize,
+}
+
+/// The heap bytes that loading one group takes, before and after a patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupSize {
+    /// The group's name.
+    pub name: String,
+    /// Bytes before.
+    pub before: usize,
+    /// Bytes after.
+    pub after: usize,
+}
+
+/// How a patch changed the sizes of an archive.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SizeReport {
+    /// Archive bytes before.
+    pub archive_before: usize,
+    /// Archive bytes after.
+    pub archive_after: usize,
+    /// Each file whose data changed.
+    pub files: Vec<FileSize>,
+    /// Each group.
+    pub groups: Vec<GroupSize>,
+    /// Group loads that grew past the limits.
+    pub warnings: Vec<String>,
+}
+
+fn signed(before: usize, after: usize) -> String {
+    match after >= before {
+        true => format!("+{}", after - before),
+        false => format!("-{}", before - after),
+    }
+}
+
+impl std::fmt::Display for SizeReport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(
+            f,
+            "archive  {} -> {} bytes ({})",
+            self.archive_before,
+            self.archive_after,
+            signed(self.archive_before, self.archive_after)
+        )?;
+        for x in &self.files {
+            writeln!(
+                f,
+                "file {:>4}  {:<32} {:>9} -> {:>9} ({})",
+                x.id,
+                x.name,
+                x.before,
+                x.after,
+                signed(x.before, x.after)
+            )?;
+        }
+        for g in &self.groups {
+            writeln!(
+                f,
+                "group  {:<32} {:>9} -> {:>9} heap bytes ({})",
+                g.name,
+                g.before,
+                g.after,
+                signed(g.before, g.after)
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// The name of the first item that uses each file.
+fn owners(items: &ArchiveItems) -> Vec<String> {
+    let mut out: Vec<Option<String>> = vec![None; items.files.len()];
+    let mut set = |id: u32, name: String| {
+        if let Some(slot @ None) = out.get_mut(id as usize) {
+            *slot = Some(name);
+        }
+    };
+    let label = |kind: &str, name: &Option<String>, i: usize| match name {
+        Some(n) => format!("{kind} {n}"),
+        None => format!("{kind} {i}"),
+    };
+    for (i, s) in items.sounds.iter().enumerate() {
+        set(s.item.file_id, label("sound", &s.name, i));
+    }
+    for (i, g) in items.sound_groups.iter().enumerate() {
+        for &id in g.item.file_ids.iter().flatten() {
+            set(id, label("set", &g.name, i));
+        }
+    }
+    for (i, b) in items.banks.iter().enumerate() {
+        set(b.item.file_id, label("bank", &b.name, i));
+    }
+    for (i, w) in items.wave_archives.iter().enumerate() {
+        set(w.item.fields[0], label("wave archive", &w.name, i));
+    }
+    for (i, g) in items.groups.iter().enumerate() {
+        set(g.item.fields[0], label("group", &g.name, i));
+    }
+    out.into_iter()
+        .enumerate()
+        .map(|(i, n)| n.unwrap_or_else(|| format!("file {i}")))
+        .collect()
+}
+
+/// The heap bytes that loading each group of `archive` takes, by group.
+fn group_loads(archive: &SoundArchive, items: &ArchiveItems) -> Vec<(String, usize)> {
+    let size = |id: u32| archive.file_data(id).map_or(0, <[u8]>::len);
+    items
+        .groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| {
+            let file = g.item.fields[0];
+            let mut cost = load_cost(size(file));
+            if let Some(ArchiveFile::Group(spec)) = items.files.get(file as usize) {
+                cost += spec
+                    .files
+                    .iter()
+                    .filter(|e| !e.embedded)
+                    .map(|e| load_cost(size(e.file_id)))
+                    .sum::<usize>();
+            }
+            (g.name.clone().unwrap_or_else(|| format!("group {i}")), cost)
+        })
+        .collect()
+}
+
+/// Compares the archive `before` with the archive `after`, made from it by a patch.
+pub fn size_report(before: &[u8], after: &[u8]) -> Result<SizeReport, BuildError> {
+    let open = |b: &[u8]| -> Result<(SoundArchive, ArchiveItems), BuildError> {
+        let a = SoundArchive::from_bytes(b).map_err(|e| err(format!("archive: {e}")))?;
+        let i = ArchiveItems::from_archive(&a).map_err(|e| err(format!("archive: {e}")))?;
+        Ok((a, i))
+    };
+    let (a0, i0) = open(before)?;
+    let (a1, i1) = open(after)?;
+    let names = owners(&i1);
+    let mut files = Vec::new();
+    for id in 0..i1.files.len() as u32 {
+        let (old, new) = (file_data(&i0, id), file_data(&i1, id));
+        if new.is_some() && old != new {
+            files.push(FileSize {
+                id,
+                name: names[id as usize].clone(),
+                before: old.map_or(0, <[u8]>::len),
+                after: new.map_or(0, <[u8]>::len),
+            });
+        }
+    }
+    let old_loads = group_loads(&a0, &i0);
+    let mut groups = Vec::new();
+    let mut warnings = Vec::new();
+    for ((name, after), (_, before)) in group_loads(&a1, &i1).into_iter().zip(old_loads) {
+        let growth = after.saturating_sub(before);
+        if growth > GROWTH_BYTES || growth * 100 > before * GROWTH_PERCENT {
+            warnings.push(format!(
+                "loading group {name} takes {growth} more heap bytes ({before} -> {after}); the games measured had under 3 % of their heap spare"
+            ));
+        }
+        groups.push(GroupSize {
+            name,
+            before,
+            after,
+        });
+    }
+    Ok(SizeReport {
+        archive_before: before.len(),
+        archive_after: after.len(),
+        files,
+        groups,
+        warnings,
+    })
+}
+
+/// A `patch.toml` file: replacements and new sounds to apply together.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PatchFile {
+    /// New sources, by item name.
+    #[serde(default)]
+    pub replace: std::collections::BTreeMap<String, PathBuf>,
+    /// New sounds.
+    #[serde(default)]
+    pub add: Vec<AddEntry>,
+    /// Folder that the archive's stream paths count from.
+    pub external: Option<PathBuf>,
+    /// Refuse any growth.
+    #[serde(default)]
+    pub strict_size: bool,
+}
+
+/// One new sound of a `patch.toml` file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddEntry {
+    /// Name of the new sound.
+    pub name: String,
+    /// The sound to copy.
+    pub like: String,
+    /// The file the new sound plays.
+    pub source: PathBuf,
+}
+
+impl PatchFile {
+    /// Reads a `patch.toml` text.
+    pub fn from_toml(text: &str) -> Result<Self, BuildError> {
+        toml::from_str(text).map_err(|e| err(e.to_string()))
+    }
+
+    /// Options for these changes, with paths counted from `base`.
+    pub fn options(&self, base: &Path) -> PatchOptions {
+        PatchOptions {
+            replace: self
+                .replace
+                .iter()
+                .map(|(n, p)| (n.clone(), base.join(p)))
+                .collect(),
+            add: self
+                .add
+                .iter()
+                .map(|a| Addition {
+                    name: a.name.clone(),
+                    like: a.like.clone(),
+                    source: base.join(&a.source),
+                })
+                .collect(),
+            external_root: self.external.as_ref().map(|e| base.join(e)),
+            strict_size: self.strict_size,
+        }
+    }
+
+    /// Reads a `patch.toml` file; its paths count from its folder.
+    pub fn load(path: &Path) -> Result<PatchOptions, BuildError> {
+        let text =
+            std::fs::read_to_string(path).map_err(|e| err(format!("{}: {e}", path.display())))?;
+        let file =
+            Self::from_toml(&text).map_err(|e| err(format!("{}: {}", path.display(), e.0)))?;
+        Ok(file.options(path.parent().unwrap_or(Path::new(""))))
+    }
 }
 
 /// The start of each sound that plays sequence file `file`, by sound index.

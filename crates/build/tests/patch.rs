@@ -337,3 +337,112 @@ fn corpus_waves_streams_banks_and_new_sounds() {
     assert!(e.contains("new wave sounds cannot be added"), "{e}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The first TOML block after the `patch.toml` heading of the tools chapter.
+fn documented_patch_file() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/src/tools.md");
+    let text = fs::read_to_string(path).unwrap();
+    let section = &text[text.find("### `patch.toml`").unwrap()..];
+    let start = section.find("```toml\n").unwrap() + 8;
+    let end = start + section[start..].find("```").unwrap();
+    section[start..end].to_string()
+}
+
+#[test]
+fn documented_patch_file_reads() {
+    let file = sarkit_build::patch::PatchFile::from_toml(&documented_patch_file()).unwrap();
+    let options = file.options(Path::new("mods"));
+    assert!(!options.replace.is_empty());
+    assert!(options.replace.iter().all(|(_, p)| p.starts_with("mods")));
+    assert!(!options.add.is_empty());
+    assert!(sarkit_build::patch::PatchFile::from_toml("[replace]\nA = 1\nunknown = 2").is_err());
+    assert!(sarkit_build::patch::PatchFile::from_toml("strict = true").is_err());
+}
+
+#[test]
+fn corpus_size_report() {
+    use sarkit_build::patch::load_cost;
+    let Some(bytes) = corpus_file("TetrisAxis/simple.bcsar") else {
+        return;
+    };
+    let dir = scratch("size");
+    let before = items(&bytes);
+    let i = before
+        .sounds
+        .iter()
+        .position(|s| s.name.as_deref() == Some("SEQ_MARIOKART"))
+        .unwrap();
+    let file = before.sounds[i].item.file_id;
+    let old = data(&before, file as usize).unwrap().to_vec();
+    let seq = sarkit_format::Sequence::from_bytes(&old).unwrap();
+    // A longer sequence: the same code with a run of extra notes before the end.
+    let text = sarkit_convert::mml::listing(&seq);
+    let extra: String = (0..2000).map(|_| "    cn4 100, 1\n    wait 1\n").collect();
+    let at = text.rfind("    fin").unwrap();
+    let longer = format!("{}{extra}{}", &text[..at], &text[at..]);
+    let source = dir.join("long.mml");
+    fs::write(&source, longer).unwrap();
+    let options = PatchOptions {
+        replace: vec![("SEQ_MARIOKART".into(), source.clone())],
+        ..PatchOptions::default()
+    };
+    let patched = patch(&bytes, &options, &Cache::none()).unwrap();
+    let new = data(&patched.after, file as usize).unwrap().len();
+    let r = &patched.report;
+    assert_eq!(
+        (r.archive_before, r.archive_after),
+        (bytes.len(), patched.archive.len())
+    );
+    assert_eq!(r.files.len(), 1);
+    assert_eq!(
+        (r.files[0].id, r.files[0].before, r.files[0].after),
+        (file, old.len(), new)
+    );
+    assert_eq!(r.files[0].name, "sound SEQ_MARIOKART");
+
+    // GROUP_BGM embeds its files, so its load is the group file alone.
+    let group_size = |b: &[u8]| {
+        let archive = SoundArchive::from_bytes(b).unwrap();
+        let it = items(b);
+        archive
+            .file_data(it.groups[0].item.fields[0])
+            .unwrap()
+            .len()
+    };
+    let g = &r.groups[0];
+    assert_eq!(g.name, "GROUP_BGM");
+    assert_eq!(g.before, load_cost(group_size(&bytes)));
+    assert_eq!(g.after, load_cost(group_size(&patched.archive)));
+    assert!(g.after - g.before > 4096);
+    assert!(
+        patched
+            .warnings
+            .iter()
+            .any(|w| w.contains("group GROUP_BGM"))
+    );
+    let text = r.to_string();
+    let line = text.lines().find(|l| l.starts_with("file")).unwrap();
+    let numbers: Vec<&str> = line.split_whitespace().collect();
+    assert!(numbers.contains(&old.len().to_string().as_str()), "{text}");
+    assert!(numbers.contains(&new.to_string().as_str()), "{text}");
+
+    // Strict size checking refuses growth, and allows a patch that keeps sizes.
+    let strict = PatchOptions {
+        strict_size: true,
+        ..options
+    };
+    let e = patch(&bytes, &strict, &Cache::none()).unwrap_err();
+    assert!(e.0.contains("refuses any growth"), "{e}");
+    let bank = sarkit_format::Bank::from_bytes(data(&before, 8).unwrap()).unwrap();
+    let toml = dir.join("bank.toml");
+    fs::write(&toml, sarkit_convert::bank_toml::to_toml(&bank)).unwrap();
+    let same = PatchOptions {
+        replace: vec![("BANK_BGM".into(), toml)],
+        strict_size: true,
+        ..PatchOptions::default()
+    };
+    let patched = patch(&bytes, &same, &Cache::none()).unwrap();
+    assert!(patched.report.files.is_empty());
+    assert!(patched.report.groups.iter().all(|g| g.before == g.after));
+    let _ = fs::remove_dir_all(&dir);
+}
