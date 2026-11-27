@@ -1,13 +1,14 @@
 //! Sequence bytecode to text MML, in the style of SoundMaker sources.
 //!
-//! Only code that can run from the start offset is listed. Jumps, calls and
-//! `opentrack` targets are followed, and each target gets a label.
+//! [`disassemble`] lists only the code that can run from a start offset. Jumps, calls and
+//! `opentrack` targets are followed, and each target gets a label. [`listing`] lists a whole
+//! sequence file, which [`crate::asm::assemble`] turns back into the same bytes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write};
 
-use sarkit_format::Endian;
-use sarkit_format::seq::{Arg, ArgMode, Command, Event, TimeMode, decode};
+use sarkit_format::seq::{Arg, ArgMode, Command, Event, Sequence, TimeMode, decode, encode};
+use sarkit_format::{Endian, Writer};
 
 /// Something that stops the listing from being trusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,7 +66,7 @@ enum Target {
     Jump,
 }
 
-const NOTE_NAMES: [&str; 12] = [
+pub(crate) const NOTE_NAMES: [&str; 12] = [
     "cn", "cs", "dn", "ds", "en", "fn", "fs", "gn", "gs", "an", "as", "bn",
 ];
 
@@ -80,7 +81,7 @@ pub fn note_name(key: u8) -> String {
     }
 }
 
-fn control_name(op: u8) -> Option<&'static str> {
+pub(crate) fn control_name(op: u8) -> Option<&'static str> {
     Some(match op {
         0xb0 => "timebase",
         0xb1 => "env_hold",
@@ -132,7 +133,7 @@ fn control_name(op: u8) -> Option<&'static str> {
 }
 
 /// Names for an on/off control with a plain 0 or 1 value.
-fn switch_names(op: u8) -> Option<(&'static str, &'static str)> {
+pub(crate) fn switch_names(op: u8) -> Option<(&'static str, &'static str)> {
     Some(match op {
         0xb2 => ("monophonic_off", "monophonic_on"),
         0xbf => ("frontbypass_off", "frontbypass_on"),
@@ -144,7 +145,7 @@ fn switch_names(op: u8) -> Option<(&'static str, &'static str)> {
     })
 }
 
-fn variable_name(sub: u8) -> Option<&'static str> {
+pub(crate) fn variable_name(sub: u8) -> Option<&'static str> {
     Some(match sub {
         0x80 => "setvar",
         0x81 => "addvar",
@@ -306,7 +307,7 @@ fn format_event(ev: &Event, labels: &BTreeMap<u32, String>) -> String {
                 _ => {
                     args.push(match (op, value) {
                         (0xcc, Arg::U8(v)) => mod_type(v),
-                        (0xc9, Arg::U8(v)) => note_name(v & 0x7f),
+                        (0xc9, Arg::U8(v)) if v < 0x80 => note_name(v),
                         (0xc3 | 0xc4, a) => arg_text(a, true),
                         (_, a) => arg_text(a, false),
                     });
@@ -484,6 +485,152 @@ pub fn disassemble(
         commands: events.iter().map(|(&o, &(ev, _))| (o, ev)).collect(),
         problems,
     }
+}
+
+/// One item of a whole-file listing.
+#[derive(Debug, Clone, Copy)]
+enum Item {
+    Event(Event),
+    Byte(u8),
+}
+
+/// Lists a whole sequence file as text that assembles back to the same bytes.
+///
+/// Bytes that no command covers exactly, such as data cut off by a label, are kept with
+/// `#bytes`. The 0xFF that ends the data and the zeros after it are left out, since the
+/// assembler adds them back; data that does not end that way is listed whole.
+pub fn listing(seq: &Sequence) -> String {
+    let data = seq.data();
+    let endian = seq.data_endian();
+    let header = usize::from(seq.header.header_size);
+    let padded = |n: usize| (header + 8 + n).next_multiple_of(0x20) - header - 8;
+    let mut end = data.len();
+    while end > 0 && data[end - 1] == 0 {
+        end -= 1;
+    }
+    // The assembler adds back the last 0xFF and the zeros after it.
+    if end > 0 && data[end - 1] == 0xff && padded(end) == data.len() {
+        end -= 1;
+    } else {
+        end = data.len();
+    }
+
+    let mut bounds: BTreeSet<u32> = seq
+        .labels
+        .iter()
+        .map(|l| l.offset)
+        .filter(|&o| (o as usize) < end)
+        .collect();
+    let mut targets: BTreeMap<u32, Target> = BTreeMap::new();
+    let items = loop {
+        let items = sweep(data, end, endian, &bounds);
+        let before = bounds.len();
+        for item in items.values() {
+            let Item::Event(ev) = item else {
+                continue;
+            };
+            let (o, t) = match ev.command {
+                Command::Jump(o) => (o, Target::Jump),
+                Command::Call(o) => (o, Target::Call),
+                Command::OpenTrack { track, offset } => (offset, Target::Track(track)),
+                _ => continue,
+            };
+            if (o as usize) <= end {
+                bounds.insert(o);
+                let e = targets.entry(o).or_insert(t);
+                *e = (*e).min(t);
+            }
+        }
+        if bounds.len() == before {
+            break items;
+        }
+    };
+
+    let mut names: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    let mut sorted: Vec<_> = seq
+        .labels
+        .iter()
+        .filter(|l| (l.offset as usize) <= end)
+        .collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    for l in sorted {
+        names
+            .entry(l.offset)
+            .or_default()
+            .push(String::from_utf8_lossy(&l.name).into_owned());
+    }
+    for (&o, &t) in &targets {
+        names.entry(o).or_insert_with(|| {
+            vec![match t {
+                Target::Track(n) => format!("_track{n}_{o:04x}"),
+                Target::Call => format!("_sub_{o:04x}"),
+                Target::Jump => format!("_loop_{o:04x}"),
+            }]
+        });
+    }
+    let first: BTreeMap<u32, String> = names.iter().map(|(&o, n)| (o, n[0].clone())).collect();
+
+    let mut text = String::new();
+    if seq.header.version != crate::asm::VERSION {
+        let _ = writeln!(text, "#version 0x{:08x}", seq.header.version);
+    }
+    let mut raw: Vec<u8> = Vec::new();
+    let flush = |text: &mut String, raw: &mut Vec<u8>| {
+        for chunk in raw.chunks(16) {
+            let bytes: Vec<String> = chunk.iter().map(|b| format!("0x{b:02x}")).collect();
+            let _ = writeln!(text, "    #bytes {}", bytes.join(", "));
+        }
+        raw.clear();
+    };
+    for (&at, item) in &items {
+        if let Some(labels) = names.get(&at) {
+            flush(&mut text, &mut raw);
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            for l in labels {
+                let _ = writeln!(text, "{l}:");
+            }
+        }
+        match item {
+            Item::Byte(b) => raw.push(*b),
+            Item::Event(ev) => {
+                flush(&mut text, &mut raw);
+                let _ = writeln!(text, "    {}", format_event(ev, &first));
+            }
+        }
+    }
+    flush(&mut text, &mut raw);
+    // Labels on the end marker, which the assembler adds after the last line.
+    for l in names.get(&(end as u32)).into_iter().flatten() {
+        let _ = writeln!(text, "{l}:");
+    }
+    text
+}
+
+/// Decodes `data[..end]` front to back, with a command wherever one fits between the bounds
+/// and encodes back to the same bytes, and single bytes elsewhere.
+fn sweep(data: &[u8], end: usize, endian: Endian, bounds: &BTreeSet<u32>) -> BTreeMap<u32, Item> {
+    let mut items = BTreeMap::new();
+    let mut pc = 0;
+    while pc < end {
+        let fits = decode(data, pc, endian).ok().filter(|&(ev, next)| {
+            let inside = bounds.range(pc as u32 + 1..next as u32).next().is_some();
+            let mut w = Writer::new(endian);
+            next <= end && !inside && encode(&ev, &mut w).is_ok() && w.as_slice() == &data[pc..next]
+        });
+        match fits {
+            Some((ev, next)) => {
+                items.insert(pc as u32, Item::Event(ev));
+                pc = next;
+            }
+            None => {
+                items.insert(pc as u32, Item::Byte(data[pc]));
+                pc += 1;
+            }
+        }
+    }
+    items
 }
 
 #[cfg(test)]

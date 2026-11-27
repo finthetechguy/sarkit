@@ -147,6 +147,44 @@ fn disasm() {
 }
 
 #[test]
+fn whole_listing_assembles_back() {
+    let path = fixture();
+    let path = path.to_str().unwrap();
+    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("asm");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let (ok, _, err) = run(&["extract", path, "-o", tmp.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    let original = tmp.join("SEQ_SHORT.bcseq");
+    let (ok, whole, err) = run(&["disasm", path, "SEQ_SHORT", "--whole"]);
+    assert!(ok && whole.starts_with("SEQ_SHORT:\n"), "{err}");
+    let (ok, loose, _) = run(&["disasm", original.to_str().unwrap()]);
+    assert!(ok && loose == whole);
+    let (text, built) = (tmp.join("short.mml"), tmp.join("short.bcseq"));
+    std::fs::write(&text, &whole).unwrap();
+    let (ok, out, err) = run(&["asm", text.to_str().unwrap(), "-o", built.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert!(
+        out.ends_with(": 192 bytes, 37 bytes of code, 1 label\n"),
+        "{out}"
+    );
+    assert_eq!(
+        std::fs::read(&built).unwrap(),
+        std::fs::read(&original).unwrap()
+    );
+
+    std::fs::write(&text, "start:\n    jump nowhere\n").unwrap();
+    let (ok, _, err) = run(&["asm", text.to_str().unwrap(), "-o", built.to_str().unwrap()]);
+    assert!(
+        !ok && err.contains("line 2: unknown label `nowhere`"),
+        "{err}"
+    );
+    let (ok, _, err) = run(&["disasm", original.to_str().unwrap(), "SEQ_SHORT"]);
+    assert!(!ok && err.contains("listed whole"), "{err}");
+    let (ok, _, err) = run(&["disasm", path]);
+    assert!(!ok && err.contains("name a sequence sound"), "{err}");
+}
+
+#[test]
 fn census() {
     let dir = fixture().parent().unwrap().to_path_buf();
     let v = json(&["census", "--json", dir.to_str().unwrap()]);

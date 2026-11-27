@@ -1,10 +1,30 @@
-//! `disasm`: a sequence sound as text MML.
+//! `disasm`: a sequence as text MML, and `asm`: text MML as a sequence file.
 
-use sarkit_convert::mml::disassemble;
-use sarkit_format::{Sequence, SoundArchive};
+use std::path::Path;
+
+use sarkit_convert::asm::{assemble as assemble_text, decode_text};
+use sarkit_convert::mml::{disassemble, listing};
+use sarkit_format::{FileKind, Sequence, SoundArchive};
 
 /// Runs `disasm` and returns the listing.
-pub(crate) fn run(archive: &SoundArchive, name: &str, from: Option<u32>) -> Result<String, String> {
+pub(crate) fn run(
+    path: &Path,
+    name: Option<&str>,
+    from: Option<u32>,
+    whole: bool,
+) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let magic = bytes.get(..4).and_then(|m| <[u8; 4]>::try_from(m).ok());
+    if magic.and_then(FileKind::from_magic) == Some(FileKind::Sequence) {
+        if name.is_some() || from.is_some() {
+            return Err("a `.bcseq` file is always listed whole, with no sound or `--from`".into());
+        }
+        let seq = Sequence::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        return Ok(listing(&seq));
+    }
+    let archive =
+        SoundArchive::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    let name = name.ok_or("name a sequence sound of the archive")?;
     let (_, sound) = archive
         .sound_by_name(name)
         .ok_or_else(|| format!("no sound named `{name}`"))?;
@@ -15,6 +35,9 @@ pub(crate) fn run(archive: &SoundArchive, name: &str, from: Option<u32>) -> Resu
         .file_data(sound.file_id)
         .map_err(|e| format!("file {} of `{name}`: {e}", sound.file_id))?;
     let seq = Sequence::from_bytes(data).map_err(|e| format!("file {}: {e}", sound.file_id))?;
+    if whole {
+        return Ok(listing(&seq));
+    }
     let labels: Vec<(u32, &str)> = seq
         .labels
         .iter()
@@ -31,4 +54,24 @@ pub(crate) fn run(archive: &SoundArchive, name: &str, from: Option<u32>) -> Resu
         eprintln!("warning: {p}");
     }
     Ok(listing.text)
+}
+
+/// Runs `asm` and returns a summary line.
+pub(crate) fn assemble(file: &Path, out: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let assembled =
+        assemble_text(&decode_text(&bytes)).map_err(|e| format!("{}: {e}", file.display()))?;
+    let data = assembled
+        .to_sequence()
+        .to_bytes()
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    std::fs::write(out, &data).map_err(|e| format!("{}: {e}", out.display()))?;
+    Ok(format!(
+        "{}: {} bytes, {} bytes of code, {} label{}\n",
+        out.display(),
+        data.len(),
+        assembled.data.len(),
+        assembled.labels.len(),
+        if assembled.labels.len() == 1 { "" } else { "s" }
+    ))
 }

@@ -52,14 +52,30 @@ enum Cmd {
         only: Option<String>,
     },
     /// Print a sequence sound as text MML, following the code from its start.
+    ///
+    /// Given a `.bcseq` file, or `--whole`, it prints the whole sequence file instead, which `asm`
+    /// turns back into the same bytes.
     Disasm {
-        /// The `.bcsar` file.
+        /// The `.bcsar` or `.bcseq` file.
         archive: PathBuf,
-        /// Name of a sequence sound.
-        sound: String,
+        /// Name of a sequence sound, needed for a `.bcsar` file.
+        sound: Option<String>,
         /// Start at this offset into the sequence data instead, such as `0x1a0`.
-        #[arg(long, value_parser = parse_offset)]
+        #[arg(long, value_parser = parse_offset, conflicts_with = "whole")]
         from: Option<u32>,
+        /// Print the whole sequence file of the sound, with every label.
+        #[arg(long)]
+        whole: bool,
+    },
+    /// Assemble text MML into a `.bcseq` file.
+    ///
+    /// The text may be UTF-8 or Shift-JIS. Labels that do not start with `_` go in the label table.
+    Asm {
+        /// The text MML file.
+        file: PathBuf,
+        /// `.bcseq` file to write.
+        #[arg(short, long)]
+        out: PathBuf,
     },
     /// Render a sequence, stream or wave sound to a WAV file.
     Render {
@@ -200,9 +216,14 @@ fn run(cli: Cli) -> Result<(), String> {
         archive,
         sound,
         from,
+        whole,
     } = &cli.command
     {
-        emit(&disasm::run(&open(archive)?, sound, *from)?);
+        emit(&disasm::run(archive, sound.as_deref(), *from, *whole)?);
+        return Ok(());
+    }
+    if let Cmd::Asm { file, out } = &cli.command {
+        emit(&disasm::assemble(file, out)?);
         return Ok(());
     }
     if let Cmd::Render {
@@ -302,6 +323,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Tree { target, sound } => (target, sound.as_deref()),
         Cmd::Extract { .. }
         | Cmd::Disasm { .. }
+        | Cmd::Asm { .. }
         | Cmd::Decode { .. }
         | Cmd::Encode { .. }
         | Cmd::Census { .. }
@@ -320,6 +342,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Tree { .. } => report::tree(&archive, sound, target.json)?,
         Cmd::Extract { .. }
         | Cmd::Disasm { .. }
+        | Cmd::Asm { .. }
         | Cmd::Decode { .. }
         | Cmd::Encode { .. }
         | Cmd::Census { .. }
