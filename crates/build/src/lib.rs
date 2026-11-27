@@ -6,6 +6,7 @@ pub mod cache;
 pub mod compile;
 pub mod decode;
 pub mod ids;
+pub mod import;
 pub mod layout;
 pub mod manifest;
 pub mod patch;

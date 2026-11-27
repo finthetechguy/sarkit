@@ -18,14 +18,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use quick_xml::events::Event;
-use quick_xml::reader::Reader;
 use sarkit_format::bnk::{self, Bank, Envelope, Layout, RegionTable, Shared, velocity_bit};
 use sarkit_format::common::{FileHeader, Flavor, ItemId, OptionParams, SizedReference, type_id};
 use sarkit_format::wav::{Codec, WaveSpec};
 use sarkit_format::{Wave, WaveArchive};
 
 use crate::audio;
+use crate::xml::{self, Node};
 
 /// Version of the bank files SoundMaker writes.
 pub const VERSION: u32 = 0x0100_0100;
@@ -104,28 +103,13 @@ impl WaveTable {
     }
 }
 
-/// An XML element with its text and children.
-#[derive(Debug, Default)]
-struct Node {
-    name: String,
-    text: String,
-    children: Vec<Node>,
+/// Number and envelope parameters of a SoundMaker item.
+trait Params {
+    fn number<T: std::str::FromStr>(&self, name: &str, default: T) -> Result<T, BankXmlError>;
+    fn envelope(&self) -> Result<Option<Envelope>, BankXmlError>;
 }
 
-impl Node {
-    fn child(&self, name: &str) -> Option<&Node> {
-        self.children.iter().find(|c| c.name == name)
-    }
-
-    fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> {
-        self.children.iter().filter(move |c| c.name == name)
-    }
-
-    /// The text of a parameter of this item.
-    fn param(&self, name: &str) -> Option<&str> {
-        Some(self.child("Parameters")?.child(name)?.text.trim())
-    }
-
+impl Params for Node {
     fn number<T: std::str::FromStr>(&self, name: &str, default: T) -> Result<T, BankXmlError> {
         match self.param(name) {
             None => Ok(default),
@@ -135,24 +119,8 @@ impl Node {
         }
     }
 
-    fn enabled(&self) -> bool {
-        self.param("IsEnabled") != Some("False")
-    }
-
-    /// Items of this node with the given element name.
-    fn items<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> {
-        self.child("Items")
-            .into_iter()
-            .flat_map(move |i| i.all(name))
-            .filter(|n| n.enabled())
-    }
-
     fn envelope(&self) -> Result<Option<Envelope>, BankXmlError> {
-        let Some(p) = self
-            .child("Parameters")
-            .and_then(|p| p.child("Envelope"))
-            .and_then(|e| e.child("Parameters"))
-        else {
+        let Some(p) = self.path(&["Parameters", "Envelope", "Parameters"]) else {
             return Ok(None);
         };
         let get = |name: &str| -> Result<u8, BankXmlError> {
@@ -171,63 +139,7 @@ impl Node {
 }
 
 fn parse(text: &str) -> Result<Node, BankXmlError> {
-    let mut reader = Reader::from_str(text);
-    let mut stack = vec![Node::default()];
-    loop {
-        let event = reader
-            .read_event()
-            .map_err(|e| err(format!("XML at byte {}: {e}", reader.buffer_position())))?;
-        match event {
-            Event::Start(e) => stack.push(Node {
-                name: String::from_utf8_lossy(e.local_name().as_ref()).into_owned(),
-                ..Node::default()
-            }),
-            Event::Empty(e) => {
-                let node = Node {
-                    name: String::from_utf8_lossy(e.local_name().as_ref()).into_owned(),
-                    ..Node::default()
-                };
-                if let Some(top) = stack.last_mut() {
-                    top.children.push(node);
-                }
-            }
-            Event::Text(t) => {
-                let s = t.decode().map_err(|e| err(format!("XML text: {e}")))?;
-                if let Some(top) = stack.last_mut() {
-                    top.text.push_str(&s);
-                }
-            }
-            Event::GeneralRef(r) => {
-                let name = r.decode().map_err(|e| err(format!("XML text: {e}")))?;
-                let c = match name.as_ref() {
-                    "lt" => "<",
-                    "gt" => ">",
-                    "amp" => "&",
-                    "apos" => "'",
-                    "quot" => "\"",
-                    other => return Err(err(format!("unknown XML entity `&{other};`"))),
-                };
-                if let Some(top) = stack.last_mut() {
-                    top.text.push_str(c);
-                }
-            }
-            Event::End(_) => {
-                let node = stack
-                    .pop()
-                    .ok_or_else(|| err("XML closes more than it opens"))?;
-                match stack.last_mut() {
-                    Some(top) => top.children.push(node),
-                    None => return Err(err("XML closes more than it opens")),
-                }
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    match stack.pop() {
-        Some(root) if stack.is_empty() => Ok(root),
-        _ => Err(err("XML ends inside an element")),
-    }
+    xml::parse(text).map_err(err)
 }
 
 /// A table over 0 to 127 from regions with their inclusive ranges, in any order.

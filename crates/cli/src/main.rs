@@ -11,6 +11,7 @@ mod disasm;
 mod encode;
 mod export;
 mod extract;
+mod import;
 mod patch;
 mod play;
 mod render;
@@ -117,6 +118,17 @@ enum Cmd {
         out: PathBuf,
         #[command(flatten)]
         options: unpack::Options,
+    },
+    /// Write a project manifest from a SoundMaker project.
+    ///
+    /// Source paths in the manifest count from its folder, and the project's MIDI, MML, XML bank
+    /// and AIFF files are used as they are.
+    ImportSoundmaker {
+        /// The `.cspj` file.
+        project: PathBuf,
+        /// Manifest to write.
+        #[arg(short, long)]
+        out: PathBuf,
     },
     /// Give some sounds or banks of an archive new sources, and keep everything else as it is.
     ///
@@ -329,6 +341,10 @@ fn run(cli: Cli) -> Result<(), String> {
         emit(&unpack::run(archive, out, options)?);
         return Ok(());
     }
+    if let Cmd::ImportSoundmaker { project, out } = &cli.command {
+        emit(&import::run(project, out)?);
+        return Ok(());
+    }
     if let Cmd::Patch {
         archive,
         patch_file,
@@ -448,6 +464,7 @@ fn run(cli: Cli) -> Result<(), String> {
         | Cmd::Build { .. }
         | Cmd::Unpack { .. }
         | Cmd::Patch { .. }
+        | Cmd::ImportSoundmaker { .. }
         | Cmd::Compile { .. }
         | Cmd::Bank { .. }
         | Cmd::Decode { .. }
@@ -472,6 +489,7 @@ fn run(cli: Cli) -> Result<(), String> {
         | Cmd::Build { .. }
         | Cmd::Unpack { .. }
         | Cmd::Patch { .. }
+        | Cmd::ImportSoundmaker { .. }
         | Cmd::Compile { .. }
         | Cmd::Bank { .. }
         | Cmd::Decode { .. }

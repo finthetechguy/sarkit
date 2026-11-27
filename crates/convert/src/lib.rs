@@ -14,3 +14,4 @@ pub mod sf2;
 pub mod sf2_import;
 pub mod smf;
 pub mod wav;
+pub mod xml;
