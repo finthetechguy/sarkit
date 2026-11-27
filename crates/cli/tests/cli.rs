@@ -512,7 +512,13 @@ fn decode(name: &str) -> (u32, u16, Vec<i16>) {
 /// Runs `decode` on a file and reads the WAV back.
 fn decode_audio(file: &std::path::Path) -> sarkit_convert::audio::Audio {
     let name = file.file_name().unwrap().to_string_lossy();
-    let out = std::env::temp_dir().join(format!("sarkit-decode-{}-{name}.wav", std::process::id()));
+    // Tests run in parallel and may decode the same file, so each call writes its own WAV.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let out = std::env::temp_dir().join(format!(
+        "sarkit-decode-{}-{n}-{name}.wav",
+        std::process::id()
+    ));
     let (ok, _, err) = run(&[
         "decode",
         file.to_str().unwrap(),
