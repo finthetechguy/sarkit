@@ -94,6 +94,25 @@ fn unpack_and_check(bytes: &[u8], dir: &Path, external: Option<PathBuf>) -> Proj
     project
 }
 
+/// Builds an unpacked project and checks it gives back the archive and its stream files.
+fn same_bytes(project: &Project, dir: &Path, bytes: &[u8], streams: &Path, what: &Path) {
+    let built =
+        build(project, dir, &Cache::none()).unwrap_or_else(|e| panic!("{}: {e}", what.display()));
+    assert!(
+        built.archive == bytes,
+        "{}: the archive differs",
+        what.display()
+    );
+    for (path, data) in &built.streams {
+        let original = fs::read(streams.join(path)).unwrap();
+        assert!(
+            *data == original,
+            "{}: stream {path} differs",
+            what.display()
+        );
+    }
+}
+
 #[test]
 fn example_archive_unpacks() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project");
@@ -108,7 +127,8 @@ fn example_archive_unpacks() {
     }
     let out = dir.join("project");
     fs::create_dir_all(&out).unwrap();
-    let unpacked = unpack_and_check(&built.archive, &out, Some(archive_dir));
+    let unpacked = unpack_and_check(&built.archive, &out, Some(archive_dir.clone()));
+    same_bytes(&unpacked, &out, &built.archive, &archive_dir, &out);
 
     assert_eq!(unpacked.streams.len(), 1);
     let stream = &unpacked.streams[0];
@@ -141,6 +161,14 @@ fn example_archive_unpacks() {
     let played = sarkit_engine::render::render_sound(&archive, 5, &options).unwrap();
     let peak = played.samples.iter().fold(0f32, |m, s| m.max(s.abs()));
     assert!(peak > 0.05, "peak {peak}");
+
+    // Items cannot be added on top of the layout.
+    let mut more = unpacked.clone();
+    let mut extra = more.players[0].clone();
+    extra.name = "PLAYER_EXTRA".into();
+    more.players.push(extra);
+    let e = build(&more, &out, &Cache::none()).unwrap_err();
+    assert!(e.0.contains("new: PLAYER_EXTRA"), "{e}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -153,10 +181,78 @@ fn corpus_archives_unpack() {
     for path in sarkit_testkit::archives(&root) {
         let bytes = fs::read(&path).unwrap();
         let dir = scratch("corpus");
-        unpack_and_check(&bytes, &dir, path.parent().map(Path::to_path_buf));
+        let project = unpack_and_check(&bytes, &dir, path.parent().map(Path::to_path_buf));
+        same_bytes(&project, &dir, &bytes, path.parent().unwrap(), &path);
         let _ = fs::remove_dir_all(&dir);
         count += 1;
     }
     eprintln!("{count} archives unpacked");
     assert!(count > 0);
+}
+
+/// Indices of the files that differ between two archives.
+fn changed_files(a: &[u8], b: &[u8]) -> Vec<usize> {
+    let a = ArchiveItems::from_archive(&SoundArchive::from_bytes(a).unwrap()).unwrap();
+    let b = ArchiveItems::from_archive(&SoundArchive::from_bytes(b).unwrap()).unwrap();
+    assert_eq!(a.sounds, b.sounds);
+    assert_eq!(a.banks, b.banks);
+    assert_eq!(a.wave_archives, b.wave_archives);
+    assert_eq!(a.files.len(), b.files.len());
+    (0..a.files.len())
+        .filter(|&i| data(&a, i as u32) != data(&b, i as u32))
+        .collect()
+}
+
+#[test]
+fn corpus_edits_change_only_their_file() {
+    let Some(root) = sarkit_testkit::corpus_dir() else {
+        return;
+    };
+    let path = root.join("TetrisAxis/simple.bcsar");
+    if !path.is_file() {
+        eprintln!("skipped: no sample archive");
+        return;
+    }
+    let bytes = fs::read(&path).unwrap();
+    let items = ArchiveItems::from_archive(&SoundArchive::from_bytes(&bytes).unwrap()).unwrap();
+    let dir = scratch("edit");
+    let project = unpack_and_check(&bytes, &dir, None);
+
+    // One note of one sequence.
+    let seq = &project.sequences[0];
+    let file = dir.join(&seq.source);
+    let text = fs::read_to_string(&file).unwrap();
+    let at = text.find("    cn5 ").expect("a C5 note");
+    let edited = format!("{}    dn5 {}", &text[..at], &text[at + 8..]);
+    fs::write(&file, edited).unwrap();
+    let built = build(&project, &dir, &Cache::none()).unwrap();
+    let i = items
+        .sounds
+        .iter()
+        .position(|s| s.name.as_deref() == Some(&seq.name))
+        .unwrap();
+    let seq_file = items.sounds[i].item.file_id as usize;
+    assert_eq!(changed_files(&bytes, &built.archive), [seq_file]);
+    fs::write(&file, text).unwrap();
+
+    // One sample of one wave.
+    let warc = project
+        .wave_archives
+        .iter()
+        .find(|w| !w.waves.is_empty())
+        .unwrap();
+    let wav = dir.join(&warc.waves[0]);
+    let mut samples = fs::read(&wav).unwrap();
+    let last = samples.len() - 2;
+    samples[last] ^= 0x40;
+    fs::write(&wav, samples).unwrap();
+    let built = build(&project, &dir, &Cache::none()).unwrap();
+    let k = project
+        .wave_archives
+        .iter()
+        .position(|w| w.name == warc.name)
+        .unwrap();
+    let warc_file = items.wave_archives[k].item.fields[0] as usize;
+    assert_eq!(changed_files(&bytes, &built.archive), [warc_file]);
+    let _ = fs::remove_dir_all(&dir);
 }

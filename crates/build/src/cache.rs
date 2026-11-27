@@ -12,7 +12,7 @@ pub struct Cache {
 }
 
 /// 64-bit FNV-1a hash.
-fn fnv(parts: &[&[u8]]) -> u64 {
+pub(crate) fn fnv(parts: &[&[u8]]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for p in parts {
         for &b in (p.len() as u64).to_le_bytes().iter().chain(p.iter()) {

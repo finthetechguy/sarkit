@@ -43,7 +43,7 @@ impl fmt::Display for BuildError {
 
 impl std::error::Error for BuildError {}
 
-fn err(message: impl Into<String>) -> BuildError {
+pub(crate) fn err(message: impl Into<String>) -> BuildError {
     BuildError(message.into())
 }
 
@@ -98,12 +98,12 @@ fn codec(e: Encoding) -> Codec {
     }
 }
 
-fn read(base: &Path, path: &Path) -> Result<Vec<u8>, BuildError> {
+pub(crate) fn read(base: &Path, path: &Path) -> Result<Vec<u8>, BuildError> {
     let full = base.join(path);
     std::fs::read(&full).map_err(|e| err(format!("{}: {e}", full.display())))
 }
 
-fn ext(path: &Path) -> String {
+pub(crate) fn ext(path: &Path) -> String {
     path.extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
@@ -152,13 +152,13 @@ fn encode_wave(entry: &WaveEntry, cache: &Cache) -> Result<Vec<u8>, BuildError> 
 }
 
 /// A compiled sequence file with its labels.
-struct SeqFile {
-    bytes: Vec<u8>,
-    sequence: Sequence,
-    default_label: Option<String>,
+pub(crate) struct SeqFile {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) sequence: Sequence,
+    pub(crate) default_label: Option<String>,
 }
 
-fn compile_sequence(
+pub(crate) fn compile_sequence(
     s: &manifest::SequenceSound,
     base: &Path,
     cache: &Cache,
@@ -255,7 +255,7 @@ fn sound_options(
     o
 }
 
-fn sound_3d(s: &Option<Sound3d>) -> Option<Sound3dInfo> {
+pub(crate) fn sound_3d(s: &Option<Sound3d>) -> Option<Sound3dInfo> {
     let s = s.as_ref()?;
     let flags = [s.volume, s.priority, s.pan, s.surround_pan, s.filter]
         .iter()
@@ -286,6 +286,9 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
     project
         .validate(base)
         .map_err(|e| err(format!("the project is not valid:\n{e}")))?;
+    if project.archive.layout.is_some() {
+        return crate::layout::build(project, base, cache);
+    }
     let flavor = Flavor::Ctr;
     let mut warnings = Vec::new();
     let mut items = ArchiveItems::new(flavor, project.version().unwrap_or(0x0200_0000));
@@ -1057,7 +1060,7 @@ fn header(kind: FileKind, version: u32, size: u16, blocks: &[u16]) -> FileHeader
 }
 
 /// Builds a stream file; returns its path, bytes, track count and channel count.
-fn build_stream(
+pub(crate) fn build_stream(
     project: &Project,
     s: &manifest::StreamSound,
     base: &Path,

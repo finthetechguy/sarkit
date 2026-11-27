@@ -18,6 +18,7 @@ use sarkit_format::{Bank, Sequence, SoundArchive, Stream, WaveArchive, WaveSound
 use toml::{Table, Value};
 
 use crate::decode::{decode_stream, decode_wave};
+use crate::manifest::Project;
 
 /// Name of the layout file in an unpacked project.
 pub const LAYOUT: &str = "layout.bcsar";
@@ -43,16 +44,16 @@ pub struct Unpacked {
 }
 
 /// Names of the items, by table, with a flag for names made up for the project.
-struct Names {
-    sounds: Vec<String>,
-    sets: Vec<String>,
-    banks: Vec<String>,
-    warcs: Vec<(String, bool)>,
-    groups: Vec<String>,
-    players: Vec<String>,
+pub(crate) struct Names {
+    pub(crate) sounds: Vec<String>,
+    pub(crate) sets: Vec<String>,
+    pub(crate) banks: Vec<String>,
+    pub(crate) warcs: Vec<(String, bool)>,
+    pub(crate) groups: Vec<String>,
+    pub(crate) players: Vec<String>,
 }
 
-fn names(items: &ArchiveItems, warnings: &mut Vec<String>) -> Names {
+pub(crate) fn names(items: &ArchiveItems, warnings: &mut Vec<String>) -> Names {
     let mut used: BTreeSet<String> = BTreeSet::new();
     for n in items
         .sounds
@@ -666,7 +667,33 @@ pub fn unpack(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String>
         }
     }
 
+    // Files that no item owns are kept as they are.
+    let mut kept = BTreeMap::new();
+    for (id, f) in items.files.iter().enumerate() {
+        if let ArchiveFile::Internal(d) | ArchiveFile::GroupOnly(d) = f {
+            if !owner.contains_key(&(id as u32)) {
+                let p = PathBuf::from(format!("files/{id:04}.bin"));
+                kept.insert(id.to_string(), p.clone());
+                files.push((p, d.clone()));
+            }
+        }
+    }
+
     let manifest = toml::to_string(&doc).map_err(|e| e.to_string())?;
+    let record = crate::layout::Record {
+        hashes: files
+            .iter()
+            .filter(|(p, _)| p.extension().is_some_and(|e| e == "wav"))
+            .map(|(p, d)| (path_text(p), crate::layout::hash(d)))
+            .collect(),
+        files: kept,
+        original: Project::from_toml(&manifest).map_err(|e| e.to_string())?,
+    };
+    let record = toml::to_string(&record).map_err(|e| format!("layout record: {e}"))?;
+    files.push((
+        crate::layout::record_path(Path::new(LAYOUT)),
+        record.into_bytes(),
+    ));
     Ok(Unpacked {
         manifest,
         files,
