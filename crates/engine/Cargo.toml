@@ -20,6 +20,9 @@ libm = "0.2.16"
 sarkit-codec.workspace = true
 sarkit-format.workspace = true
 
+[build-dependencies]
+libm = "0.2.16"
+
 [dev-dependencies]
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
 sarkit-testkit.workspace = true

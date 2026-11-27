@@ -7,6 +7,7 @@ use crate::lowpass::Lowpass;
 use crate::math;
 use crate::mixer::SoundMix;
 use crate::resample::{Interpolation, Resampler};
+use crate::tables::LFO_QUARTER_SINE;
 
 /// Pan angle at full right, one `f32` step below `FRAC_PI_2`.
 const PAN_ANGLE: f32 = f32::from_bits(0x3fc9_0fda);
@@ -244,9 +245,7 @@ fn base_amp(velocity: u8, region: &Region) -> f32 {
 
 /// The LFO's sine at `phase`, from 0 to 1, in 128 steps a cycle: a quarter-wave of `round(127 × sin)` over 32 steps, divided by 127.
 pub(crate) fn lfo_sine(phase: f32) -> f32 {
-    let quarter = |i: i32| {
-        math::round(127.0 * math::sin(core::f64::consts::FRAC_PI_2 * f64::from(i) / 32.0)) as f32
-    };
+    let quarter = |i: i32| f32::from(LFO_QUARTER_SINE[i as usize]);
     let i = (phase * 128.0) as i32;
     let v = match i {
         ..32 => quarter(i),

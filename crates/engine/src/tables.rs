@@ -1,0 +1,63 @@
+//! Fixed tables, generated at build time from their formulas by `build.rs`.
+//!
+//! - `SUSTAIN_LEVELS[s]`: sustain level in tenths of a decibel, `round(400 × log10(s / 127))`, which is the level of
+//!   `(s / 127)²`. Parameters 0 and 1 are −723 and −722, one step at a time below parameter 2.
+//! - `LFO_QUARTER_SINE[i]`: step `i` of 32 of the LFO's quarter-wave, `round(127 × sin(π/2 × i / 32))`.
+//! - `VOLUME_RATIOS[i]`: the linear ratio at `(i − 904) / 10` dB, from −90.4 (silence, exactly 0) to +6.0.
+//!   Each is `10^(dB / 20)` written to 9 decimal places, or to 6 significant digits below 1e-4, and read as an `f32`.
+
+include!(concat!(env!("OUT_DIR"), "/tables.rs"));
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::eprintln;
+    use std::string::String;
+    use std::vec::Vec;
+
+    #[test]
+    fn tables_have_their_fixed_points() {
+        assert_eq!(SUSTAIN_LEVELS[127], 0);
+        assert_eq!(SUSTAIN_LEVELS[64], -119);
+        assert_eq!(LFO_QUARTER_SINE[0], 0);
+        assert_eq!(LFO_QUARTER_SINE[32], 127);
+        assert_eq!(VOLUME_RATIOS[0], 0.0);
+        assert_eq!(VOLUME_RATIOS[904], 1.0);
+        assert!(VOLUME_RATIOS.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    /// Compares each table with the values dumped from the console, which the corpus keeps in
+    /// `research/engine-tables.txt`: one line per table, its name and then its values, the volume ratios as `f32` bits in hex.
+    #[test]
+    fn tables_match_the_corpus_dump() {
+        let dir = sarkit_testkit::require_corpus!();
+        let path = dir.join("research/engine-tables.txt");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            eprintln!("skipped: {} is missing", path.display());
+            return;
+        };
+        let line = |name: &str| -> Vec<String> {
+            let found = text
+                .lines()
+                .find_map(|l| l.strip_prefix(name).and_then(|r| r.strip_prefix(' ')))
+                .unwrap_or_else(|| panic!("no {name} line in {}", path.display()));
+            found.split_whitespace().map(String::from).collect()
+        };
+
+        let sustain: Vec<i16> = line("sustain").iter().map(|v| v.parse().unwrap()).collect();
+        assert_eq!(sustain, SUSTAIN_LEVELS);
+
+        let sine: Vec<i8> = line("sine").iter().map(|v| v.parse().unwrap()).collect();
+        assert_eq!(sine, LFO_QUARTER_SINE);
+
+        let volume: Vec<u32> = line("volume")
+            .iter()
+            .map(|v| u32::from_str_radix(v, 16).unwrap())
+            .collect();
+        let ours: Vec<u32> = VOLUME_RATIOS.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(volume.len(), ours.len());
+        for (i, (want, got)) in volume.iter().zip(&ours).enumerate() {
+            assert_eq!(got, want, "volume ratio {i}");
+        }
+    }
+}

@@ -21,6 +21,7 @@ pub mod resample;
 pub mod seq;
 pub mod source;
 pub mod stream;
+mod tables;
 pub mod voice;
 pub mod wave;
 
