@@ -69,6 +69,9 @@ pub(crate) fn run(
     for w in &patched.warnings {
         eprintln!("warning: {w}");
     }
+    if let Some(d) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
     std::fs::write(out, &patched.archive).map_err(|e| format!("{}: {e}", out.display()))?;
     let dir = out.parent().unwrap_or(Path::new(""));
     for (path, data) in &patched.streams {
