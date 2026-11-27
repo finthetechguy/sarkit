@@ -13,6 +13,9 @@ pub(crate) struct Options {
     /// Encode everything again, keeping nothing.
     #[arg(long)]
     no_cache: bool,
+    /// Also write the item IDs as constants: a C header for `.h`, Rust for `.rs`. May be given more than once.
+    #[arg(long, value_name = "FILE")]
+    emit_ids: Vec<PathBuf>,
 }
 
 /// Runs `build` and returns a summary.
@@ -38,6 +41,19 @@ pub(crate) fn run(manifest: &Path, out: &Path, options: &Options) -> Result<Stri
     let dir = out.parent().unwrap_or(Path::new("."));
     for (path, bytes) in &built.streams {
         write(&dir.join(path), bytes)?;
+    }
+    let archive_name = out
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    for path in &options.emit_ids {
+        let text = match path.extension().and_then(|e| e.to_str()) {
+            Some("h") => sarkit_build::ids::c_header(&built.items, &archive_name),
+            Some("rs") => sarkit_build::ids::rust_consts(&built.items, &archive_name),
+            _ => Err("the name must end in `.h` or `.rs`".to_string()),
+        }
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+        write(path, text.as_bytes())?;
     }
     let i = &built.items;
     Ok(format!(

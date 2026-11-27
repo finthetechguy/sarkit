@@ -4,6 +4,7 @@
 
 pub mod cache;
 pub mod compile;
+pub mod ids;
 pub mod manifest;
 
 pub use cache::Cache;
