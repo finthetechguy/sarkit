@@ -10,6 +10,11 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
+[dev-dependencies]
+sarkit-testkit.workspace = true
 
 [lints]
 workspace = true

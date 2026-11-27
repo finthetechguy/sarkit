@@ -832,6 +832,11 @@ dependencies = [
 [[package]]
 name = "sarkit-build"
 version = "0.2.0"
+dependencies = [
+ "sarkit-testkit",
+ "serde",
+ "toml",
+]
 
 [[package]]
 name = "sarkit-cli"
