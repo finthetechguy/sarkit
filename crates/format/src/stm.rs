@@ -11,7 +11,7 @@ use crate::writer::Writer;
 
 mod build;
 
-pub use build::{BLOCK_BYTES, StreamSpec, VERSION, block_samples};
+pub use build::{BLOCK_BYTES, StreamSpec, VERSION, VERSION_ORIGINAL_LOOP, block_samples};
 
 /// Reference type of the stream info.
 const STREAM_INFO: u16 = 0x4100;
@@ -59,6 +59,9 @@ pub struct StreamInfo {
     pub sample_offset: u32,
     /// Region settings, which version 2.2 files add after the sample reference.
     pub region: Option<RegionInfo>,
+    /// Loop start and end before the loop was moved to a block boundary, which version 2.3 files
+    /// add after the region settings.
+    pub original_loop: Option<(u32, u32)>,
     /// Type of the track table reference when there is no track table, kept as read.
     pub no_tracks_type: u16,
 }
@@ -76,6 +79,8 @@ pub struct RegionInfo {
 
 /// Size of the region settings when written.
 const REGION_INFO_SIZE: usize = 12;
+/// Size of the original loop points when written.
+const ORIGINAL_LOOP_SIZE: usize = 8;
 
 /// A track: a group of channels played together.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -135,6 +140,7 @@ fn read_stream_info(r: &mut Reader<'_>) -> Result<StreamInfo> {
         seek_interval: r.u32()?,
         sample_offset: 0,
         region: None,
+        original_loop: None,
         no_tracks_type: 0,
     };
     let sample = Reference::read(r)?;
@@ -170,6 +176,10 @@ fn write_stream_info(i: &StreamInfo, w: &mut Writer) {
         w.u16(region.size);
         w.u16(region.reserved);
         region.reference.write(w);
+    }
+    if let Some((start, end)) = i.original_loop {
+        w.u32(start);
+        w.u32(end);
     }
 }
 
@@ -249,8 +259,12 @@ fn read_head(info: &Reader<'_>, seek: &Reader<'_>, data_len: usize) -> Result<He
             let mut info = read_stream_info(&mut r).context("INFO")?;
             // The region settings are there when the next table leaves room for them.
             let next = tracks_ref.target(0).or(channels_ref.target(0));
-            if next.is_some_and(|n| n >= at + STREAM_INFO_SIZE + REGION_INFO_SIZE) {
+            let room = |size| next.is_some_and(|n| n >= at + STREAM_INFO_SIZE + size);
+            if room(REGION_INFO_SIZE) {
                 info.region = Some(read_region(&mut r).context("INFO")?);
+            }
+            if room(REGION_INFO_SIZE + ORIGINAL_LOOP_SIZE) {
+                info.original_loop = Some((r.u32()?, r.u32()?));
             }
             info
         }
@@ -320,10 +334,16 @@ fn write_head(
 
     let has_tracks = tracks.is_some();
     let tracks = tracks.unwrap_or(&[]);
-    let region = if info.region.is_some() {
-        REGION_INFO_SIZE
-    } else {
-        0
+    let region = match (info.region, info.original_loop) {
+        (None, None) => 0,
+        (Some(_), None) => REGION_INFO_SIZE,
+        (Some(_), Some(_)) => REGION_INFO_SIZE + ORIGINAL_LOOP_SIZE,
+        (None, Some(_)) => {
+            return Err(Error::new(
+                ErrorKind::Invalid("original loop points need region settings"),
+                0,
+            ));
+        }
     };
     let track_table = 0x18 + STREAM_INFO_SIZE + region;
     let channel_table = if has_tracks {
@@ -756,6 +776,7 @@ mod tests {
                 seek_interval: 56,
                 sample_offset: 0x18,
                 region: None,
+                original_loop: None,
                 no_tracks_type: if tracks { 0 } else { type_id::REFERENCE_TABLE },
             },
             tracks: tracks.then(|| {
@@ -819,7 +840,18 @@ mod tests {
             let back = Stream::from_bytes(&bytes).unwrap();
             assert_eq!(back.info, stream.info);
             assert_eq!(back.tracks, stream.tracks);
+
+            stream.header.version = 0x0203_0000;
+            stream.info.original_loop = Some((5, 131));
+            let bytes = stream.to_bytes().unwrap();
+            let back = Stream::from_bytes(&bytes).unwrap();
+            assert_eq!(back.info, stream.info);
+            assert_eq!(back.tracks, stream.tracks);
+            assert_eq!(back.to_bytes().unwrap(), bytes);
         }
+        let mut stream = sample(Endian::Little, false);
+        stream.info.original_loop = Some((0, 140));
+        assert!(stream.to_bytes().is_err());
     }
 
     #[test]

@@ -12,6 +12,8 @@ use crate::wav::{AdpcmInfo, Codec, align_loop, encode_channel, header, with_loop
 
 /// The stream version retail files use.
 pub const VERSION: u32 = 0x0202_0000;
+/// The first stream version that stores the original loop points.
+pub const VERSION_ORIGINAL_LOOP: u32 = 0x0203_0000;
 /// Bytes per channel in each block of retail streams.
 pub const BLOCK_BYTES: u32 = 0x2000;
 /// Offset of the first block in the DATA block body, so samples start 0x20-aligned.
@@ -32,8 +34,12 @@ pub struct StreamSpec<'a> {
     pub tracks: Option<Vec<Track>>,
     /// File family.
     pub flavor: Flavor,
-    /// File version; version 2.2 and later store the region settings.
+    /// File version; version 2.2 and later store the region settings, and 2.3 and later the
+    /// original loop points.
     pub version: u32,
+    /// Loop points stored as the original ones in version 2.3, or `None` for the loop points
+    /// before alignment, or 0 and the length without a loop.
+    pub original_loop: Option<(u32, u32)>,
     /// Moves the loop start to a block boundary by repeating the start of the loop after its end.
     pub align_loop: bool,
     /// Stores 128 samples from the loop start after the loop end, as retail streams do.
@@ -56,6 +62,7 @@ impl<'a> StreamSpec<'a> {
             tracks: None,
             flavor: Flavor::Ctr,
             version: VERSION,
+            original_loop: None,
             align_loop: true,
             loop_tail: true,
             block_bytes: BLOCK_BYTES,
@@ -278,6 +285,11 @@ impl Stream {
                         offset: u32::MAX,
                     },
                 }),
+                original_loop: (spec.version >= VERSION_ORIGINAL_LOOP).then(|| {
+                    spec.original_loop
+                        .or(spec.loop_points)
+                        .unwrap_or((0, len as u32))
+                }),
                 no_tracks_type: 0,
             },
             tracks: spec.tracks.clone(),
@@ -330,6 +342,34 @@ mod tests {
             );
         }
         out
+    }
+
+    #[test]
+    fn version_2_3_stores_the_original_loop() {
+        let samples = tone(40_000, 0);
+        let mut spec = StreamSpec::new(vec![&samples], Codec::DspAdpcm, 32000).looped(1000, 30_000);
+        spec.version = VERSION_ORIGINAL_LOOP;
+        let s = Stream::build(&spec).unwrap();
+        assert_eq!(s.info.loop_start, 14336);
+        assert_eq!(s.info.original_loop, Some((1000, 30_000)));
+        let back = Stream::from_bytes(&s.to_bytes().unwrap()).unwrap();
+        assert_eq!(back.info, s.info);
+
+        let one_shot = StreamSpec {
+            version: VERSION_ORIGINAL_LOOP,
+            ..StreamSpec::new(vec![&samples], Codec::DspAdpcm, 32000)
+        };
+        assert_eq!(
+            Stream::build(&one_shot).unwrap().info.original_loop,
+            Some((0, 40_000))
+        );
+        assert_eq!(
+            Stream::build(&StreamSpec::new(vec![&samples], Codec::DspAdpcm, 32000))
+                .unwrap()
+                .info
+                .original_loop,
+            None
+        );
     }
 
     #[test]

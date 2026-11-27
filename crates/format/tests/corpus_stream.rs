@@ -82,6 +82,9 @@ fn corpus_streams_rebuild_with_the_same_layout() {
             spec = spec.looped(s.info.loop_start, s.info.loop_end);
         }
         spec.version = s.header.version;
+        spec.original_loop = s.info.original_loop;
+        // Version 2.0 streams store no loop tail.
+        spec.loop_tail = s.header.version >= 0x0201_0000;
         spec.tracks = s.tracks.clone();
         spec.block_bytes = s.info.block_size;
         spec.align_loop = false;
