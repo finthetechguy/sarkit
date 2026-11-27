@@ -8,6 +8,7 @@ use sarkit_format::common::{ItemId, item_type};
 use sarkit_format::grp::Dependency;
 use sarkit_format::sar::info::{SoundDetail, SoundInfo, option_bit};
 use sarkit_format::sar::{ArchiveFile, ArchiveItems, GroupFile, Named};
+use sarkit_format::seq::event::{Command, decode};
 use sarkit_format::stm::{StreamSpec, Track};
 use sarkit_format::wav::{Codec, WaveSpec};
 use sarkit_format::{Sequence, SoundArchive, Stream, Wave, WaveArchive, WaveSoundSet};
@@ -471,12 +472,46 @@ fn starts(items: &ArchiveItems, file: u32) -> Vec<(usize, u32)> {
         .collect()
 }
 
-fn label_at(seq: &Sequence, offset: u32) -> Option<String> {
-    seq.labels
-        .iter()
-        .find(|l| l.offset == offset)
-        .and_then(|l| l.name_str())
-        .map(str::to_string)
+/// The end of the `alloc_track` at `pc`, if one is there.
+fn alloc_track_end(seq: &Sequence, pc: u32) -> Option<u32> {
+    match decode(seq.data(), pc as usize, seq.data_endian()) {
+        Ok((event, next)) if matches!(event.command, Command::AllocTrack(_)) => {
+            u32::try_from(next).ok()
+        }
+        _ => None,
+    }
+}
+
+/// Where a sound starts, as a label and whether the start skips that label's leading `alloc_track`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LabelStart {
+    name: String,
+    skips_alloc: bool,
+}
+
+fn label_at(seq: &Sequence, offset: u32) -> Option<LabelStart> {
+    let named = |l: &sarkit_format::seq::Label, skips_alloc| {
+        l.name_str().map(|n| LabelStart {
+            name: n.to_string(),
+            skips_alloc,
+        })
+    };
+    let exact = seq.labels.iter().find(|l| l.offset == offset);
+    exact.and_then(|l| named(l, false)).or_else(|| {
+        seq.labels
+            .iter()
+            .find(|l| alloc_track_end(seq, l.offset) == Some(offset))
+            .and_then(|l| named(l, true))
+    })
+}
+
+/// The start in `seq` that matches `at`: the label, or just past its `alloc_track` when the old start skipped one.
+fn start_in(seq: &Sequence, at: &LabelStart) -> Option<u32> {
+    let offset = seq.label(&at.name)?.offset;
+    match at.skips_alloc {
+        true => Some(alloc_track_end(seq, offset).unwrap_or(offset)),
+        false => Some(offset),
+    }
 }
 
 fn set_start(info: &mut SoundInfo, seq: &Sequence, start: u32) {
@@ -509,10 +544,7 @@ fn replace_sequence(
     let mut moved = Vec::new();
     for (j, start) in starts(items, file) {
         let label = label_at(&old, start);
-        let found = label
-            .as_deref()
-            .and_then(|l| new.sequence.label(l))
-            .map(|l| l.offset);
+        let found = label.as_ref().and_then(|l| start_in(&new.sequence, l));
         let new_start = match (found, &new.default_label) {
             (Some(o), _) => o,
             (None, Some(d)) if start == own_start => new.sequence.label(d).map_or(0, |l| l.offset),
@@ -521,7 +553,10 @@ fn replace_sequence(
                 return Err(err(format!(
                     "sequence `{}` plays the same file as `{name}` from {}, which the new file has no label for",
                     name_of(items, j),
-                    label.map_or_else(|| format!("offset {start:#x}"), |l| format!("label `{l}`")),
+                    label.map_or_else(
+                        || format!("offset {start:#x}"),
+                        |l| format!("label `{}`", l.name)
+                    ),
                 )));
             }
         };

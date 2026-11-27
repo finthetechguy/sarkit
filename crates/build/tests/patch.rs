@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use sarkit_build::patch::{Addition, PatchOptions, patch};
 use sarkit_build::unpack::{UnpackOptions, unpack};
 use sarkit_build::{BuildError, Cache};
+use sarkit_format::sar::info::SoundDetail;
 use sarkit_format::sar::{ArchiveFile, ArchiveItems};
 use sarkit_format::{SoundArchive, grp::Group};
 
@@ -154,6 +155,60 @@ fn corpus_mset_bgm_from_edited_midi() {
     );
     identity(&patched.archive);
     assert!(peak(&patched.archive, "BGM_CTR_MSET") > 0.01);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The start offset and track flags of each sequence sound that plays file `file`.
+fn seq_starts(items: &ArchiveItems, file: u32) -> Vec<(Option<String>, u32, u32)> {
+    items
+        .sounds
+        .iter()
+        .filter(|s| s.item.file_id == file)
+        .filter_map(|s| match &s.item.detail {
+            SoundDetail::Sequence(q) => {
+                Some((s.name.clone(), q.start_offset(), q.alloc_track_flags))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn corpus_mset_sounds_past_alloc_track() {
+    let Some(bytes) = corpus_file("mset.bcsar") else {
+        return;
+    };
+    let dir = scratch("alloc");
+    let unpacked = unpack(&bytes, &UnpackOptions::default()).unwrap();
+    // This set's labels each begin with `alloctrack`, and its sounds start just past it.
+    let (_, mml) = unpacked
+        .files
+        .iter()
+        .find(|(p, _)| p == Path::new("sequences/SE_CTR_MSET_BALLOON_CANCEL.mml"))
+        .unwrap();
+    let source = dir.join("set.mml");
+    fs::write(&source, mml).unwrap();
+    let options = PatchOptions {
+        replace: vec![("SE_CTR_COMMON_OK".into(), source)],
+        ..PatchOptions::default()
+    };
+    let patched = patch(&bytes, &options, &Cache::none()).unwrap();
+    let (before, after) = (items(&bytes), items(&patched.archive));
+    let file = before
+        .sounds
+        .iter()
+        .find(|s| s.name.as_deref() == Some("SE_CTR_COMMON_OK"))
+        .unwrap()
+        .item
+        .file_id;
+    let old = seq_starts(&before, file);
+    assert!(
+        old.iter()
+            .any(|(n, ..)| n.as_deref() == Some("SE_CTR_MSET_BALLOON_CANCEL"))
+    );
+    assert_eq!(seq_starts(&after, file), old);
+    identity(&patched.archive);
+    assert!(peak(&patched.archive, "SE_CTR_COMMON_OK") > 0.01);
     let _ = fs::remove_dir_all(&dir);
 }
 
