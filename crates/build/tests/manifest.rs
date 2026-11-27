@@ -247,8 +247,10 @@ fn empty_stream_and_repeated_group_item() {
     p.streams[0].tracks.clear();
     expect(
         &p,
-        "stream `STRM_TITLE` has no tracks and no ready-made file",
+        "stream `STRM_TITLE` has no tracks, no ready-made file and no `path`",
     );
+    p.streams[0].path = Some("stream/kept.bcstm".into());
+    assert_eq!(problems(&p), Vec::<String>::new());
     let mut p = example();
     p.groups[0].items.push("SEQ_TITLE_INTRO".into());
     expect(&p, "group `GROUP_TITLE` lists `SEQ_TITLE_INTRO` twice");

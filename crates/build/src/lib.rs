@@ -4,8 +4,10 @@
 
 pub mod cache;
 pub mod compile;
+pub mod decode;
 pub mod ids;
 pub mod manifest;
+pub mod unpack;
 
 pub use cache::Cache;
 pub use compile::{BuildError, Built, build};

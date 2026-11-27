@@ -14,6 +14,7 @@ mod extract;
 mod play;
 mod render;
 mod report;
+mod unpack;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -102,6 +103,19 @@ enum Cmd {
         out: PathBuf,
         #[command(flatten)]
         options: build::Options,
+    },
+    /// Turn an archive into a project that `build` turns back into it.
+    ///
+    /// Sequences are written as text MML, banks as bank TOML, and waves and streams as WAV files
+    /// next to the original files. Each sequence sound is also written as MIDI and a SoundFont.
+    Unpack {
+        /// The `.bcsar` file. Stream files are looked for next to it.
+        archive: PathBuf,
+        /// Folder to write the project into; created if needed.
+        #[arg(short, long)]
+        out: PathBuf,
+        #[command(flatten)]
+        options: unpack::Options,
     },
     /// Compile a MIDI file into a `.bcseq` file, as SoundMaker converts MIDI files.
     ///
@@ -291,6 +305,15 @@ fn run(cli: Cli) -> Result<(), String> {
         emit(&build::run(manifest, out, options)?);
         return Ok(());
     }
+    if let Cmd::Unpack {
+        archive,
+        out,
+        options,
+    } = &cli.command
+    {
+        emit(&unpack::run(archive, out, options)?);
+        return Ok(());
+    }
     if let Cmd::Compile { file, out, options } = &cli.command {
         emit(&compile::run(file, out, options)?);
         return Ok(());
@@ -398,6 +421,7 @@ fn run(cli: Cli) -> Result<(), String> {
         | Cmd::Disasm { .. }
         | Cmd::Asm { .. }
         | Cmd::Build { .. }
+        | Cmd::Unpack { .. }
         | Cmd::Compile { .. }
         | Cmd::Bank { .. }
         | Cmd::Decode { .. }
@@ -420,6 +444,7 @@ fn run(cli: Cli) -> Result<(), String> {
         | Cmd::Disasm { .. }
         | Cmd::Asm { .. }
         | Cmd::Build { .. }
+        | Cmd::Unpack { .. }
         | Cmd::Compile { .. }
         | Cmd::Bank { .. }
         | Cmd::Decode { .. }

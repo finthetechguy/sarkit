@@ -82,6 +82,9 @@ pub struct ArchiveSettings {
     pub stream_dir: String,
     /// Version of the stream files that are encoded, such as `"2.2.0"`.
     pub stream_version: String,
+    /// The tables of an unpacked archive, whose settings are kept where the manifest does not change them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<PathBuf>,
     /// How many sounds and tracks can play at once.
     pub limits: Limits,
 }
@@ -93,6 +96,7 @@ impl Default for ArchiveSettings {
             string_table: true,
             stream_dir: "stream".into(),
             stream_version: "2.2.0".into(),
+            layout: None,
             limits: Limits::default(),
         }
     }
@@ -624,6 +628,12 @@ pub struct WaveArchive {
     /// True if each wave can be loaded on its own.
     #[serde(default)]
     pub load_individually: bool,
+    /// True if the name is only used in the project, and the archive stores none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anonymous: bool,
+    /// The waves of the ready-made `file` as WAV files, in order, for editing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waves: Vec<PathBuf>,
 }
 
 /// How a group stores its files.
@@ -938,9 +948,9 @@ impl Project {
             check_effects(problems, &s.name, &s.filters, &s.sends);
         }
         for s in &self.streams {
-            if s.tracks.is_empty() && s.file.is_none() {
+            if s.tracks.is_empty() && s.file.is_none() && s.path.is_none() {
                 problems.push(format!(
-                    "stream `{}` has no tracks and no ready-made file",
+                    "stream `{}` has no tracks, no ready-made file and no `path`",
                     s.name
                 ));
             }
@@ -1031,6 +1041,12 @@ impl Project {
             if let Some(f) = &w.file {
                 files.push((format!("wave archive `{}`", w.name), f));
             }
+            for f in &w.waves {
+                files.push((format!("wave archive `{}`", w.name), f));
+            }
+        }
+        if let Some(f) = &self.archive.layout {
+            files.push(("the archive layout".into(), f));
         }
         let mut missing = BTreeSet::new();
         for (user, path) in files {

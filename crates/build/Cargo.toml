@@ -10,12 +10,12 @@ repository.workspace = true
 
 [dependencies]
 sarkit-convert.workspace = true
+sarkit-engine.workspace = true
 sarkit-format.workspace = true
 serde = { version = "1", features = ["derive"] }
-toml = "1"
+toml = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]
-sarkit-engine.workspace = true
 sarkit-testkit.workspace = true
 
 [lints]

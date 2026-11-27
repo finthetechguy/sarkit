@@ -372,7 +372,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
     let mut warcs: Vec<WarcContent> = vec![WarcContent::default(); project.wave_archives.len()];
     for w in &project.wave_archives {
         let c = &mut warcs[named_warc_id[&w.name] as usize];
-        c.name = (!w.name.is_empty()).then(|| w.name.clone());
+        c.name = (!w.name.is_empty() && !w.anonymous).then(|| w.name.clone());
         c.ready = w.file.as_ref().map(|f| base.join(f));
         c.load_individually = w.load_individually;
     }
@@ -1075,6 +1075,12 @@ fn build_stream(
         let channels = stream.info.channel_count as u16;
         let tracks = stream.tracks.as_ref().map_or(1, |t| t.len().max(1)) as u16;
         return Ok((path, bytes, tracks, channels));
+    }
+    if s.tracks.is_empty() {
+        return Err(err(format!(
+            "stream `{}` has no tracks and no ready-made file to build from",
+            s.name
+        )));
     }
     for t in &s.tracks {
         if t.surround_pan != 0
