@@ -72,9 +72,10 @@ enum Cmd {
     /// Write a `.bcbnk` file as TOML text, or TOML text as a `.bcbnk` file, picked by the output name.
     ///
     /// The text keeps every field, so a bank written as text and back gives the same bytes. A
-    /// SoundMaker XML bank is read too, and `--waves` writes its sounds as a wave archive.
+    /// SoundMaker XML bank or a `.sf2` SoundFont is read too, and `--waves` writes its sounds as
+    /// a wave archive.
     Bank {
-        /// The `.bcbnk`, `.toml` or SoundMaker XML bank file.
+        /// The `.bcbnk`, `.toml`, SoundMaker XML bank or `.sf2` file.
         file: PathBuf,
         /// `.toml` or `.bcbnk` file to write.
         #[arg(short, long)]
@@ -85,6 +86,9 @@ enum Cmd {
         /// Item ID of the wave archive that the bank points at, in hex.
         #[arg(long, default_value = "05000000", value_parser = parse_hex)]
         archive_id: u32,
+        /// Sample format of the waves of a SoundFont.
+        #[arg(long, value_enum, default_value = "pcm16")]
+        codec: encode::CodecArg,
     },
     /// Compile a MIDI file into a `.bcseq` file, as SoundMaker converts MIDI files.
     ///
@@ -258,9 +262,11 @@ fn run(cli: Cli) -> Result<(), String> {
         out,
         waves,
         archive_id,
+        codec,
     } = &cli.command
     {
-        emit(&bank::run(file, out, waves.as_deref(), *archive_id)?);
+        let codec = (*codec).into();
+        emit(&bank::run(file, out, waves.as_deref(), *archive_id, codec)?);
         return Ok(());
     }
     if let Cmd::Compile { file, out, options } = &cli.command {

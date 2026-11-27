@@ -1,12 +1,14 @@
-//! `bank`: a bank file as TOML text, TOML text as a bank file, or a SoundMaker XML bank as a bank
-//! file and its wave archive.
+//! `bank`: a bank file as TOML text, TOML text as a bank file, or a SoundMaker XML bank or a
+//! SoundFont as a bank file and its wave archive.
 
 use std::path::Path;
 
 use sarkit_convert::bank_toml::{from_toml, to_toml};
 use sarkit_convert::bank_xml::{WaveTable, read_bank};
+use sarkit_convert::sf2_import::{ImportOptions, import};
 use sarkit_format::bnk::Bank;
 use sarkit_format::common::ItemId;
+use sarkit_format::wav::Codec;
 
 /// Runs `bank` and returns a summary line.
 pub(crate) fn run(
@@ -14,6 +16,7 @@ pub(crate) fn run(
     out: &Path,
     waves: Option<&Path>,
     archive: u32,
+    codec: Codec,
 ) -> Result<String, String> {
     let to_text = out
         .extension()
@@ -24,7 +27,31 @@ pub(crate) fn run(
         .ok()
         .map(|t| t.trim_start_matches('\u{feff}'));
     let mut summary = String::new();
+    let write_waves = |path: &Path, data: &[u8], count: usize| -> Result<String, String> {
+        std::fs::write(path, data).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(format!(
+            "{}: {} bytes, {count} waves\n",
+            path.display(),
+            data.len()
+        ))
+    };
+    let soundfont = bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"sfbk";
     let bank = match text {
+        _ if soundfont => {
+            let options = ImportOptions {
+                archive: ItemId(archive),
+                codec,
+            };
+            let imported = import(&bytes, &options).map_err(|e| at(&e))?;
+            for w in &imported.warnings {
+                eprintln!("warning: {w}");
+            }
+            if let Some(path) = waves {
+                let data = imported.waves.to_bytes().map_err(|e| at(&e))?;
+                summary = write_waves(path, &data, imported.waves.waves.len())?;
+            }
+            imported.bank
+        }
         Some(t) if t.trim_start().starts_with('<') => {
             let mut table = WaveTable::new(ItemId(archive));
             let dir = file.parent().unwrap_or(Path::new("."));
@@ -32,17 +59,13 @@ pub(crate) fn run(
             if let Some(path) = waves {
                 let archive = table.build().map_err(|e| at(&e))?;
                 let data = archive.to_bytes().map_err(|e| at(&e))?;
-                std::fs::write(path, &data).map_err(|e| format!("{}: {e}", path.display()))?;
-                summary = format!(
-                    "{}: {} bytes, {} waves\n",
-                    path.display(),
-                    data.len(),
-                    table.sources.len()
-                );
+                summary = write_waves(path, &data, table.sources.len())?;
             }
             bank
         }
-        _ if waves.is_some() => return Err("--waves needs a SoundMaker XML bank".into()),
+        _ if waves.is_some() => {
+            return Err("--waves needs a SoundMaker XML bank or a SoundFont".into());
+        }
         _ if to_text => Bank::from_bytes(&bytes).map_err(|e| at(&e))?,
         Some(t) => from_toml(t).map_err(|e| at(&e))?,
         None => return Err(format!("{}: the text is not UTF-8", file.display())),

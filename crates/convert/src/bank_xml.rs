@@ -294,6 +294,52 @@ fn codec(name: Option<&str>) -> Result<Codec, BankXmlError> {
     }
 }
 
+/// The header of a bank file as SoundMaker writes it.
+pub(crate) fn header() -> FileHeader {
+    FileHeader {
+        magic: *b"CBNK",
+        endian: Flavor::Ctr.endian(),
+        header_size: (FileHeader::FIXED_SIZE + SizedReference::SIZE) as u16,
+        version: VERSION,
+        file_size: 0,
+        reserved: 0,
+        blocks: vec![SizedReference::new(type_id::BANK_INFO_BLOCK, 0, 0)],
+        padding: Vec::new(),
+    }
+}
+
+/// The settings SoundMaker stores in every velocity region.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Settings {
+    pub(crate) original_key: u8,
+    pub(crate) volume: u32,
+    pub(crate) pan: u8,
+    pub(crate) pitch: f32,
+    pub(crate) ignore_note_off: bool,
+    pub(crate) key_group: u8,
+    pub(crate) envelope: Envelope,
+}
+
+/// A velocity region with every setting stored, in the order SoundMaker writes them.
+pub(crate) fn velocity_region(wave: u32, s: &Settings) -> bnk::VelocityRegion {
+    let mut options = OptionParams::default();
+    options.set(velocity_bit::ORIGINAL_KEY, s.original_key.into());
+    options.set(velocity_bit::VOLUME, s.volume);
+    options.set(velocity_bit::PAN, s.pan.into());
+    options.set(velocity_bit::PITCH, s.pitch.to_bits());
+    options.set(
+        velocity_bit::NOTE,
+        u32::from(s.ignore_note_off) | u32::from(s.key_group) << 8,
+    );
+    options.set(velocity_bit::ENVELOPE, 0);
+    options.set(velocity_bit::ENVELOPE, 4 + options.size() as u32);
+    bnk::VelocityRegion {
+        wave,
+        options,
+        envelope: Some(s.envelope),
+    }
+}
+
 /// Reads an XML bank, adding its waves to `waves`; file paths count from `dir`.
 pub fn read_bank(text: &str, dir: &Path, waves: &mut WaveTable) -> Result<Bank, BankXmlError> {
     let root = parse(text)?;
@@ -334,21 +380,12 @@ pub fn read_bank(text: &str, dir: &Path, waves: &mut WaveTable) -> Result<Bank, 
                 let volume: u32 = vel.number("Volume", 127)?;
                 let note_off = match vel.param("InstrumentNoteOffMode") {
                     None | Some("Release") => 0,
-                    Some("Ignore") => 1,
+                    Some("Ignore") => 1u8,
                     Some(other) => {
                         return Err(err(format!("unknown `InstrumentNoteOffMode` `{other}`")));
                     }
                 };
-                let key_group: u32 = vel.number("KeyGroup", 0u8)?.into();
-                let mut options = OptionParams::default();
-                options.set(
-                    velocity_bit::ORIGINAL_KEY,
-                    vel.number("OriginalKey", 60u8)?.into(),
-                );
-                options.set(velocity_bit::VOLUME, volume * inst_volume / 127);
-                options.set(velocity_bit::PAN, vel.number("Pan", 64u8)?.into());
-                options.set(velocity_bit::PITCH, pitch.to_bits());
-                options.set(velocity_bit::NOTE, note_off | key_group << 8);
+                let key_group: u8 = vel.number("KeyGroup", 0u8)?;
                 let envelope = match &shared_envelope {
                     Some(e) => *e,
                     None => vel.envelope()?,
@@ -360,12 +397,19 @@ pub fn read_bank(text: &str, dir: &Path, waves: &mut WaveTable) -> Result<Bank, 
                     hold: 0,
                     release: 127,
                 });
-                options.set(velocity_bit::ENVELOPE, 0);
-                options.set(velocity_bit::ENVELOPE, 4 + options.size() as u32);
+                let settings = Settings {
+                    original_key: vel.number("OriginalKey", 60u8)?,
+                    volume: volume * inst_volume / 127,
+                    pan: vel.number("Pan", 64u8)?,
+                    pitch,
+                    ignore_note_off: note_off == 1,
+                    key_group,
+                    envelope,
+                };
                 velocities.push((
                     range(vel, "VelocityMin", "VelocityMax")?,
-                    bnk::VelocityRegion {
-                        wave: {
+                    velocity_region(
+                        {
                             let index = waves.index(source);
                             let local =
                                 used.iter().position(|&u| u == index).unwrap_or_else(|| {
@@ -374,9 +418,8 @@ pub fn read_bank(text: &str, dir: &Path, waves: &mut WaveTable) -> Result<Bank, 
                                 });
                             local as u32
                         },
-                        options,
-                        envelope: Some(envelope),
-                    },
+                        &settings,
+                    ),
                 ));
             }
             keys.push((
@@ -401,16 +444,7 @@ pub fn read_bank(text: &str, dir: &Path, waves: &mut WaveTable) -> Result<Bank, 
         items.push(instrument);
     }
     Ok(Bank {
-        header: FileHeader {
-            magic: *b"CBNK",
-            endian: Flavor::Ctr.endian(),
-            header_size: (FileHeader::FIXED_SIZE + SizedReference::SIZE) as u16,
-            version: VERSION,
-            file_size: 0,
-            reserved: 0,
-            blocks: vec![SizedReference::new(type_id::BANK_INFO_BLOCK, 0, 0)],
-            padding: Vec::new(),
-        },
+        header: header(),
         instruments: Shared { entries, items },
         waves: used
             .into_iter()

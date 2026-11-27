@@ -455,6 +455,25 @@ fn export_writes_midi_and_soundfont() {
     assert_eq!(&mid[..4], b"MThd");
     assert_eq!((&sf2[..4], &sf2[8..12]), (&b"RIFF"[..], &b"sfbk"[..]));
 
+    // The SoundFont imports back as a bank and a wave archive.
+    let (bank, war) = (temp_wav("export.bcbnk"), temp_wav("export.bcwar"));
+    let sf2_path = format!("{base_s}.sf2");
+    let (ok, text, err) = run(&[
+        "bank",
+        &sf2_path,
+        "-o",
+        bank.to_str().unwrap(),
+        "--waves",
+        war.to_str().unwrap(),
+        "--codec",
+        "dsp",
+    ]);
+    assert!(ok && err.is_empty(), "{err}");
+    assert!(text.contains("export.bcwar: "), "{text}");
+    assert!(sarkit_format::Bank::from_bytes(&std::fs::read(&bank).unwrap()).is_ok());
+    let war = sarkit_format::WaveArchive::from_bytes(&std::fs::read(&war).unwrap()).unwrap();
+    assert!(war.wave(0).unwrap().unwrap().codec() == Some(sarkit_format::wav::Codec::DspAdpcm));
+
     let only = temp_wav("only.mid");
     let only_s = only.to_str().unwrap();
     let (ok, _, err) = run(&[

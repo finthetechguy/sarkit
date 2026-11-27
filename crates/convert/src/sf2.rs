@@ -137,7 +137,7 @@ fn round(x: f64) -> i64 {
 }
 
 /// Seconds to timecents, from about 1 ms to about 100 s.
-fn timecents(s: f64) -> i16 {
+pub(crate) fn timecents(s: f64) -> i16 {
     if s <= 0.000_976_562_5 {
         return -12000;
     }
@@ -145,7 +145,7 @@ fn timecents(s: f64) -> i16 {
 }
 
 /// Seconds for a full 100 dB fall at `per_frame` tenths of a decibel per 5 ms frame.
-fn range_seconds(per_frame: f32) -> f64 {
+pub(crate) fn range_seconds(per_frame: f32) -> f64 {
     if per_frame <= 0.0 {
         return 100.0;
     }
@@ -153,7 +153,7 @@ fn range_seconds(per_frame: f32) -> f64 {
 }
 
 /// The linear attack time, in timecents, closest in least squares to the engine's decibel-geometric attack.
-fn attack_timecents(attack_mul: f32) -> i16 {
+pub(crate) fn attack_timecents(attack_mul: f32) -> i16 {
     if attack_mul <= 0.0 {
         return -12000;
     }
@@ -187,7 +187,7 @@ fn attack_timecents(attack_mul: f32) -> i16 {
 }
 
 /// LFO frequency in absolute cents above 8.176 Hz.
-fn lfo_cents(hz: f32) -> i16 {
+pub(crate) fn lfo_cents(hz: f32) -> i16 {
     if hz <= 0.0 {
         return -16000;
     }
