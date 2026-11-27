@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod audio;
 pub mod midi;
 pub mod mml;
 pub mod plan;

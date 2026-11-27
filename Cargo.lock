@@ -835,6 +835,7 @@ dependencies = [
 name = "sarkit-convert"
 version = "0.2.0"
 dependencies = [
+ "sarkit-codec",
  "sarkit-engine",
  "sarkit-format",
  "sarkit-testkit",
