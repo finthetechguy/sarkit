@@ -10,7 +10,7 @@ use sarkit_convert::mml::listing;
 use sarkit_convert::sf2::{self, Sf2Meta};
 use sarkit_engine::bank::{BankSelection, ResolvedBank, sequence_banks};
 use sarkit_engine::seq::note_mask_from_track_mask;
-use sarkit_format::common::type_id;
+use sarkit_format::common::{ItemId, type_id};
 use sarkit_format::sar::info::{SoundDetail, SoundInfo, option_bit};
 use sarkit_format::sar::{ArchiveFile, ArchiveItems};
 use sarkit_format::wav::Codec;
@@ -473,20 +473,27 @@ pub fn unpack(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String>
         let mut t = Table::new();
         t.insert("name".into(), name.as_str().into());
         let p = PathBuf::from(format!("banks/{}.toml", file_name(name)));
-        match data(&items, b.item.file_id).map(Bank::from_bytes) {
-            Some(Ok(bank)) => files.push((p.clone(), bank_toml::to_toml(&bank).into_bytes())),
+        let bank = match data(&items, b.item.file_id).map(Bank::from_bytes) {
+            Some(Ok(bank)) => bank,
             _ => {
                 warnings.push(format!("bank `{name}`: its file cannot be read"));
                 continue;
             }
-        }
+        };
+        files.push((p.clone(), bank_toml::to_toml(&bank).into_bytes()));
         owner.entry(b.item.file_id).or_insert_with(|| name.clone());
         t.insert("source".into(), path_text(&p).into());
-        let warcs: Vec<Value> = b
-            .item
-            .wave_archives
+        let mut ids: Vec<ItemId> = b.item.wave_archives.clone().unwrap_or_default();
+        if ids.is_empty() {
+            // Many archives leave the table empty, and the bank's own waves name the archives.
+            for w in &bank.waves {
+                if !ids.contains(&w.archive) {
+                    ids.push(w.archive);
+                }
+            }
+        }
+        let warcs: Vec<Value> = ids
             .iter()
-            .flatten()
             .filter_map(|w| n.warcs.get(w.index() as usize))
             .map(|w| Value::String(w.0.clone()))
             .collect();

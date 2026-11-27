@@ -311,3 +311,42 @@ fn corpus_daw_midi_plays_like_the_original() {
     assert!(energy > 0.0 && snr > 60.0, "snr {snr:.1} dB");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Built without its layout, an unpacked project keeps every item and the banks keep their wave archives.
+#[test]
+fn corpus_projects_build_without_layout() {
+    let Some(root) = sarkit_testkit::corpus_dir() else {
+        return;
+    };
+    let path = root.join("mset.bcsar");
+    if !path.is_file() {
+        eprintln!("skipped: no mset archive");
+        return;
+    }
+    let bytes = fs::read(&path).unwrap();
+    let dir = scratch("full");
+    let mut project = unpack_and_check(&bytes, &dir, None);
+    assert!(project.banks.iter().all(|b| !b.wave_archives.is_empty()));
+    project.archive.layout = None;
+    let built = build(&project, &dir, &Cache::none()).unwrap();
+    let (a, b) = (items_of(&bytes), items_of(&built.archive));
+    let names = |i: &ArchiveItems| -> Vec<Option<String>> {
+        let s = i.sounds.iter().map(|x| x.name.clone());
+        s.chain(i.banks.iter().map(|x| x.name.clone())).collect()
+    };
+    assert_eq!(names(&a), names(&b));
+    assert_eq!(a.wave_archives.len(), b.wave_archives.len());
+    for (x, y) in a.banks.iter().zip(&b.banks) {
+        assert!(
+            data(&a, x.item.file_id) == data(&b, y.item.file_id),
+            "{:?}",
+            x.name
+        );
+    }
+    assert!(render(&bytes, "BGM_CTR_MSET") == render(&built.archive, "BGM_CTR_MSET"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn items_of(bytes: &[u8]) -> ArchiveItems {
+    ArchiveItems::from_archive(&SoundArchive::from_bytes(bytes).unwrap()).unwrap()
+}
