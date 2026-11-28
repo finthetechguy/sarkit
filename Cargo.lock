@@ -892,6 +892,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sarkit-ffi"
+version = "0.4.0"
+dependencies = [
+ "sarkit-engine",
+ "sarkit-format",
+]
+
+[[package]]
 name = "sarkit-format"
 version = "0.4.0"
 dependencies = [
@@ -1341,6 +1349,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "sarkit-codec",
+ "sarkit-engine",
  "sarkit-format",
 ]
 

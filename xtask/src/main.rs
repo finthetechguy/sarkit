@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod assets;
+mod c_example;
 mod fixtures;
 mod sha256;
 
@@ -13,6 +14,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("check-assets") => assets::run(&workspace_root()),
+        Some("c-example") => c_example::run(&workspace_root()),
         Some("gen-fixtures") => match args.get(1).map(String::as_str) {
             None => fixtures::run(&workspace_root(), false),
             Some("--check") => fixtures::run(&workspace_root(), true),
@@ -23,7 +25,7 @@ fn main() -> ExitCode {
         },
         _ => {
             eprintln!(
-                "usage: cargo xtask <task>\n\ntasks:\n  check-assets\n  gen-fixtures [--check]"
+                "usage: cargo xtask <task>\n\ntasks:\n  c-example\n  check-assets\n  gen-fixtures [--check]"
             );
             ExitCode::FAILURE
         }

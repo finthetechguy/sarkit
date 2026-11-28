@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 sarkit-codec = { path = "../crates/codec" }
+sarkit-engine = { path = "../crates/engine" }
 sarkit-format = { path = "../crates/format" }
 
 [lints]
