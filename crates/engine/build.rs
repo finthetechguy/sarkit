@@ -16,6 +16,17 @@ const VOLUME_STEPS: usize = 965;
 /// Index of 0 dB in the volume-ratio table.
 const VOLUME_ZERO: i32 = 904;
 
+/// Sample rate the biquad presets are designed for.
+const BIQUAD_RATE: f64 = 32000.0;
+/// Pass-band ripple of the biquad presets, in decibels.
+const BIQUAD_RIPPLE_DB: f64 = 0.5;
+/// Band-pass coefficients `(table, row, column, value)` that sit on a rounding tie and round the other way.
+const BIQUAD_TIES: [(&str, usize, usize, i16); 3] = [
+    ("BIQUAD_BAND_PASS_512", 79, 3, 24150),
+    ("BIQUAD_BAND_PASS_512", 89, 3, 25888),
+    ("BIQUAD_BAND_PASS_1024", 40, 4, -572),
+];
+
 fn main() {
     let mut out = String::new();
 
@@ -56,6 +67,18 @@ fn main() {
         attack.join(", ")
     )
     .unwrap();
+
+    let low_pass = (0..112).map(|i| low_pass(8192.0 * exp2(-f64::from(i - 15) / 16.0)));
+    write_biquad(&mut out, "BIQUAD_LOW_PASS", low_pass);
+    let high_pass = (0..97).map(|i| high_pass(128.0 * exp2(f64::from(i) / 16.0)));
+    write_biquad(&mut out, "BIQUAD_HIGH_PASS", high_pass);
+    let band_pass_512 = (0..122).map(|i| band_pass(32.0 * exp2(f64::from(i) / 32.0), top_edge(i)));
+    write_biquad(&mut out, "BIQUAD_BAND_PASS_512", band_pass_512);
+    let band_pass_1024 = (0..93).map(|i| band_pass(16.0 * exp2(f64::from(i) / 16.0), top_edge(i)));
+    write_biquad(&mut out, "BIQUAD_BAND_PASS_1024", band_pass_1024);
+    let band_pass_2048 =
+        (0..93).map(|i| band_pass(32.0 * exp2(f64::from(i) / 16.0), 2.0 * top_edge(i)));
+    write_biquad(&mut out, "BIQUAD_BAND_PASS_2048", band_pass_2048);
 
     let dir = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     fs::write(dir.join("tables.rs"), out).expect("write tables.rs");
@@ -105,4 +128,98 @@ fn attack_coefficient(a: u8) -> f32 {
     format!("{coef:.7}")
         .parse()
         .expect("formatted float parses")
+}
+
+fn exp2(x: f64) -> f64 {
+    libm::pow(2.0, x)
+}
+
+/// Writes one table of biquad rows, rounded to 1/16384 units, with its [`BIQUAD_TIES`] applied.
+fn write_biquad(out: &mut String, name: &str, rows: impl Iterator<Item = [f64; 5]>) {
+    let mut rows: Vec<[i16; 5]> = rows
+        .map(|r| r.map(|c| libm::floor(c * 16384.0 + 0.5) as i16))
+        .collect();
+    for &(table, row, column, value) in &BIQUAD_TIES {
+        if table == name {
+            rows[row][column] = value;
+        }
+    }
+    let text: Vec<String> = rows.iter().map(|r| format!("{r:?}")).collect();
+    writeln!(
+        out,
+        "pub(crate) const {name}: [[i16; 5]; {}] = [{}];",
+        rows.len(),
+        text.join(", ")
+    )
+    .unwrap();
+}
+
+/// The ripple factor `ε` of a Chebyshev filter with [`BIQUAD_RIPPLE_DB`] of ripple.
+fn ripple() -> f64 {
+    libm::sqrt(libm::pow(10.0, BIQUAD_RIPPLE_DB / 10.0) - 1.0)
+}
+
+/// Pre-warped `tan(π × f / rate)` for the bilinear transform.
+fn warp(f: f64) -> f64 {
+    libm::tan(core::f64::consts::PI * f / BIQUAD_RATE)
+}
+
+/// The two-pole Chebyshev low-pass prototype `k / (s² + b × s + c)`, as `(b, c, k)`.
+fn chebyshev() -> (f64, f64, f64) {
+    let eps = ripple();
+    let a = libm::asinh(1.0 / eps) / 2.0;
+    let half = core::f64::consts::FRAC_1_SQRT_2;
+    let (re, im) = (libm::sinh(a) * half, libm::cosh(a) * half);
+    let c = re * re + im * im;
+    (2.0 * re, c, c / libm::sqrt(1.0 + eps * eps))
+}
+
+/// Two-pole Chebyshev low-pass with its cutoff at `fc`, as `[n0, n1, n2, d1, d2]`.
+fn low_pass(fc: f64) -> [f64; 5] {
+    let (b, c, k) = chebyshev();
+    let w = warp(fc);
+    let a0 = 1.0 + b * w + c * w * w;
+    let g = k * w * w / a0;
+    [
+        g,
+        2.0 * g,
+        g,
+        (2.0 - 2.0 * c * w * w) / a0,
+        -(1.0 - b * w + c * w * w) / a0,
+    ]
+}
+
+/// Two-pole Chebyshev high-pass with its cutoff at `fc`, as `[n0, n1, n2, d1, d2]`.
+fn high_pass(fc: f64) -> [f64; 5] {
+    let (b, c, k) = chebyshev();
+    let w = warp(fc);
+    let a0 = c + b * w + w * w;
+    let g = k / a0;
+    [
+        g,
+        -2.0 * g,
+        g,
+        (2.0 * c - 2.0 * w * w) / a0,
+        -(c - b * w + w * w) / a0,
+    ]
+}
+
+/// Top band edge of band-pass row `i`, falling 1/32 octave per row from `8192 × 2^(−2/32)` Hz.
+fn top_edge(i: i32) -> f64 {
+    8192.0 * exp2(-f64::from(i + 2) / 32.0)
+}
+
+/// First-order Chebyshev prototype turned into a band-pass with ripple edges `low` and `high`, as `[n0, n1, n2, d1, d2]`.
+fn band_pass(low: f64, high: f64) -> [f64; 5] {
+    let (w1, w2) = (warp(low), warp(high));
+    let w0 = w1 * w2;
+    let bw = (w2 - w1) / ripple();
+    let a0 = 1.0 + bw + w0;
+    [
+        bw / a0,
+        0.0,
+        -bw / a0,
+        (2.0 - 2.0 * w0) / a0,
+        -(1.0 - bw + w0) / a0,
+    ]
 }
