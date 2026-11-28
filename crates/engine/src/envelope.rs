@@ -1,7 +1,5 @@
 //! The ADSR envelope, kept in tenths of a decibel from the floor of −904 up to 0 and stepped once per 5 ms frame.
 
-use crate::math;
-
 /// Envelope floor and starting value, in tenths of a decibel.
 pub const FLOOR: f32 = -904.0;
 
@@ -37,9 +35,10 @@ pub use crate::tables::SUSTAIN_LEVELS;
 
 /// Linear ratio at each tenth of a decibel from −90.4 dB (index 0, exactly 0) to +6.0 dB (index 964), 0 dB at index
 /// 904: `10^(dB / 20)` written to 9 decimal places, or to 6 significant digits below 1e-4, and read as an `f32`.
-///
-/// This is the console's stepped volume curve. [`db_to_linear`] computes the ratio directly and does not use it.
 pub use crate::tables::VOLUME_RATIOS;
+
+/// Index of 0 dB in [`VOLUME_RATIOS`].
+const VOLUME_ZERO: i32 = 904;
 
 /// Decay or release rate in tenths of a decibel per millisecond.
 pub fn rate(param: u8) -> f32 {
@@ -51,13 +50,19 @@ pub fn rate(param: u8) -> f32 {
     }
 }
 
-/// Converts a level in tenths of a decibel to a linear gain, with +6 dB as the ceiling.
+/// Converts a level in tenths of a decibel to a linear gain through [`volume_ratio`].
 pub fn db_to_linear(tenths: f32) -> f32 {
-    let db = tenths * 0.1;
-    if db <= SILENCE_DB {
-        return 0.0;
-    }
-    math::powf(10.0, db.min(6.0) * (1.0 / 20.0))
+    volume_ratio(tenths * 0.1)
+}
+
+/// The linear gain for `db` decibels, as the console looks it up in [`VOLUME_RATIOS`].
+///
+/// The level is clamped to −90.4…+6 dB, multiplied by 10 and truncated towards zero to a step, so the gain is
+/// at most 0.1 dB away from `10 ^ (dB / 20)`. −90.4 dB and below is exactly 0.
+pub fn volume_ratio(db: f32) -> f32 {
+    // A NaN stays NaN through the clamp and truncates to the 0 dB step.
+    let db = db.clamp(SILENCE_DB, 6.0);
+    VOLUME_RATIOS[((db * 10.0) as i32 + VOLUME_ZERO) as usize]
 }
 
 /// ADSR parameters turned into per-frame quantities.
@@ -267,6 +272,22 @@ mod tests {
         assert_eq!(db_to_linear(FLOOR), 0.0);
         assert_eq!(db_to_linear(200.0), db_to_linear(60.0));
         assert!((db_to_linear(-200.0) - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn volume_ratio_steps_by_tenths() {
+        // Every whole tenth lands on its own step, and anything between truncates towards 0 dB.
+        for tenths in -904..=60 {
+            assert_eq!(
+                db_to_linear(tenths as f32),
+                VOLUME_RATIOS[(tenths + 904) as usize]
+            );
+        }
+        assert_eq!(volume_ratio(-0.09), 1.0);
+        assert_eq!(volume_ratio(0.09), 1.0);
+        assert_eq!(volume_ratio(-3.05), VOLUME_RATIOS[904 - 30]);
+        assert_eq!(volume_ratio(-1000.0), 0.0);
+        assert_eq!(volume_ratio(f32::NAN), 1.0);
     }
 
     #[test]

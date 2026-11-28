@@ -1,6 +1,7 @@
 //! Corpus sequences play the same notes as the reference renders.
 //!
-//! The mix hashes were re-pinned where the reference's platform `powf` is off by one bit.
+//! The mix hashes were re-pinned where the reference's platform `powf` is off by one bit, and again for the console's 0.1 dB
+//! volume table, which the envelope and volume LFO read where the reference takes `pow` exactly.
 
 use std::path::Path;
 
@@ -98,7 +99,7 @@ fn mset_note_counts() {
     assert_eq!(p.tracks[..7], [100, 137, 136, 33, 42, 42, 42]);
     assert!(p.tracks[7..].iter().all(|&n| n == 0));
     assert_eq!((p.attempts, p.misses), (532, 0));
-    assert_eq!((p.frames, p.hash), (1_440_000, 0x709e_c1e3_2e6e_261b));
+    assert_eq!((p.frames, p.hash), (1_440_000, 0x3d44_a533_363c_62ba));
 }
 
 #[test]
@@ -112,7 +113,7 @@ fn mixes_match_reference() {
             Interpolation::Sinc,
             388,
             0,
-            0x2942_6fbf_da7c_ff0f,
+            0x6813_37a2_e1ec_b00d,
         ),
         (
             "PhotosApp/PNOTE_Sound.bcsar",
@@ -121,7 +122,7 @@ fn mixes_match_reference() {
             Interpolation::Sinc,
             391,
             0,
-            0xa711_d2d2_d5d6_f214,
+            0x2583_e265_3ea3_5ab2,
         ),
         (
             "MiiMaker/EditSound.bcsar",
@@ -130,7 +131,7 @@ fn mixes_match_reference() {
             Interpolation::Linear,
             448,
             47,
-            0x23e1_aac0_8d22_d00d,
+            0x4960_0e2e_5516_caa0,
         ),
     ];
     let mut failed = Vec::new();
@@ -168,7 +169,7 @@ fn variables_and_random_arguments_match_reference() {
             None,
             4,
             0,
-            0x52cd_b38b_7981_e67b,
+            0xa27f_7135_fcf5_7bea,
         ),
         // Random phrase choice through a random operand.
         (
@@ -178,7 +179,7 @@ fn variables_and_random_arguments_match_reference() {
             None,
             86,
             0,
-            0x138e_c3e0_7287_87c5,
+            0xdee1_70ea_05aa_5fcd,
         ),
         (
             "MoreApps/Miiverse/CAVE_olive.bcsar",
@@ -187,7 +188,7 @@ fn variables_and_random_arguments_match_reference() {
             None,
             3,
             0,
-            0xbfae_2db1_e9ae_eb84,
+            0x8443_c0e9_5dca_47ec,
         ),
         (
             "MoreApps/Miiverse/CAVE_olive.bcsar",
@@ -196,7 +197,7 @@ fn variables_and_random_arguments_match_reference() {
             None,
             25,
             0,
-            0xdade_82f7_fd14_8a0a,
+            0x7e12_71e7_7e81_08c2,
         ),
         // Random waits from a variable argument.
         (
@@ -206,7 +207,7 @@ fn variables_and_random_arguments_match_reference() {
             None,
             694,
             0,
-            0x85d4_ee55_3da4_4bc0,
+            0x27b7_b827_c96b_61c6,
         ),
         (
             "mset.bcsar",
@@ -215,7 +216,7 @@ fn variables_and_random_arguments_match_reference() {
             Some(42),
             780,
             0,
-            0x1308_840c_070e_9eeb,
+            0xf79d_724d_feb4_ce6b,
         ),
     ];
     let mut failed = Vec::new();

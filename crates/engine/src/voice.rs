@@ -2,7 +2,7 @@
 
 use crate::bank::{DecodedWave, Region};
 use crate::biquad::Biquad;
-use crate::envelope::{Envelope, EnvelopeParams, FRAME_MS, Phase, db_to_linear};
+use crate::envelope::{Envelope, EnvelopeParams, FRAME_MS, Phase, db_to_linear, volume_ratio};
 use crate::lowpass::Lowpass;
 use crate::math;
 use crate::mixer::SoundMix;
@@ -427,7 +427,7 @@ impl Voice {
             let value = lfo.depth * lfo_sine(self.lfo_phase) * lfo.range as f32;
             match lfo.target {
                 LfoTarget::Pitch => self.lfo_step_mul = math::powf(2.0, value / 12.0),
-                LfoTarget::Volume => self.lfo_gain_mul = db_to_linear(value * 60.0),
+                LfoTarget::Volume => self.lfo_gain_mul = volume_ratio(value * 6.0),
                 LfoTarget::Pan => {
                     // The value is on the -1 to 1 pan scale, where the track's pan is divided by 63.
                     let pan = (self.live_pan as f32 + value * 63.0).clamp(0.0, 127.0);

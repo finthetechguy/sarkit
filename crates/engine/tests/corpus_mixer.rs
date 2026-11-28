@@ -79,7 +79,8 @@ fn single_notes_match_reference() {
             60,
             Interpolation::Sinc,
             30,
-            0x0e96_d2d4_69fd_167d,
+            // The envelope steps through the console's 0.1 dB volume table, where the reference takes `pow` exactly.
+            0x88a8_0928_604a_e6a1,
         ),
         (
             "PhotosApp/PNOTE_Sound.bcsar",
@@ -89,7 +90,8 @@ fn single_notes_match_reference() {
             84,
             Interpolation::Sinc,
             5,
-            0x9c20_064e_9579_32fd,
+            // The envelope steps through the console's 0.1 dB volume table, where the reference takes `pow` exactly.
+            0x5e99_d49f_066d_0a5d,
         ),
         (
             "MiiMaker/EditSound.bcsar",
@@ -250,7 +252,8 @@ fn modulation_scenarios_match_reference() {
     let bank = ResolvedBank::resolve(&ar, &banks).unwrap();
     let expected = [
         0xfccb_33cb_1484_a711,
-        0x884d_7add_3e4a_9a2b,
+        // The volume LFO steps through the console's 0.1 dB volume table, where the reference takes `pow` exactly.
+        0x5264_8618_55b6_36a6,
         // The volume LFO uses `powf`, now rounded correctly, where the reference's platform `powf` is off by one bit.
         0xc944_9d86_1922_af36,
         0xa132_029e_bf72_0ad5,

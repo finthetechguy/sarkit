@@ -1,6 +1,7 @@
 //! Whole renders after the master stage match pinned hashes.
 //!
-//! The hashes came from the reference renders. They were re-pinned where the reference's platform `powf` is off by one bit, and again for the console's square-root pan curve.
+//! The hashes came from the reference renders. They were re-pinned where the reference's platform `powf` is off by one bit, again for the console's square-root pan curve, and again for the
+//! console's 0.1 dB volume table, which the envelope and volume LFO read where the reference takes `pow` exactly.
 
 use sarkit_engine::{Engine, EngineConfig, MasterMode, RenderOptions, render_sound};
 use sarkit_format::SoundArchive;
@@ -21,12 +22,12 @@ fn master_modes_match_reference() {
     let ar = SoundArchive::from_bytes(&std::fs::read(dir.join("mset.bcsar")).unwrap()).unwrap();
     let (index, _) = ar.sound_by_name("BGM_CTR_MSET").unwrap();
     let cases = [
-        (MasterMode::Limit, 1.1, 0x0c29_d1cc_d33e_397d),
-        (MasterMode::Limit, 8.0, 0xe168_92b1_8f82_2946),
-        (MasterMode::Hard, 1.1, 0x0c29_d1cc_d33e_397d),
-        (MasterMode::Hard, 8.0, 0x6ab0_6009_9ae7_7d95),
-        (MasterMode::Tanh, 1.1, 0x67ff_0e0d_aec0_a58d),
-        (MasterMode::Tanh, 8.0, 0xb425_ed7e_8125_84ee),
+        (MasterMode::Limit, 1.1, 0x1bd5_991c_6eb3_6623),
+        (MasterMode::Limit, 8.0, 0xadcd_739f_f0d2_710a),
+        (MasterMode::Hard, 1.1, 0x1bd5_991c_6eb3_6623),
+        (MasterMode::Hard, 8.0, 0xb0e7_65bd_af2a_65b3),
+        (MasterMode::Tanh, 1.1, 0x3e7d_2328_0321_c144),
+        (MasterMode::Tanh, 8.0, 0xa678_43d2_ae3f_d833),
     ];
     let mut failed = Vec::new();
     for (master, gain, want) in cases {
