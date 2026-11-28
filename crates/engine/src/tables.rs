@@ -5,6 +5,9 @@
 //! - `LFO_QUARTER_SINE[i]`: step `i` of 32 of the LFO's quarter-wave, `round(127 × sin(π/2 × i / 32))`.
 //! - `VOLUME_RATIOS[i]`: the linear ratio at `(i − 904) / 10` dB, from −90.4 (silence, exactly 0) to +6.0.
 //!   Each is `10^(dB / 20)` written to 9 decimal places, or to 6 significant digits below 1e-4, and read as an `f32`.
+//! - `ATTACK_COEFFICIENTS[a]`: the per-millisecond attack multiplier, `(m / 256)^(1/5)` written to 7 decimal places and
+//!   read as an `f32`, where `m` is the per-frame rate: `255 − a` up to 108, a list of 18 faster rates for 109 to 126,
+//!   and 0 for 127.
 
 include!(concat!(env!("OUT_DIR"), "/tables.rs"));
 
@@ -24,10 +27,13 @@ mod tests {
         assert_eq!(VOLUME_RATIOS[0], 0.0);
         assert_eq!(VOLUME_RATIOS[904], 1.0);
         assert!(VOLUME_RATIOS.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(ATTACK_COEFFICIENTS[0], 0.999_217_5);
+        assert_eq!(ATTACK_COEFFICIENTS[127], 0.0);
+        assert!(ATTACK_COEFFICIENTS.windows(2).all(|w| w[0] > w[1]));
     }
 
     /// Compares each table with the values dumped from the console, which the corpus keeps in
-    /// `research/engine-tables.txt`: one line per table, its name and then its values, the volume ratios as `f32` bits in hex.
+    /// `research/engine-tables.txt`: one line per table, its name and then its values, the volume ratios and attack coefficients as `f32` bits in hex.
     #[test]
     fn tables_match_the_corpus_dump() {
         let dir = sarkit_testkit::require_corpus!();
@@ -58,6 +64,16 @@ mod tests {
         assert_eq!(volume.len(), ours.len());
         for (i, (want, got)) in volume.iter().zip(&ours).enumerate() {
             assert_eq!(got, want, "volume ratio {i}");
+        }
+
+        let attack: Vec<u32> = line("attack")
+            .iter()
+            .map(|v| u32::from_str_radix(v, 16).unwrap())
+            .collect();
+        let ours: Vec<u32> = ATTACK_COEFFICIENTS.iter().map(|v| v.to_bits()).collect();
+        assert_eq!(attack.len(), ours.len());
+        for (i, (want, got)) in attack.iter().zip(&ours).enumerate() {
+            assert_eq!(got, want, "attack coefficient {i}");
         }
     }
 }

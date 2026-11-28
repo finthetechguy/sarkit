@@ -6,6 +6,11 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::{env, fs};
 
+/// Per-frame attack rates, in 256ths, for attack 109 to 126. These fast attacks don't follow `255 − attack`.
+const FAST_ATTACK_RATES: [u8; 18] = [
+    143, 137, 132, 127, 123, 116, 109, 100, 92, 84, 73, 63, 51, 38, 26, 14, 5, 1,
+];
+
 /// Number of entries in the volume-ratio table: −90.4 to +6.0 dB in tenths.
 const VOLUME_STEPS: usize = 965;
 /// Index of 0 dB in the volume-ratio table.
@@ -41,6 +46,17 @@ fn main() {
     )
     .unwrap();
 
+    // `{:?}` prints the shortest text that reads back as the same `f32`.
+    let attack: Vec<String> = (0..128u8)
+        .map(|a| format!("{:?}", attack_coefficient(a)))
+        .collect();
+    writeln!(
+        out,
+        "pub const ATTACK_COEFFICIENTS: [f32; 128] = [{}];",
+        attack.join(", ")
+    )
+    .unwrap();
+
     let dir = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     fs::write(dir.join("tables.rs"), out).expect("write tables.rs");
     println!("cargo::rerun-if-changed=build.rs");
@@ -73,4 +89,20 @@ fn volume_ratio(i: i32) -> f32 {
         format!("{ratio:.9}")
     };
     text.parse().expect("formatted float parses")
+}
+
+/// Per-millisecond attack multiplier for attack `a`: the fifth root of the per-frame rate `m / 256`, written to 7
+/// decimal places, then read as an `f32`.
+///
+/// `m` is `255 − a` up to attack 108, then [`FAST_ATTACK_RATES`], then 0 for the instant attack 127.
+fn attack_coefficient(a: u8) -> f32 {
+    let m = match a {
+        0..=108 => 255 - u32::from(a),
+        109..=126 => u32::from(FAST_ATTACK_RATES[usize::from(a - 109)]),
+        _ => 0,
+    };
+    let coef = libm::pow(f64::from(m) / 256.0, 0.2);
+    format!("{coef:.7}")
+        .parse()
+        .expect("formatted float parses")
 }
