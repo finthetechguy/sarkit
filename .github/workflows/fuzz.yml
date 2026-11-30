@@ -15,7 +15,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [archive, sequence, bank, wave, stream, wave_sound, group]
+        target:
+          - archive
+          - sequence
+          - bank
+          - wave
+          - stream
+          - wave_sound
+          - group
+          - mml
+          - smf
+          - sf2
+          - bank_toml
+          - project_toml
+          - patch_toml
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly

@@ -175,6 +175,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "sarkit-build"
+version = "0.4.0"
+dependencies = [
+ "sarkit-convert",
+ "sarkit-engine",
+ "sarkit-format",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "sarkit-codec"
 version = "0.4.0"
 
@@ -213,6 +224,7 @@ name = "sarkit-fuzz"
 version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
+ "sarkit-build",
  "sarkit-convert",
  "sarkit-format",
 ]

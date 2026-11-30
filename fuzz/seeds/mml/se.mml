@@ -1,0 +1,29 @@
+; Two sound effects that share one sequence file.
+
+jingle:
+    prg 0
+    cn5 120, 12
+    wait 12
+    en5 120, 12
+    wait 12
+    gn5 120, 24
+    wait 24
+    fin
+
+arp:
+    alloctrack TRACK_0 | TRACK_1
+    opentrack 1, _low
+    prg 0
+    loop_start 2
+    cn4 100, 12
+    wait 12
+    gn4 100, 12
+    wait 12
+    loop_end
+    fin
+
+_low:
+    prg 0
+    cn3 90, 48
+    wait 48
+    fin

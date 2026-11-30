@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+sarkit-build = { path = "../crates/build" }
 sarkit-convert = { path = "../crates/convert" }
 sarkit-format = { path = "../crates/format" }
 
@@ -61,6 +62,48 @@ bench = false
 [[bin]]
 name = "group"
 path = "fuzz_targets/group.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mml"
+path = "fuzz_targets/mml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "smf"
+path = "fuzz_targets/smf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sf2"
+path = "fuzz_targets/sf2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bank_toml"
+path = "fuzz_targets/bank_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "project_toml"
+path = "fuzz_targets/project_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "patch_toml"
+path = "fuzz_targets/patch_toml.rs"
 test = false
 doc = false
 bench = false

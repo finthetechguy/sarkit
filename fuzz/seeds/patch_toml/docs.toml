@@ -1,0 +1,17 @@
+# Folder that the archive's stream paths count from (optional).
+# external = "romfs/sound"
+
+# Refuse any growth (optional).
+strict_size = false
+
+# New sources, by the name of the sound or bank.
+[replace]
+BGM_CTR_MSET = "music/settings.mid"
+SE_CTR_COMMON_TOUCH = "sounds/touch.wav"
+BANK_CTR_MSET_BGM = "banks/settings.toml"
+
+# A new sound, with the settings, banks and groups of an existing one.
+[[add]]
+name = "BGM_CTR_MSET_REMIX"
+like = "BGM_CTR_MSET"
+source = "music/remix.mml"

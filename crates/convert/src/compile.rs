@@ -437,33 +437,34 @@ fn layout(tracks: &BTreeMap<u8, Track>, name: &str, timebase: u16, body: &Body) 
             let _ = writeln!(out, "\n{label}_LoopStart:");
         }
 
-        // Bars from the loop start, each with times from the bar start.
-        let count = end.saturating_sub(start).div_ceil(bar) as usize;
-        let mut bars: Vec<Vec<Item>> = vec![Vec::new(); count];
+        // Bars from the loop start, each with times from the bar start. Only bars with an item
+        // are kept, as an empty bar writes nothing and a long silence can span millions of bars.
+        let count = end.saturating_sub(start).div_ceil(bar);
+        let mut bars: BTreeMap<u64, Vec<Item>> = BTreeMap::new();
         for item in &track.after {
-            let b = ((item.time - start) / bar) as usize;
-            if let Some(v) = bars.get_mut(b) {
+            let b = (item.time - start) / bar;
+            if b < count {
                 let mut it = item.clone();
-                it.time -= start + b as u64 * bar;
-                v.push(it);
+                it.time -= start + b * bar;
+                bars.entry(b).or_default().push(it);
             }
         }
         // The first bar is always written out, and only whole bars with a note are shared.
-        let can_share = |b: usize, items: &[Item]| {
+        let can_share = |b: u64, items: &[Item]| {
             b > 0
-                && start + (b as u64 + 1) * bar <= end
+                && start + (b + 1) * bar <= end
                 && items.iter().any(|i| matches!(i.kind, Kind::Note { .. }))
         };
         let mut seen: HashMap<&[Item], usize> = HashMap::new();
-        for (b, items) in bars.iter().enumerate() {
+        for (&b, items) in &bars {
             if can_share(b, items) {
                 *seen.entry(items).or_default() += 1;
             }
         }
         let mut subs: Vec<String> = Vec::new();
         let mut ids: HashMap<&[Item], Option<usize>> = HashMap::new();
-        for (b, items) in bars.iter().enumerate() {
-            let bar_start = start + b as u64 * bar;
+        for (&b, items) in &bars {
+            let bar_start = start + b * bar;
             let id = if can_share(b, items) && seen[items.as_slice()] >= 2 {
                 *ids.entry(items).or_insert_with(|| {
                     let text = bar_text(items, bar);
@@ -535,6 +536,31 @@ mod tests {
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty())
             .collect()
+    }
+
+    #[test]
+    fn a_long_silence_does_not_store_every_bar() {
+        // 100,000 bars of 4/4 at 480 ticks per quarter note before the last note, near the
+        // longest delta time a MIDI file holds.
+        let (mut mf, t) = midi();
+        mf.note_on(t, 0, 0, 60, 100);
+        mf.note_off(t, 480, 0, 60);
+        let far = 480 * 4 * 100_000;
+        mf.note_on(t, far, 0, 62, 100);
+        mf.note_off(t, far + 480, 0, 62);
+        let out = text(&mf);
+        let cmds = track(&out, 0);
+        assert_eq!(
+            cmds,
+            [
+                "cn4 100, 96",
+                "wait 38400000",
+                "dn4 100, 96",
+                "wait 96",
+                "fin"
+            ],
+            "{out}"
+        );
     }
 
     #[test]

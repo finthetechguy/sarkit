@@ -1,0 +1,17 @@
+; 0x0000
+SEQ_SHORT:
+    alloctrack TRACK_0
+    timebase 48
+    tempo 120
+    volume 127
+    prg 0
+    cn4 100, 48
+    wait 48
+    en4 100, 48
+    wait 48
+    gn4 100, 48
+    wait 48
+    pan_t 0, 96
+    cn5 100, 96
+    wait 96
+    fin

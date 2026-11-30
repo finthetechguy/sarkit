@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+use std::sync::LazyLock;
 
 use sarkit_engine::envelope::EnvelopeParams;
 use sarkit_format::bnk::{self, Bank, Envelope, Layout, RegionTable, Shared};
@@ -307,6 +308,9 @@ impl Items<'_> {
     }
 }
 
+/// Fitting the attack curves takes tens of milliseconds, so the tables are made once.
+static TABLES: LazyLock<Tables> = LazyLock::new(Tables::new);
+
 /// Values of every bank setting, from 0 to 127, as the SoundFont writer converts them.
 struct Tables {
     attack: Vec<i32>,
@@ -493,7 +497,11 @@ pub fn import(bytes: &[u8], options: &ImportOptions) -> Result<Imported, Sf2Impo
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"sfbk" {
         return Err(err("not a SoundFont 2 file"));
     }
+    // The RIFF size counts the `sfbk` form type, so a size under 4 is broken.
     let end = (8 + u32_at(bytes, 4) as usize).min(bytes.len());
+    if end < 12 {
+        return Err(err("the RIFF size is smaller than its header"));
+    }
     let mut warnings = Warnings::default();
     let (mut title, mut smpl, mut pdta) = (String::new(), &[][..], BTreeMap::new());
     for (id, data) in chunks(&bytes[12..end])? {
@@ -545,7 +553,7 @@ pub fn import(bytes: &[u8], options: &ImportOptions) -> Result<Imported, Sf2Impo
         .map(|s| i16::from_le_bytes([s[0], s[1]]))
         .collect();
 
-    let tables = Tables::new();
+    let tables = &*TABLES;
     let default_lfo = i32::from(lfo_cents(DEFAULT_LFO_SPEED));
     let mut waves: Vec<WaveKey> = Vec::new();
     let mut wave_index: HashMap<WaveKey, u32> = HashMap::new();
@@ -1132,6 +1140,12 @@ mod tests {
                 .unwrap_err()
                 .0,
             "not a SoundFont 2 file"
+        );
+        assert_eq!(
+            import(b"RIFF\x01\0\0\0sfbk", &ImportOptions::default())
+                .unwrap_err()
+                .0,
+            "the RIFF size is smaller than its header"
         );
         let font = Font {
             leave_out: Some(b"shdr"),

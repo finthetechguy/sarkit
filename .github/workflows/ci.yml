@@ -64,3 +64,56 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cbindgen crates/ffi --config crates/ffi/cbindgen.toml --output crates/ffi/include/sarkit.h --verify
       - run: cargo xtask c-example
+
+  fuzz-regressions:
+    name: fuzz regressions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - working-directory: fuzz
+        run: cargo fuzz build -O
+      # Replays every seed and every input that once crashed a target.
+      - working-directory: fuzz
+        run: |
+          for target in $(cargo fuzz list); do
+            inputs=()
+            for dir in "seeds/$target" "regressions/$target"; do
+              if [ -n "$(find "$dir" -type f ! -name .gitkeep 2>/dev/null)" ]; then
+                inputs+=("$dir")
+              fi
+            done
+            [ ${#inputs[@]} -eq 0 ] && continue
+            echo "::group::$target"
+            cargo fuzz run -O "$target" "${inputs[@]}" -- -runs=0 -malloc_limit_mb=64 -rss_limit_mb=2048
+            echo "::endgroup::"
+          done
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: cargo llvm-cov --workspace --exclude xtask --lcov --output-path lcov.info
+      - run: cargo llvm-cov report --summary-only | tee coverage.txt
+      - run: cargo xtask coverage-summary lcov.info >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            lcov.info
+            coverage.txt

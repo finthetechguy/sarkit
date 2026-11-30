@@ -12,3 +12,5 @@
 .sarkit-cache/
 !examples/**/*.wav
 !examples/**/*.mid
+!fuzz/seeds/**
+!fuzz/regressions/**

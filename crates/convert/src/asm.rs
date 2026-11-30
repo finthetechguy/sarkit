@@ -8,7 +8,7 @@
 //!
 //! Directives:
 //! - `#define NAME expr` names a value;
-//! - `#version expr` sets the file version, 0x01000000 by default;
+//! - `#version expr` sets the file version, 0x01000000 by default, with major version 1;
 //! - `#bytes expr, …` stores bytes as they are.
 
 use std::collections::HashMap;
@@ -322,11 +322,16 @@ fn builtin(name: &str) -> Option<i64> {
     }
 }
 
+/// How deeply parentheses and unary operators may nest, so a hostile expression cannot
+/// overflow the stack.
+const MAX_DEPTH: usize = 64;
+
 /// A recursive-descent reader of one expression.
 struct Expr<'a> {
     s: &'a [u8],
     pos: usize,
     defines: &'a HashMap<String, i64>,
+    depth: usize,
 }
 
 impl Expr<'_> {
@@ -335,6 +340,7 @@ impl Expr<'_> {
             s: text.as_bytes(),
             pos: 0,
             defines,
+            depth: 0,
         };
         let v = e.binary(0)?;
         e.space();
@@ -394,6 +400,16 @@ impl Expr<'_> {
     }
 
     fn unary(&mut self) -> Result<i64, String> {
+        if self.depth == MAX_DEPTH {
+            return Err(format!("expression nests deeper than {MAX_DEPTH}"));
+        }
+        self.depth += 1;
+        let v = self.operand();
+        self.depth -= 1;
+        v
+    }
+
+    fn operand(&mut self) -> Result<i64, String> {
         self.space();
         match self.s.get(self.pos) {
             Some(b'-') => {
@@ -632,7 +648,14 @@ impl Assembler {
                 let v = self.value(value.trim())?;
                 self.defines.insert(key.to_string(), v);
             }
-            "#version" => self.version = self.ranged(rest.trim(), 0, 0xffff_ffff)? as u32,
+            "#version" => {
+                let v = self.ranged(rest.trim(), 0, 0xffff_ffff)? as u32;
+                // The reader takes only major version 1, kept in the top byte on the 3DS.
+                if v >> 24 != 1 {
+                    return Err(format!("version {v:#010x} is not 1.x.x"));
+                }
+                self.version = v;
+            }
             "#bytes" => {
                 for b in split_args(rest) {
                     let v = self.ranged(b, 0, 255)?;
@@ -819,6 +842,27 @@ mod tests {
         assert_eq!(back.header.version, 0x0101_0000);
         assert_eq!((back.data.len() + 0x48) % 0x20, 0);
         assert_eq!(back.label("main").unwrap().offset, 0);
+    }
+
+    #[test]
+    fn deep_nesting_is_an_error() {
+        let ok = format!(
+            "main:\n    tempo {}1{}\n    fin",
+            "(".repeat(60),
+            ")".repeat(60)
+        );
+        assert!(assemble(&ok).is_ok());
+        let deep = format!("main:\n    tempo {}1\n    fin", "-(".repeat(10_000));
+        let e = assemble(&deep).unwrap_err();
+        assert!(e.message.contains("nests deeper"), "{e}");
+    }
+
+    #[test]
+    fn versions_the_reader_rejects_are_errors() {
+        let e = assemble("#version 47\nmain:\n    fin").unwrap_err();
+        assert_eq!(e.line, 1);
+        assert!(e.message.contains("not 1.x.x"), "{e}");
+        assert!(assemble("#version 0x02000000\nmain:\n    fin").is_err());
     }
 
     #[test]

@@ -4,6 +4,7 @@
 
 mod assets;
 mod c_example;
+mod coverage;
 mod fixtures;
 mod sha256;
 
@@ -15,6 +16,13 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("check-assets") => assets::run(&workspace_root()),
         Some("c-example") => c_example::run(&workspace_root()),
+        Some("coverage-summary") => match args.get(1) {
+            Some(lcov) => coverage::run(&workspace_root(), Path::new(lcov)),
+            None => {
+                eprintln!("coverage-summary: needs the lcov file");
+                ExitCode::FAILURE
+            }
+        },
         Some("gen-fixtures") => match args.get(1).map(String::as_str) {
             None => fixtures::run(&workspace_root(), false),
             Some("--check") => fixtures::run(&workspace_root(), true),
@@ -25,7 +33,7 @@ fn main() -> ExitCode {
         },
         _ => {
             eprintln!(
-                "usage: cargo xtask <task>\n\ntasks:\n  c-example\n  check-assets\n  gen-fixtures [--check]"
+                "usage: cargo xtask <task>\n\ntasks:\n  c-example\n  check-assets\n  coverage-summary <lcov file>\n  gen-fixtures [--check]"
             );
             ExitCode::FAILURE
         }

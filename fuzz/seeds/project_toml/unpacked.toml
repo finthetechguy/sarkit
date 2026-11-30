@@ -1,0 +1,35 @@
+[archive]
+version = "2.0.0"
+layout = "layout.bcsar"
+
+[archive.limits]
+sequences = 4
+sequence_tracks = 16
+streams = 0
+stream_tracks = 0
+stream_channels = 0
+wave_sounds = 4
+wave_sound_tracks = 4
+
+[[players]]
+name = "PLAYER_MAIN"
+
+[[sequences]]
+name = "SEQ_SHORT"
+player = "PLAYER_MAIN"
+volume = 127
+source = "sequences/SEQ_SHORT.mml"
+label = "SEQ_SHORT"
+banks = ["BANK_SINE"]
+alloc_tracks = 1
+
+[[banks]]
+name = "BANK_SINE"
+source = "banks/BANK_SINE.toml"
+wave_archives = ["WARC_0"]
+
+[[wave_archives]]
+name = "WARC_0"
+anonymous = true
+waves = ["wave_archives/WARC_0/0000.wav", "wave_archives/WARC_0/0001.wav"]
+file = "wave_archives/WARC_0.bcwar"

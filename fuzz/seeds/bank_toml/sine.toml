@@ -1,0 +1,54 @@
+programs = 1
+
+[file]
+magic = "CBNK"
+endian = "little"
+version = "0x01000100"
+
+[[waves]]
+archive = "0x05000000"
+index = 0
+
+[[waves]]
+archive = "0x05000000"
+index = 1
+
+[[instruments]]
+programs = [0]
+key_ends = [63, 127]
+
+[[instruments.key_region]]
+keys = ["0-63"]
+
+[[instruments.key_region.velocity_region]]
+wave = 0
+original_key = 71
+volume = 127
+pan = 64
+pitch = 1.0
+note_off = "release"
+
+[instruments.key_region.velocity_region.envelope]
+attack = 127
+decay = 127
+sustain = 127
+hold = 0
+release = 100
+
+[[instruments.key_region]]
+keys = ["64-127"]
+
+[[instruments.key_region.velocity_region]]
+wave = 1
+original_key = 71
+volume = 127
+pan = 64
+pitch = 1.0
+note_off = "release"
+
+[instruments.key_region.velocity_region.envelope]
+attack = 127
+decay = 127
+sustain = 127
+hold = 0
+release = 100

@@ -1,0 +1,4 @@
+strict_size = true
+
+[replace]
+SE_A = "a.wav"
