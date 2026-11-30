@@ -106,8 +106,10 @@ fn second_build_comes_from_the_cache() {
 
 #[test]
 fn sets_must_be_in_one_run() {
+    // A Windows checkout may have CRLF line endings.
     let text = fs::read_to_string(example().join("project.toml"))
         .unwrap()
+        .replace("\r\n", "\n")
         .replace(
             "[[wave_sounds]]\nname = \"SE_NOISE\"\nset = \"WSDSET_SE\"",
             "[[wave_sounds]]\nname = \"SE_NOISE\"\nid = 5\nset = \"WSDSET_SE\"",
