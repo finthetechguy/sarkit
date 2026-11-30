@@ -30,9 +30,10 @@ todo = "warn"
 disallowed_methods = "deny"
 
 [profile.release]
-debug = 1
+debug = 0
 
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"
 lto = "thin"
+strip = "debuginfo"
