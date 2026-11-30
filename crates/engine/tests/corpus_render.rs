@@ -31,12 +31,10 @@ fn master_modes_match_reference() {
     ];
     let mut failed = Vec::new();
     for (master, gain, want) in cases {
-        let options = RenderOptions {
-            seconds: 10.0,
-            master,
-            master_gain: gain,
-            ..Default::default()
-        };
+        let mut options = RenderOptions::default();
+        options.seconds = 10.0;
+        options.master = master;
+        options.master_gain = gain;
         let r = render_sound(&ar, index, &options).unwrap();
         assert_eq!(r.frames(), 480_000);
         assert_eq!(r.stats.attempts, 149);
@@ -53,10 +51,8 @@ fn test_note_matches_reference() {
     let dir = require_corpus!();
     let ar = SoundArchive::from_bytes(&std::fs::read(dir.join("mset.bcsar")).unwrap()).unwrap();
     let (index, _) = ar.sound_by_name("BGM_CTR_MSET").unwrap();
-    let options = RenderOptions {
-        seconds: 1.0,
-        ..Default::default()
-    };
+    let mut options = RenderOptions::default();
+    options.seconds = 1.0;
     let bank = sarkit_engine::render::sound_bank(&ar, index, options.banks).unwrap();
     let out = sarkit_engine::render_test_note(&bank, 2, 60, &options).unwrap();
     // The note stays below the limiter threshold, so the output is the plain mix.
@@ -69,11 +65,9 @@ fn live_blocks_match_offline_render() {
     let dir = require_corpus!();
     let ar = SoundArchive::from_bytes(&std::fs::read(dir.join("mset.bcsar")).unwrap()).unwrap();
     let (index, _) = ar.sound_by_name("BGM_CTR_MSET_NET").unwrap();
-    let options = RenderOptions {
-        seconds: 6.0,
-        master: MasterMode::Hard,
-        ..Default::default()
-    };
+    let mut options = RenderOptions::default();
+    options.seconds = 6.0;
+    options.master = MasterMode::Hard;
     let offline = render_sound(&ar, index, &options).unwrap().samples;
     let mut live = sarkit_engine::live_sound(&ar, index, &options).unwrap();
     let mut got = Vec::new();
@@ -164,10 +158,8 @@ fn bgms_follow_their_players_limit() {
     assert!(!e.is_active(one) && e.is_active(two));
     assert_eq!(e.active_sounds(), 1);
     // ...unless it has a lower priority, when it is refused and the first plays on.
-    let low = sarkit_engine::PlayOptions {
-        priority: Some(info.player_priority() - 1),
-        ..Default::default()
-    };
+    let mut low = sarkit_engine::PlayOptions::default();
+    low.priority = Some(info.player_priority() - 1);
     assert!(e.play_with(sounds[2], low).is_err());
     assert!(e.is_active(two));
 }

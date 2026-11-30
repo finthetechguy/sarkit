@@ -167,47 +167,43 @@ impl std::str::FromStr for Seed {
 
 impl Engine {
     pub(crate) fn options(&self) -> RenderOptions {
-        let base = RenderOptions::with_quality(match self.quality {
+        let mut options = RenderOptions::with_quality(match self.quality {
             QualityArg::High => Quality::High,
             QualityArg::Hardware => Quality::Hardware,
         });
-        RenderOptions {
-            master_gain: self.gain,
-            voices: self.voices.unwrap_or(base.voices),
-            interpolation: match self.interp {
-                Some(Interp::Sinc) => Interpolation::Sinc,
-                Some(Interp::Linear) => Interpolation::Linear,
-                Some(Interp::Hardware) => Interpolation::Hardware,
-                None => base.interpolation,
-            },
-            banks: if self.all_banks {
-                BankSelection::All
-            } else {
-                BankSelection::Primary
-            },
-            loops: self.loops,
-            allocation: match self.steal {
-                Steal::Priority => Allocation::Priority,
-                Steal::Legacy => Allocation::Legacy,
-            },
-            ..base
-        }
+        options.master_gain = self.gain;
+        options.voices = self.voices.unwrap_or(options.voices);
+        options.interpolation = match self.interp {
+            Some(Interp::Sinc) => Interpolation::Sinc,
+            Some(Interp::Linear) => Interpolation::Linear,
+            Some(Interp::Hardware) => Interpolation::Hardware,
+            None => options.interpolation,
+        };
+        options.banks = if self.all_banks {
+            BankSelection::All
+        } else {
+            BankSelection::Primary
+        };
+        options.loops = self.loops;
+        options.allocation = match self.steal {
+            Steal::Priority => Allocation::Priority,
+            Steal::Legacy => Allocation::Legacy,
+        };
+        options
     }
 }
 
 impl Output {
     fn options(&self) -> RenderOptions {
-        let base = self.engine.options();
-        RenderOptions {
-            seconds: self.secs,
-            master: match self.limiter {
-                Some(Limiter::Limit) => MasterMode::Limit,
-                Some(Limiter::Hard) => MasterMode::Hard,
-                Some(Limiter::Tanh) => MasterMode::Tanh,
-                None => base.master,
-            },
-            ..base
-        }
+        let mut options = self.engine.options();
+        options.seconds = self.secs;
+        options.master = match self.limiter {
+            Some(Limiter::Limit) => MasterMode::Limit,
+            Some(Limiter::Hard) => MasterMode::Hard,
+            Some(Limiter::Tanh) => MasterMode::Tanh,
+            None => options.master,
+        };
+        options
     }
 
     fn write(&self, samples: &[f32], rate: u32) -> Result<(), String> {

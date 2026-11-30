@@ -275,6 +275,7 @@ fn read_exact(
 
 /// Why a stream cannot be played.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum StreamError {
     /// The encoding is not one sarkit decodes.
     UnknownCodec(u8),

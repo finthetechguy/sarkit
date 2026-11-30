@@ -24,12 +24,10 @@ fn run(
     let info = ar.sequence(index).unwrap();
     let bank = ResolvedBank::resolve(&ar, &sequence_banks(info, BankSelection::Primary)).unwrap();
     let seq = Sequence::from_bytes(ar.file_data(sound.file_id).unwrap()).unwrap();
-    let mut options = MidiOptions {
-        max_seconds: 600.0,
-        note_mask: note_mask_from_track_mask(sound.track_mask()),
-        name: name.to_string(),
-        ..Default::default()
-    };
+    let mut options = MidiOptions::default();
+    options.max_seconds = 600.0;
+    options.note_mask = note_mask_from_track_mask(sound.track_mask());
+    options.name = name.to_string();
     tweak(&mut options);
     export(
         seq.data(),

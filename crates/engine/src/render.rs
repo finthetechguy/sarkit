@@ -21,6 +21,7 @@ use crate::wave::WaveSoundError;
 
 /// Settings of an offline render.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct RenderOptions {
     /// Longest output in seconds; a sequence that ends earlier stops sooner.
     pub seconds: f64,
@@ -104,6 +105,7 @@ impl RenderOptions {
 
 /// A finished render.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Rendered {
     /// Interleaved stereo samples after the master stage.
     pub samples: Vec<f32>,
@@ -124,6 +126,7 @@ impl Rendered {
 
 /// Why a sound could not be rendered.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum RenderError {
     /// No sound has that index.
     NoSuchSound(u32),

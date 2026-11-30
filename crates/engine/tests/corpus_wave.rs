@@ -7,11 +7,10 @@ use sarkit_testkit::{archives, require_corpus};
 const RATE: usize = 48000;
 
 fn config() -> EngineConfig {
-    EngineConfig {
-        sample_rate: RATE as u32,
-        master: None,
-        ..EngineConfig::default()
-    }
+    let mut config = EngineConfig::default();
+    config.sample_rate = RATE as u32;
+    config.master = None;
+    config
 }
 
 /// Renders up to `seconds` of `name`, and reports whether the sound was still playing.

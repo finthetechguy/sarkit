@@ -13,6 +13,7 @@ use sarkit_format::SoundArchive;
 
 /// Why a file could not be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FileError {
     /// The file does not exist.
     Missing,
@@ -31,6 +32,8 @@ impl fmt::Display for FileError {
         })
     }
 }
+
+impl core::error::Error for FileError {}
 
 /// Serves files that an archive names by path, such as streams kept next to it.
 pub trait FileSource: Send {
@@ -105,6 +108,7 @@ impl<T: FileSource + ?Sized> FileSource for Box<T> {
 
 /// Why the data of a file table entry could not be loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LoadError {
     /// The entry has no data, or its data is in the archive but broken.
     Format(sarkit_format::Error),

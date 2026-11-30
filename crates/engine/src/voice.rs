@@ -14,6 +14,7 @@ const PAN_ANGLE: f32 = f32::from_bits(0x3fc9_0fda);
 
 /// LFO target.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum LfoTarget {
     /// Pitch, in semitones.
     #[default]

@@ -50,7 +50,12 @@ pub(crate) fn run(manifest: &Path, out: &Path, options: &Options) -> Result<Stri
         let text = match path.extension().and_then(|e| e.to_str()) {
             Some("h") => sarkit_build::ids::c_header(&built.items, &archive_name),
             Some("rs") => sarkit_build::ids::rust_consts(&built.items, &archive_name),
-            _ => Err("the name must end in `.h` or `.rs`".to_string()),
+            _ => {
+                return Err(format!(
+                    "{}: the name must end in `.h` or `.rs`",
+                    path.display()
+                ));
+            }
         }
         .map_err(|e| format!("{}: {e}", path.display()))?;
         write(path, text.as_bytes())?;

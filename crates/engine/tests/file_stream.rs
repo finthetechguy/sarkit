@@ -109,11 +109,10 @@ impl FileSource for Probe {
 }
 
 fn config(s: &Stream) -> EngineConfig {
-    EngineConfig {
-        sample_rate: s.info.sample_rate,
-        master: None,
-        ..EngineConfig::default()
-    }
+    let mut config = EngineConfig::default();
+    config.sample_rate = s.info.sample_rate;
+    config.master = None;
+    config
 }
 
 fn engine(s: &Stream) -> Engine {
@@ -244,10 +243,8 @@ fn stream_archive() -> SoundArchive {
 #[test]
 fn archive_stream_sound_reads_blocks_from_the_file_source() {
     let s = stream();
-    let track0 = PlayOptions {
-        note_mask: Some(1),
-        ..PlayOptions::default()
-    };
+    let mut track0 = PlayOptions::default();
+    track0.note_mask = Some(1);
     let expected = memory_render(&s, track0);
     for can_open in [true, false] {
         let mut probe = Probe::new(s.to_bytes().unwrap(), |_| false);

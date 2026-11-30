@@ -103,7 +103,7 @@ fn names_that_are_not_identifiers_are_reported() {
     items.sounds[1].name = Some("SE-BEEP".into());
     items.banks[0].name = Some("1BANK".into());
     let e = c_header(&items, "demo.bcsar").unwrap_err();
-    assert!(e.ends_with("SE-BEEP, 1BANK"), "{e}");
+    assert!(e.message().ends_with("SE-BEEP, 1BANK"), "{e}");
     assert!(rust_consts(&items, "demo.bcsar").is_err());
 }
 

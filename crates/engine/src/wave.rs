@@ -17,6 +17,7 @@ const KEY: u8 = 60;
 
 /// Why a wave sound cannot be played.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WaveSoundError {
     /// The sound is not a wave sound.
     NotWaveSound,

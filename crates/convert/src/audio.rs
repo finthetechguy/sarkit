@@ -39,6 +39,7 @@ impl Audio {
 
 /// Why a file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AudioError {
     /// Not a WAV or AIFF file.
     UnknownFormat,

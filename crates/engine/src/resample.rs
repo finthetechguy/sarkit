@@ -24,6 +24,7 @@ const HALF_WINDOW: f64 = SINC_TAPS as f64 / 2.0;
 
 /// Interpolation used to read a wave between its samples.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Interpolation {
     /// The windowed sinc.
     #[default]

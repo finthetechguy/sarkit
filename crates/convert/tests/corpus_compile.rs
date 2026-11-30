@@ -57,13 +57,11 @@ fn round_trip(archive: &SoundArchive, name: &str) -> (bool, Vec<String>) {
         ResolvedBank::resolve(archive, &sequence_banks(info, BankSelection::Primary)).unwrap();
     let data = archive.file_data(sound.file_id).unwrap();
     let seq = Sequence::from_bytes(data).unwrap();
-    let options = MidiOptions {
-        max_seconds: 600.0,
-        note_mask: note_mask_from_track_mask(sound.track_mask()),
-        name: name.to_string(),
-        variants: false,
-        ..Default::default()
-    };
+    let mut options = MidiOptions::default();
+    options.max_seconds = 600.0;
+    options.note_mask = note_mask_from_track_mask(sound.track_mask());
+    options.name = name.to_string();
+    options.variants = false;
     let first = export(
         seq.data(),
         seq.data_endian(),

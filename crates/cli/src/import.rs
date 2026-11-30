@@ -10,7 +10,7 @@ pub(crate) fn run(cspj: &Path, out: &Path) -> Result<String, String> {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
     };
-    let imported = import(cspj, dir).map_err(|e| e.0)?;
+    let imported = import(cspj, dir).map_err(|e| e.to_string())?;
     for w in &imported.warnings {
         eprintln!("warning: {w}");
     }

@@ -33,6 +33,7 @@ const MAX_TICKS_PER_FRAME: u32 = 768;
 
 /// Settings of an [`Engine`].
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct EngineConfig {
     /// Output sample rate in Hz.
     pub sample_rate: u32,
@@ -119,6 +120,7 @@ pub enum SoundState {
 
 /// Options of one [`Engine::play_with`] call.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PlayOptions {
     /// Tracks allowed to play, where bit `n` is track `n`, or `None` for the sound's own track mask.
     pub note_mask: Option<u32>,

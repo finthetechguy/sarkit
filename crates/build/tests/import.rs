@@ -106,7 +106,7 @@ fn bad_projects_are_reported() {
     let cspj = dir.join("p.cspj");
     fs::write(&cspj, "<Other/>").unwrap();
     let e = import(&cspj, &dir).unwrap_err();
-    assert!(e.0.contains("not a SoundMaker project"), "{e}");
+    assert!(e.message().contains("not a SoundMaker project"), "{e}");
     let project = |set: &str| {
         format!(
             "<SoundProject><Body><SoundProject><ProjectSoundSets><ProjectSoundSet>\
@@ -116,7 +116,7 @@ fn bad_projects_are_reported() {
     };
     fs::write(&cspj, project("missing.csst")).unwrap();
     let e = import(&cspj, &dir).unwrap_err();
-    assert!(e.0.contains("missing.csst"), "{e}");
+    assert!(e.message().contains("missing.csst"), "{e}");
     fs::write(&cspj, project("s.csst")).unwrap();
     fs::write(
         dir.join("s.csst"),
@@ -127,7 +127,7 @@ fn bad_projects_are_reported() {
     .unwrap();
     let e = import(&cspj, &dir).unwrap_err();
     assert!(
-        e.0.contains("stream sound `S`") && e.0.contains("Volume"),
+        e.message().contains("stream sound `S`") && e.message().contains("Volume"),
         "{e}"
     );
     let _ = fs::remove_dir_all(&dir);

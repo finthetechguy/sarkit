@@ -102,10 +102,8 @@ fn archive() -> (SoundArchive, MemorySource) {
 
 fn check(quality: Quality, master: Option<MasterMode>) {
     let (ar, source) = archive();
-    let config = EngineConfig {
-        master,
-        ..EngineConfig::with_quality(quality)
-    };
+    let mut config = EngineConfig::with_quality(quality);
+    config.master = master;
     let mut e = Engine::new(ar, config);
     e.set_player_limit(0, 4);
     let read_ahead = FileStream::open(Box::new(source.clone()), "strm/sine.bcstm").unwrap();

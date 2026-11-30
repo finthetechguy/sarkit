@@ -34,6 +34,7 @@ use crate::asm::{self, Assembled};
 
 /// Settings for [`compile`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CompileOptions {
     /// Name used in the labels, such as `SMF_name_Start`.
     pub name: String,
@@ -53,6 +54,7 @@ impl CompileOptions {
 
 /// A compiled sequence.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Compiled {
     /// The text MML.
     pub text: String,
@@ -68,6 +70,7 @@ pub struct Compiled {
 
 /// Why a MIDI file could not be compiled.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CompileError {
     /// The file is not a valid MIDI file.
     Midi(String),

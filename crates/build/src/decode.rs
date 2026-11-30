@@ -4,6 +4,8 @@ use sarkit_engine::bank::DecodedWave;
 use sarkit_engine::{MemoryStream, StreamReader};
 use sarkit_format::{FileKind, Stream, Wave};
 
+use crate::compile::{BuildError, err};
+
 /// Samples interleaved over all channels, with the channel count and rate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decoded {
@@ -18,12 +20,12 @@ pub struct Decoded {
 }
 
 /// Decodes every channel of a wave file from the start to its end.
-pub fn decode_wave(bytes: &[u8]) -> Result<Decoded, String> {
-    let wave = Wave::from_bytes(bytes).map_err(|e| e.to_string())?;
+pub fn decode_wave(bytes: &[u8]) -> Result<Decoded, BuildError> {
+    let wave = Wave::from_bytes(bytes).map_err(|e| err(e.to_string()))?;
     let channels: Vec<DecodedWave> = (0..wave.channels.len())
         .map(|c| {
             DecodedWave::decode_channel(bytes, c)
-                .ok_or_else(|| format!("channel {c} cannot be decoded"))
+                .ok_or_else(|| err(format!("channel {c} cannot be decoded")))
         })
         .collect::<Result<_, _>>()?;
     let frames = channels.iter().map(|c| c.samples.len()).min().unwrap_or(0);
@@ -39,23 +41,23 @@ pub fn decode_wave(bytes: &[u8]) -> Result<Decoded, String> {
 }
 
 /// Decodes every channel of a stream file from the start to its end.
-pub fn decode_stream(bytes: &[u8]) -> Result<Decoded, String> {
-    let stream = Stream::from_bytes(bytes).map_err(|e| e.to_string())?;
+pub fn decode_stream(bytes: &[u8]) -> Result<Decoded, BuildError> {
+    let stream = Stream::from_bytes(bytes).map_err(|e| err(e.to_string()))?;
     let count = stream.info.channel_count;
     let sample_rate = stream.info.sample_rate;
     let loop_points = stream
         .looped()
         .then_some((stream.info.loop_start, stream.info.loop_end));
     let all: Vec<u8> = (0..count).collect();
-    let mut reader =
-        StreamReader::new(Box::new(MemoryStream::new(stream)), &all).map_err(|e| e.to_string())?;
+    let mut reader = StreamReader::new(Box::new(MemoryStream::new(stream)), &all)
+        .map_err(|e| err(e.to_string()))?;
     reader.set_loop_limit(Some(1));
     let mut samples = Vec::new();
     while let Some(frame) = reader.read() {
         samples.extend_from_slice(frame);
     }
     if let Some(e) = reader.error() {
-        return Err(e.to_string());
+        return Err(err(e.to_string()));
     }
     Ok(Decoded {
         samples,
@@ -66,12 +68,12 @@ pub fn decode_stream(bytes: &[u8]) -> Result<Decoded, String> {
 }
 
 /// Decodes a `.bcwav` or `.bcstm` file's bytes.
-pub fn decode(bytes: &[u8]) -> Result<Decoded, String> {
+pub fn decode(bytes: &[u8]) -> Result<Decoded, BuildError> {
     let magic = bytes.get(..4).and_then(|m| <[u8; 4]>::try_from(m).ok());
     match magic.and_then(FileKind::from_magic) {
         Some(FileKind::Wave) => decode_wave(bytes),
         Some(FileKind::Stream) => decode_stream(bytes),
-        _ => Err("not a wave or stream file".to_string()),
+        _ => Err(err("not a wave or stream file")),
     }
 }
 

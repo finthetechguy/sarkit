@@ -17,6 +17,7 @@ use sarkit_format::wav::Codec;
 use sarkit_format::{Bank, Sequence, SoundArchive, Stream, WaveArchive, WaveSoundSet, wsd};
 use toml::{Table, Value};
 
+use crate::compile::BuildError;
 use crate::decode::{decode_stream, decode_wave};
 use crate::manifest::Project;
 
@@ -232,7 +233,11 @@ fn wav_of(d: &crate::decode::Decoded) -> Vec<u8> {
 }
 
 /// Unpacks the archive `bytes` into a project.
-pub fn unpack(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String> {
+pub fn unpack(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, BuildError> {
+    unpack_text(bytes, options).map_err(BuildError)
+}
+
+fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String> {
     let archive = SoundArchive::from_bytes(bytes).map_err(|e| e.to_string())?;
     let items = ArchiveItems::from_archive(&archive).map_err(|e| e.to_string())?;
     let mut warnings = Vec::new();
@@ -795,13 +800,11 @@ fn daw_forms(
             let bank = ResolvedBank::resolve(archive, &ids).map_err(|e| e.to_string())?;
             let bytes = archive.file_data(info.file_id).map_err(|e| e.to_string())?;
             let seq = Sequence::from_bytes(bytes).map_err(|e| e.to_string())?;
-            let options = MidiOptions {
-                note_mask: note_mask_from_track_mask(info.track_mask()),
-                name: name.clone(),
-                // Plain programs, so the MIDI file compiles back to programs the game's banks have.
-                variants: false,
-                ..MidiOptions::default()
-            };
+            let mut options = MidiOptions::default();
+            options.note_mask = note_mask_from_track_mask(info.track_mask());
+            options.name = name.clone();
+            // Plain programs, so the MIDI file compiles back to programs the game's banks have.
+            options.variants = false;
             let m = midi::export(
                 seq.data(),
                 seq.data_endian(),

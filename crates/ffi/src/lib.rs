@@ -1,7 +1,31 @@
 //! C interface to the sound archive playback engine.
 //!
 //! Every pointer passed in must be null or valid for the access its function describes.
+//!
+//! The header is `include/sarkit.h`. A call returns a [`SarkitStatus`], and [`sarkit_last_error`] gives the
+//! message of the last failure on the calling thread.
+//!
+//! # Example
+//!
+//! ```c
+//! SarkitArchive *archive = NULL;
+//! SarkitEngine *engine = NULL;
+//! SarkitHandle handle = 0;
+//! uint32_t index = 0;
+//! float block[2 * 1024];
+//!
+//! sarkit_archive_load(data, len, &archive);
+//! sarkit_archive_find_sound(archive, "BGM_TITLE", &index);
+//! sarkit_engine_new(archive, NULL, &engine);
+//! sarkit_archive_free(archive); /* the engine keeps its own reference */
+//! sarkit_engine_play(engine, index, &handle);
+//! sarkit_engine_render(engine, block, 1024);
+//! sarkit_engine_free(engine);
+//! ```
+//!
+//! `examples/c/render.c` in the repository is a full program that checks every status.
 
+#![deny(missing_docs)]
 #![allow(clippy::missing_safety_doc)]
 
 use std::cell::RefCell;
@@ -276,12 +300,14 @@ pub extern "C" fn sarkit_config_default() -> SarkitConfig {
             Interpolation::Sinc => SARKIT_INTERPOLATION_SINC,
             Interpolation::Linear => SARKIT_INTERPOLATION_LINEAR,
             Interpolation::Hardware => SARKIT_INTERPOLATION_HARDWARE,
+            _ => SARKIT_INTERPOLATION_SINC,
         },
         master: match c.master {
             None => SARKIT_MASTER_NONE,
             Some(MasterMode::Limit) => SARKIT_MASTER_LIMIT,
             Some(MasterMode::Hard) => SARKIT_MASTER_HARD,
             Some(MasterMode::Tanh) => SARKIT_MASTER_TANH,
+            Some(_) => SARKIT_MASTER_HARD,
         },
         seed: c.seed,
     }
@@ -317,16 +343,15 @@ fn engine_config(c: &SarkitConfig) -> Result<EngineConfig, SarkitStatus> {
             "sample rate and voices must be above zero",
         ));
     }
-    Ok(EngineConfig {
-        sample_rate: c.sample_rate,
-        voices: c.voices as usize,
-        sounds: c.sounds as usize,
-        master_gain: c.master_gain,
-        interpolation,
-        master,
-        seed: c.seed,
-        ..EngineConfig::default()
-    })
+    let mut config = EngineConfig::default();
+    config.sample_rate = c.sample_rate;
+    config.voices = c.voices as usize;
+    config.sounds = c.sounds as usize;
+    config.master_gain = c.master_gain;
+    config.interpolation = interpolation;
+    config.master = master;
+    config.seed = c.seed;
+    Ok(config)
 }
 
 /// Makes a new engine for `archive` in `*out`; a null `config` means the defaults.

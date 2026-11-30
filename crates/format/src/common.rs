@@ -8,6 +8,7 @@ use crate::writer::Writer;
 
 /// Console family a file belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Flavor {
     /// 3DS files (`C` magic, little-endian containers).
     Ctr,
@@ -47,6 +48,7 @@ impl Flavor {
 
 /// Kind of file, from the last three magic bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum FileKind {
     /// Sound archive (`SAR`).
     SoundArchive,

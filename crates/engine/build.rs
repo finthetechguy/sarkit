@@ -33,7 +33,11 @@ fn main() {
     let sustain: Vec<String> = (0..128).map(|s| sustain_level(s).to_string()).collect();
     writeln!(
         out,
-        "pub const SUSTAIN_LEVELS: [i16; 128] = [{}];",
+        concat!(
+            "/// Sustain levels in tenths of a decibel, indexed by the sustain parameter: `round(400 × log10(s / 127))`, the level\n",
+            "/// of `(s / 127)²`, with parameters 0 and 1 at −723 and −722.\n",
+            "pub const SUSTAIN_LEVELS: [i16; 128] = [{}];",
+        ),
         sustain.join(", ")
     )
     .unwrap();
@@ -52,8 +56,13 @@ fn main() {
         .collect();
     writeln!(
         out,
-        "pub const VOLUME_RATIOS: [f32; {VOLUME_STEPS}] = [{}];",
-        volume.join(", ")
+        concat!(
+            "/// Linear ratio at each tenth of a decibel from −90.4 dB (index 0, exactly 0) to +6.0 dB (index 964), 0 dB at index\n",
+            "/// 904: `10^(dB / 20)` written to 9 decimal places, or to 6 significant digits below 1e-4, and read as an `f32`.\n",
+            "pub const VOLUME_RATIOS: [f32; {VOLUME_STEPS}] = [{}];",
+        ),
+        volume.join(", "),
+        VOLUME_STEPS = VOLUME_STEPS,
     )
     .unwrap();
 
@@ -63,7 +72,12 @@ fn main() {
         .collect();
     writeln!(
         out,
-        "pub const ATTACK_COEFFICIENTS: [f32; 128] = [{}];",
+        concat!(
+            "/// Per-millisecond attack multipliers, indexed by the attack parameter: the fifth root of a per-frame rate `m / 256`,\n",
+            "/// written to 7 decimal places and read as an `f32`. `m` is `255 − attack` up to attack 108, a fixed list of faster\n",
+            "/// rates for 109 to 126, and 0 for the instant attack 127.\n",
+            "pub const ATTACK_COEFFICIENTS: [f32; 128] = [{}];",
+        ),
         attack.join(", ")
     )
     .unwrap();

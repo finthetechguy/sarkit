@@ -13,7 +13,8 @@ categories = ["multimedia::audio", "multimedia::encoding", "no-std"]
 [dependencies]
 
 [dev-dependencies]
-sarkit-format.workspace = true
+# Path only, so publishing drops it and the two crates do not depend on each other.
+sarkit-format = { path = "../format" }
 sarkit-testkit.workspace = true
 
 [lints]

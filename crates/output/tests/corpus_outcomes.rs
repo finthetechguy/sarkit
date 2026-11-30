@@ -21,10 +21,8 @@ fn reason(error: &str) -> Option<&'static str> {
 #[test]
 fn every_sound_renders_or_gives_a_reason() {
     let dir = require_corpus!();
-    let options = RenderOptions {
-        seconds: 0.05,
-        ..RenderOptions::default()
-    };
+    let mut options = RenderOptions::default();
+    options.seconds = 0.05;
     let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
     let mut unknown = Vec::new();
     for path in archives(&dir) {

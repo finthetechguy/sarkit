@@ -38,10 +38,9 @@ pub(crate) fn run(
     let soundfont = bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"sfbk";
     let bank = match text {
         _ if soundfont => {
-            let options = ImportOptions {
-                archive: ItemId(archive),
-                codec,
-            };
+            let mut options = ImportOptions::default();
+            options.archive = ItemId(archive);
+            options.codec = codec;
             let imported = import(&bytes, &options).map_err(|e| at(&e))?;
             for w in &imported.warnings {
                 eprintln!("warning: {w}");

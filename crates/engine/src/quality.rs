@@ -9,6 +9,7 @@ pub const HARDWARE_VOICES: usize = 24;
 
 /// A preset of the settings that trade sound quality for speed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Quality {
     /// Windowed sinc, the look-ahead limiter and 64 voices.
     #[default]

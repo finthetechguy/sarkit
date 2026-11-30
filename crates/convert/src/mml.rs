@@ -12,6 +12,7 @@ use sarkit_format::{Endian, Writer};
 
 /// Something that stops the listing from being trusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Problem {
     /// A command could not be decoded.
     Decode {

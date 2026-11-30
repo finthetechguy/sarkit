@@ -14,13 +14,11 @@ fn archive() -> SoundArchive {
 }
 
 fn engine() -> Engine {
-    let mut e = Engine::new(
-        archive(),
-        EngineConfig {
-            master: None,
-            ..EngineConfig::default()
-        },
-    );
+    let mut e = Engine::new(archive(), {
+        let mut config = EngineConfig::default();
+        config.master = None;
+        config
+    });
     // The fixture's one player allows a single sound; most tests play several.
     e.set_player_limit(0, 16);
     e
@@ -130,13 +128,11 @@ fn volume_pan_and_pitch_change_output() {
 fn fades_ramp_and_fade_out_stops() {
     let mut e = engine();
     let h = e
-        .play_with(
-            0,
-            PlayOptions {
-                fade_in_ms: 200,
-                ..PlayOptions::default()
-            },
-        )
+        .play_with(0, {
+            let mut options = PlayOptions::default();
+            options.fade_in_ms = 200;
+            options
+        })
         .unwrap();
     let start = render(&mut e, 480);
     let mut plain = engine();
@@ -152,13 +148,11 @@ fn fades_ramp_and_fade_out_stops() {
 
 #[test]
 fn reused_slot_does_not_answer_old_handle() {
-    let mut e = Engine::new(
-        archive(),
-        EngineConfig {
-            sounds: 1,
-            ..EngineConfig::default()
-        },
-    );
+    let mut e = Engine::new(archive(), {
+        let mut config = EngineConfig::default();
+        config.sounds = 1;
+        config
+    });
     e.set_player_limit(0, 2);
     let a = e.play(0).unwrap();
     assert!(e.play(0).is_err());
@@ -255,10 +249,8 @@ fn external_file_plays_from_the_file_source() {
     let expected = render(&mut plain, 24000);
 
     let (ar, files) = external_archive();
-    let config = EngineConfig {
-        master: None,
-        ..EngineConfig::default()
-    };
+    let mut config = EngineConfig::default();
+    config.master = None;
     let mut e = Engine::new(ar.clone(), config);
     let err = e.play(0).unwrap_err().to_string();
     assert_eq!(err, "missing external file: seq/short.bcseq");
@@ -292,10 +284,8 @@ fn external_bank_and_wave_archive_load_from_the_file_source() {
             (warc_file, "wave/sine.bcwar"),
         ],
     );
-    let config = EngineConfig {
-        master: None,
-        ..EngineConfig::default()
-    };
+    let mut config = EngineConfig::default();
+    config.master = None;
     let mut e = Engine::new(ar.clone(), config);
     let err = e.play(0).unwrap_err().to_string();
     assert!(

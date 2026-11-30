@@ -38,7 +38,7 @@ pub(crate) fn run(
 ) -> Result<String, String> {
     let bytes = std::fs::read(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
     let mut o = match patch_file {
-        Some(p) => PatchFile::load(p).map_err(|e| e.0)?,
+        Some(p) => PatchFile::load(p).map_err(|e| e.to_string())?,
         None => PatchOptions::default(),
     };
     if options.external.is_some() || o.external_root.is_none() {
@@ -65,7 +65,7 @@ pub(crate) fn run(
     if o.replace.is_empty() && o.add.is_empty() {
         return Err("nothing to patch: give a `patch.toml` file, `--replace` or `--add`".into());
     }
-    let patched = patch(&bytes, &o, &Cache::none()).map_err(|e| e.0)?;
+    let patched = patch(&bytes, &o, &Cache::none()).map_err(|e| e.to_string())?;
     for w in &patched.warnings {
         eprintln!("warning: {w}");
     }

@@ -1,5 +1,7 @@
 //! Patching: only the replaced files change, group copies follow, and the result plays.
 
+#![allow(clippy::field_reassign_with_default)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -51,10 +53,8 @@ fn peak(bytes: &[u8], name: &str) -> f32 {
         .iter()
         .position(|s| s.name.as_deref() == Some(name))
         .unwrap();
-    let options = sarkit_engine::render::RenderOptions {
-        seconds: 4.0,
-        ..Default::default()
-    };
+    let mut options = sarkit_engine::render::RenderOptions::default();
+    options.seconds = 4.0;
     let out = sarkit_engine::render::render_sound(&archive, i as u32, &options).unwrap();
     out.samples.iter().fold(0f32, |m, s| m.max(s.abs()))
 }
@@ -123,10 +123,8 @@ fn corpus_mset_bgm_from_edited_midi() {
         .unwrap();
     let source = dir.join("BGM_CTR_MSET.mid");
     fs::write(&source, edit_first_note(midi)).unwrap();
-    let options = PatchOptions {
-        replace: vec![("BGM_CTR_MSET".into(), source)],
-        ..PatchOptions::default()
-    };
+    let mut options = PatchOptions::default();
+    options.replace = vec![("BGM_CTR_MSET".into(), source)];
     let patched = patch(&bytes, &options, &Cache::none()).unwrap();
     let (before, after) = (items(&bytes), items(&patched.archive));
     let i = before
@@ -188,10 +186,8 @@ fn corpus_mset_sounds_past_alloc_track() {
         .unwrap();
     let source = dir.join("set.mml");
     fs::write(&source, mml).unwrap();
-    let options = PatchOptions {
-        replace: vec![("SE_CTR_COMMON_OK".into(), source)],
-        ..PatchOptions::default()
-    };
+    let mut options = PatchOptions::default();
+    options.replace = vec![("SE_CTR_COMMON_OK".into(), source)];
     let patched = patch(&bytes, &options, &Cache::none()).unwrap();
     let (before, after) = (items(&bytes), items(&patched.archive));
     let file = before
@@ -231,10 +227,8 @@ fn corpus_group_copies_follow() {
     let edited = format!("{}    dn{}", &text[..at], &text[at + 6..]);
     let source = dir.join("SEQ_MARIOKART.mml");
     fs::write(&source, edited).unwrap();
-    let options = PatchOptions {
-        replace: vec![("SEQ_MARIOKART".into(), source)],
-        ..PatchOptions::default()
-    };
+    let mut options = PatchOptions::default();
+    options.replace = vec![("SEQ_MARIOKART".into(), source)];
     let patched = patch(&bytes, &options, &Cache::none()).unwrap();
     let after = items(&patched.archive);
     assert_eq!(changed(&before, &after), [file as usize]);
@@ -281,20 +275,16 @@ fn corpus_waves_streams_banks_and_new_sounds() {
     let before = items(&bytes);
 
     // A wave sound: only its wave archive changes.
-    let options = PatchOptions {
-        replace: vec![("SE_YOSHI".into(), wav.clone())],
-        ..PatchOptions::default()
-    };
+    let mut options = PatchOptions::default();
+    options.replace = vec![("SE_YOSHI".into(), wav.clone())];
     let patched = patch(&bytes, &options, &Cache::none()).unwrap();
     assert_eq!(changed(&before, &items(&patched.archive)), [12]);
     assert!(peak(&patched.archive, "SE_YOSHI") > 0.05);
     identity(&patched.archive);
 
     // A stream: a new stream file, and the archive keeps its path.
-    let options = PatchOptions {
-        replace: vec![("STRM_MARIOKART".into(), wav.clone())],
-        ..PatchOptions::default()
-    };
+    let mut options = PatchOptions::default();
+    options.replace = vec![("STRM_MARIOKART".into(), wav.clone())];
     let patched = patch(&bytes, &options, &Cache::none()).unwrap();
     assert_eq!(patched.streams.len(), 1);
     assert_eq!(patched.streams[0].0, "stream/STRM_MARIOKART.bcstm");
@@ -305,10 +295,8 @@ fn corpus_waves_streams_banks_and_new_sounds() {
     let bank = sarkit_format::Bank::from_bytes(data(&before, 8).unwrap()).unwrap();
     let toml = dir.join("bank.toml");
     fs::write(&toml, sarkit_convert::bank_toml::to_toml(&bank)).unwrap();
-    let options = PatchOptions {
-        replace: vec![("BANK_BGM".into(), toml)],
-        ..PatchOptions::default()
-    };
+    let mut options = PatchOptions::default();
+    options.replace = vec![("BANK_BGM".into(), toml)];
     let patched = patch(&bytes, &options, &Cache::none()).unwrap();
     assert!(patched.archive == bytes);
 
@@ -319,14 +307,12 @@ fn corpus_waves_streams_banks_and_new_sounds() {
         "SEQ_NEW:\n    prg 0\n    cn4 100, 96\n    wait 96\n    fin\n",
     )
     .unwrap();
-    let options = PatchOptions {
-        add: vec![Addition {
-            name: "SEQ_NEW".into(),
-            like: "SEQ_MARIOKART".into(),
-            source: mml,
-        }],
-        ..PatchOptions::default()
-    };
+    let mut options = PatchOptions::default();
+    options.add = vec![Addition {
+        name: "SEQ_NEW".into(),
+        like: "SEQ_MARIOKART".into(),
+        source: mml,
+    }];
     let patched = patch(&bytes, &options, &Cache::none()).unwrap();
     let after = items(&patched.archive);
     assert_eq!(after.sounds.len(), before.sounds.len() + 1);
@@ -345,14 +331,12 @@ fn corpus_waves_streams_banks_and_new_sounds() {
     identity(&patched.archive);
 
     // A new stream sound gets its own stream file next to the one it copies.
-    let options = PatchOptions {
-        add: vec![Addition {
-            name: "STRM_NEW".into(),
-            like: "STRM_MARIOKART".into(),
-            source: wav.clone(),
-        }],
-        ..PatchOptions::default()
-    };
+    let mut options = PatchOptions::default();
+    options.add = vec![Addition {
+        name: "STRM_NEW".into(),
+        like: "STRM_MARIOKART".into(),
+        source: wav.clone(),
+    }];
     let patched = patch(&bytes, &options, &Cache::none()).unwrap();
     assert_eq!(patched.streams[0].0, "stream/STRM_NEW.bcstm");
     let after = items(&patched.archive);
@@ -365,29 +349,32 @@ fn corpus_waves_streams_banks_and_new_sounds() {
     // Mistakes are reported.
     let bad = |options: PatchOptions| -> String {
         let e: BuildError = patch(&bytes, &options, &Cache::none()).unwrap_err();
-        e.0
+        e.to_string()
     };
-    let e = bad(PatchOptions {
-        replace: vec![("NO_SUCH".into(), wav.clone())],
-        ..PatchOptions::default()
+    let e = bad({
+        let mut options = PatchOptions::default();
+        options.replace = vec![("NO_SUCH".into(), wav.clone())];
+        options
     });
     assert!(e.contains("no sound or bank named `NO_SUCH`"), "{e}");
-    let e = bad(PatchOptions {
-        add: vec![Addition {
+    let e = bad({
+        let mut options = PatchOptions::default();
+        options.add = vec![Addition {
             name: "SEQ_COIN".into(),
             like: "SEQ_JUMP".into(),
             source: wav.clone(),
-        }],
-        ..PatchOptions::default()
+        }];
+        options
     });
     assert!(e.contains("already used"), "{e}");
-    let e = bad(PatchOptions {
-        add: vec![Addition {
+    let e = bad({
+        let mut options = PatchOptions::default();
+        options.add = vec![Addition {
             name: "SE_NEW".into(),
             like: "SE_YOSHI".into(),
             source: wav,
-        }],
-        ..PatchOptions::default()
+        }];
+        options
     });
     assert!(e.contains("new wave sounds cannot be added"), "{e}");
     let _ = fs::remove_dir_all(&dir);
@@ -433,10 +420,8 @@ fn corpus_size_report() {
     let longer = format!("{}{extra}{}", &text[..at], &text[at..]);
     let source = dir.join("long.mml");
     fs::write(&source, longer).unwrap();
-    let options = PatchOptions {
-        replace: vec![("SEQ_MARIOKART".into(), source.clone())],
-        ..PatchOptions::default()
-    };
+    let mut options = PatchOptions::default();
+    options.replace = vec![("SEQ_MARIOKART".into(), source.clone())];
     let patched = patch(&bytes, &options, &Cache::none()).unwrap();
     let new = data(&patched.after, file as usize).unwrap().len();
     let r = &patched.report;
@@ -478,20 +463,16 @@ fn corpus_size_report() {
     assert!(numbers.contains(&new.to_string().as_str()), "{text}");
 
     // Strict size checking refuses growth, and allows a patch that keeps sizes.
-    let strict = PatchOptions {
-        strict_size: true,
-        ..options
-    };
+    let mut strict = options;
+    strict.strict_size = true;
     let e = patch(&bytes, &strict, &Cache::none()).unwrap_err();
-    assert!(e.0.contains("refuses any growth"), "{e}");
+    assert!(e.message().contains("refuses any growth"), "{e}");
     let bank = sarkit_format::Bank::from_bytes(data(&before, 8).unwrap()).unwrap();
     let toml = dir.join("bank.toml");
     fs::write(&toml, sarkit_convert::bank_toml::to_toml(&bank)).unwrap();
-    let same = PatchOptions {
-        replace: vec![("BANK_BGM".into(), toml)],
-        strict_size: true,
-        ..PatchOptions::default()
-    };
+    let mut same = PatchOptions::default();
+    same.replace = vec![("BANK_BGM".into(), toml)];
+    same.strict_size = true;
     let patched = patch(&bytes, &same, &Cache::none()).unwrap();
     assert!(patched.report.files.is_empty());
     assert!(patched.report.groups.iter().all(|g| g.before == g.after));

@@ -154,10 +154,8 @@ fn example_archive_unpacks() {
     seq.start_offset = None;
     let built = build(&edited, &out, &Cache::none()).unwrap();
     let archive = SoundArchive::from_bytes(&built.archive).unwrap();
-    let options = sarkit_engine::render::RenderOptions {
-        seconds: 2.0,
-        ..Default::default()
-    };
+    let mut options = sarkit_engine::render::RenderOptions::default();
+    options.seconds = 2.0;
     let played = sarkit_engine::render::render_sound(&archive, 5, &options).unwrap();
     let peak = played.samples.iter().fold(0f32, |m, s| m.max(s.abs()));
     assert!(peak > 0.05, "peak {peak}");
@@ -168,7 +166,7 @@ fn example_archive_unpacks() {
     extra.name = "PLAYER_EXTRA".into();
     more.players.push(extra);
     let e = build(&more, &out, &Cache::none()).unwrap_err();
-    assert!(e.0.contains("new: PLAYER_EXTRA"), "{e}");
+    assert!(e.message().contains("new: PLAYER_EXTRA"), "{e}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -266,10 +264,8 @@ fn render(archive: &[u8], name: &str) -> Vec<f32> {
         .iter()
         .position(|s| s.name.as_deref() == Some(name))
         .unwrap();
-    let options = sarkit_engine::render::RenderOptions {
-        seconds: 8.0,
-        ..Default::default()
-    };
+    let mut options = sarkit_engine::render::RenderOptions::default();
+    options.seconds = 8.0;
     sarkit_engine::render::render_sound(&archive, i as u32, &options)
         .unwrap()
         .samples

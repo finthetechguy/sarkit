@@ -25,11 +25,9 @@ fn export_pair(
     let ids = sequence_banks(seq_info, BankSelection::Primary);
     let bank = ResolvedBank::resolve(ar, &ids).unwrap();
     let seq = Sequence::from_bytes(ar.file_data(info.file_id).unwrap()).unwrap();
-    let mut options = MidiOptions {
-        note_mask: note_mask_from_track_mask(info.track_mask()),
-        name: sound.to_string(),
-        ..Default::default()
-    };
+    let mut options = MidiOptions::default();
+    options.note_mask = note_mask_from_track_mask(info.track_mask());
+    options.name = sound.to_string();
     tweak(&mut options);
     let midi = export(
         seq.data(),

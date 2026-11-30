@@ -221,6 +221,7 @@ pub struct ResolvedBank {
 
 /// A failure to resolve banks.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum BankError {
     /// The bank ID is not in the archive.
     NoSuchBank(ItemId),

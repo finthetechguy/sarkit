@@ -1,5 +1,25 @@
 //! Read and write sound archive files.
+//!
+//! Every file type is a lossless model: writing a parsed file gives back the same bytes, so an edit changes only
+//! what it means to change. Parsers never panic on bad input; they return an [`Error`] with the offset and the path
+//! of the structure that failed.
+//!
+//! # Example
+//!
+//! ```no_run
+//! use sarkit_format::SoundArchive;
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let bytes = std::fs::read("sound.bcsar")?;
+//! let archive = SoundArchive::from_bytes(&bytes)?;
+//! let (index, sound) = archive.sound_by_name("BGM_TITLE").ok_or("no such sound")?;
+//! println!("sound {index} is a {:?} sound", sound.kind());
+//! assert_eq!(archive.to_bytes()?, bytes);
+//! # Ok(())
+//! # }
+//! ```
 
+#![deny(missing_docs)]
 #![no_std]
 #![forbid(unsafe_code)]
 

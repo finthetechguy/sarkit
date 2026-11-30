@@ -1,5 +1,26 @@
 //! Sample codecs: PCM, DSP-ADPCM and IMA-ADPCM, with decoders and encoders.
+//!
+//! The codecs are integer only, so they give the same output on every platform.
+//!
+//! # Example
+//!
+//! ```
+//! use sarkit_codec::{ByteOrder, DspDecoder, dsp, pcm};
+//!
+//! # fn main() -> Result<(), sarkit_codec::Error> {
+//! let bytes = pcm::encode_pcm16(&[1, -2, 300], ByteOrder::Little);
+//! assert_eq!(pcm::decode_pcm16(&bytes, ByteOrder::Little, 3)?, [1, -2, 300]);
+//!
+//! let samples: Vec<i16> = (0..1400).map(|i| ((i % 100) * 200 - 10_000) as i16).collect();
+//! let encoded = dsp::encode(&samples, None);
+//! let history = encoded.start.history;
+//! let decoded = DspDecoder::new(encoded.coefficients, history).decode(&encoded.data, samples.len())?;
+//! assert_eq!(decoded.len(), samples.len());
+//! # Ok(())
+//! # }
+//! ```
 
+#![deny(missing_docs)]
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -25,6 +46,7 @@ pub enum ByteOrder {
 
 /// A decode failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// The input ends before the requested samples.
     Truncated {

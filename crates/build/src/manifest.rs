@@ -8,11 +8,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::compile::{BuildError, err};
+
 /// Most banks a sequence sound can use.
 pub const MAX_BANKS: usize = 4;
 
 /// Why a manifest could not be read or is not valid.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ManifestError {
     /// One message per problem.
     pub problems: Vec<String>,
@@ -247,6 +250,7 @@ pub enum PanCurve {
 /// Sample encoding of a wave or stream.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum Encoding {
     /// DSP-ADPCM.
     #[default]
@@ -308,6 +312,7 @@ impl Sends {
 /// Kind of biquad filter.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum BiquadType {
     /// No filter.
     #[default]
@@ -665,6 +670,7 @@ pub struct Group {
 
 /// Kind of a named item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum ItemKind {
     /// A stream, wave or sequence sound.
     Sound,
@@ -1094,20 +1100,21 @@ fn check_loop(problems: &mut Vec<String>, name: &str, looping: Loop) {
 /// Gives each item its table index: fixed indices first, then the free indices in order.
 ///
 /// Fixed indices must be unique and must leave no gap in the table.
-pub fn assign_ids(items: &[(&String, Option<u32>)]) -> Result<Vec<u32>, String> {
+pub fn assign_ids<S: AsRef<str>>(items: &[(S, Option<u32>)]) -> Result<Vec<u32>, BuildError> {
     let n = items.len() as u32;
     let mut used = BTreeSet::new();
     for (name, id) in items {
+        let name = name.as_ref();
         if let Some(id) = *id {
             if id >= n {
-                return Err(format!(
+                return Err(err(format!(
                     "`{name}` asks for index {id}, but there are only {n} items"
-                ));
+                )));
             }
             if !used.insert(id) {
-                return Err(format!(
+                return Err(err(format!(
                     "index {id} is asked for twice, by `{name}` and another item"
-                ));
+                )));
             }
         }
     }

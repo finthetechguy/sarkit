@@ -100,11 +100,9 @@ fn engine_plays_a_looping_stream_without_clicks() {
     let s = stream(1000);
     let r = reference(&s);
     let ar = SoundArchive::from_bytes(&fixture("synthetic.bcsar")).unwrap();
-    let config = EngineConfig {
-        sample_rate: s.info.sample_rate,
-        master: None,
-        ..EngineConfig::default()
-    };
+    let mut config = EngineConfig::default();
+    config.sample_rate = s.info.sample_rate;
+    config.master = None;
     let mut e = Engine::new(ar, config);
     let h = e
         .play_stream(
@@ -185,16 +183,12 @@ fn three_tracks() -> Stream {
 fn play_multi(mask: Option<u32>, mute: u32) -> Vec<f32> {
     let s = three_tracks();
     let ar = SoundArchive::from_bytes(&fixture("synthetic.bcsar")).unwrap();
-    let config = EngineConfig {
-        sample_rate: s.info.sample_rate,
-        master: None,
-        ..EngineConfig::default()
-    };
+    let mut config = EngineConfig::default();
+    config.sample_rate = s.info.sample_rate;
+    config.master = None;
     let mut e = Engine::new(ar, config);
-    let options = PlayOptions {
-        note_mask: mask,
-        ..PlayOptions::default()
-    };
+    let mut options = PlayOptions::default();
+    options.note_mask = mask;
     let h = e
         .play_stream(Box::new(MemoryStream::new(s)), options)
         .unwrap();
@@ -238,11 +232,9 @@ fn archive_track_allocation_picks_the_tracks() {
     let render = |name: &str, path: &str| {
         let mut files = sarkit_engine::MemorySource::new();
         files.insert(path, bytes.clone());
-        let config = EngineConfig {
-            sample_rate: s.info.sample_rate,
-            master: None,
-            ..EngineConfig::default()
-        };
+        let mut config = EngineConfig::default();
+        config.sample_rate = s.info.sample_rate;
+        config.master = None;
         let mut e = Engine::new(&ar, config);
         e.set_file_source(Box::new(files));
         let (index, info) = e.archive().sound_by_name(name).unwrap();

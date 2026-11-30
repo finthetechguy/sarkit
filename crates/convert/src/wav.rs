@@ -4,6 +4,7 @@ use std::io::{self, Write};
 
 /// Sample format of a WAV file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum WavFormat {
     /// 16-bit PCM, rounded half to even.
     #[default]

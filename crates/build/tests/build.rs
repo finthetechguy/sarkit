@@ -55,10 +55,8 @@ fn example_project_builds_and_every_sound_plays() {
             SoundKind::Sequence
         ]
     );
-    let options = RenderOptions {
-        seconds: 2.0,
-        ..RenderOptions::default()
-    };
+    let mut options = RenderOptions::default();
+    options.seconds = 2.0;
     for i in 0..6 {
         let mut files = MemorySource::new();
         for (path, bytes) in &built.streams {
@@ -116,7 +114,7 @@ fn sets_must_be_in_one_run() {
         );
     let project = Project::from_toml(&text).unwrap();
     let e = build(&project, &example(), &Cache::none()).unwrap_err();
-    assert!(e.0.contains("not next to each other"), "{e}");
+    assert!(e.message().contains("not next to each other"), "{e}");
 }
 
 #[test]
@@ -126,7 +124,7 @@ fn bad_projects_are_reported() {
         .replace("audio/beep.wav", "audio/missing.wav");
     let project = Project::from_toml(&text).unwrap();
     let e = build(&project, &example(), &Cache::none()).unwrap_err();
-    assert!(e.0.contains("missing.wav"), "{e}");
+    assert!(e.message().contains("missing.wav"), "{e}");
 }
 
 /// The NW4C sample project, built again, gives the same banks, wave archives and MIDI sequence as SoundMaker.
@@ -208,10 +206,8 @@ fn soundfont_banks_build_and_play() {
     let project = Project::from_toml(&text).unwrap();
     let built = build(&project, &scratch, &Cache::none()).unwrap();
     let archive = SoundArchive::from_bytes(&built.archive).unwrap();
-    let options = RenderOptions {
-        seconds: 2.0,
-        ..RenderOptions::default()
-    };
+    let mut options = RenderOptions::default();
+    options.seconds = 2.0;
     let out = render_sound_with(&archive, 5, &options, None).unwrap();
     let peak = out.samples.iter().fold(0f32, |m, s| m.max(s.abs()));
     assert!(peak > 0.05, "peak {peak}");

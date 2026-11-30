@@ -35,13 +35,11 @@ fn soundfonts_match_reference() {
         let ids = sequence_banks(info, BankSelection::Primary);
         let bank = ResolvedBank::resolve(&ar, &ids).unwrap();
         let seq = Sequence::from_bytes(ar.file_data(sound.file_id).unwrap()).unwrap();
-        let options = MidiOptions {
-            max_seconds: 600.0,
-            note_mask: note_mask_from_track_mask(sound.track_mask()),
-            variants,
-            name: name.to_string(),
-            ..Default::default()
-        };
+        let mut options = MidiOptions::default();
+        options.max_seconds = 600.0;
+        options.note_mask = note_mask_from_track_mask(sound.track_mask());
+        options.variants = variants;
+        options.name = name.to_string();
         let midi = export(
             seq.data(),
             seq.data_endian(),

@@ -785,10 +785,9 @@ fn replace_bank(
                 .and_then(|d| WaveArchive::from_bytes(d).ok())
                 .map_or(Codec::DspAdpcm, |w| wave_codec(&w, 0));
             let source_bytes = read(base, source)?;
-            let options = sf2_import::ImportOptions {
-                archive: ItemId::new(item_type::WAVE_ARCHIVE, warc),
-                codec,
-            };
+            let mut options = sf2_import::ImportOptions::default();
+            options.archive = ItemId::new(item_type::WAVE_ARCHIVE, warc);
+            options.codec = codec;
             let imported = sf2_import::import(&source_bytes, &options)
                 .map_err(|e| err(format!("{what}: {e}")))?;
             for w in imported.warnings {

@@ -8,6 +8,7 @@ pub type Result<T, E = Error> = core::result::Result<T, E>;
 
 /// One step in a structure path, like `INFO` or `SoundInfo[12]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PathSeg {
     /// A named field or block.
     Field(&'static str),

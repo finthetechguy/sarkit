@@ -31,7 +31,14 @@ pub const VERSION: u32 = 0x0100_0100;
 
 /// Why an XML bank could not be read or its waves built.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BankXmlError(pub String);
+pub struct BankXmlError(pub(crate) String);
+
+impl BankXmlError {
+    /// The message, which is also what [`Display`](fmt::Display) prints.
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
 
 impl fmt::Display for BankXmlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -139,7 +146,7 @@ impl Params for Node {
 }
 
 fn parse(text: &str) -> Result<Node, BankXmlError> {
-    xml::parse(text).map_err(err)
+    xml::parse(text).map_err(|e| err(e.message()))
 }
 
 /// A table over 0 to 127 from regions with their inclusive ranges, in any order.

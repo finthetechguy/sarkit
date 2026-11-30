@@ -29,6 +29,7 @@ const ALIGN: usize = 0x20;
 
 /// Why a text could not be assembled.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AsmError {
     /// Line number, from 1.
     pub line: usize,

@@ -74,6 +74,7 @@ pub struct Sf2 {
 
 /// Why a SoundFont could not be written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Sf2Error {
     /// No program has a region with a sample.
     NoInstruments,

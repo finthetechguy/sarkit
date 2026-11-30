@@ -53,6 +53,7 @@ fn round_trip(file: &Path, dir: &Path) -> Result<(), String> {
         Codec::ImaAdpcm => "ima",
         Codec::Pcm16 => "pcm16",
         Codec::Pcm8 => "pcm8",
+        other => return Err(format!("no encoder for {other:?}")),
     };
     let (first, encoded, second) = (
         dir.join("first.wav"),

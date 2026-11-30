@@ -43,6 +43,7 @@ fn decode(wave: &Wave, channel: usize) -> Option<Result<Vec<i16>, String>> {
             };
             ImaDecoder::new(state).decode(data, count)
         }
+        other => return Some(Err(format!("no decoder for {other:?}"))),
     };
     Some(result.map_err(|e| e.to_string()))
 }

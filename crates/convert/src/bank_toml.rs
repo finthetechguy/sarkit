@@ -15,7 +15,14 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Why a bank TOML text could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BankTomlError(pub String);
+pub struct BankTomlError(pub(crate) String);
+
+impl BankTomlError {
+    /// The message, which is also what [`Display`](fmt::Display) prints.
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
 
 impl fmt::Display for BankTomlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

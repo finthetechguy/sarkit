@@ -97,22 +97,20 @@ pub(crate) fn run(
         .file_data(info.file_id)
         .map_err(|e| format!("sequence file: {e}"))?;
     let seq = Sequence::from_bytes(bytes).map_err(|e| format!("sequence file: {e}"))?;
-    let options = MidiOptions {
-        loops: o.loops.max(1),
-        max_seconds: o.secs,
-        seed: o.seed.map_or(DEFAULT_SEED, |Seed(s)| s),
-        note_mask: o
-            .tracks
-            .mask()?
-            .unwrap_or_else(|| note_mask_from_track_mask(info.track_mask())),
-        voices: o.voices,
-        format: o.midi_format,
-        ppq: o.ppq.unwrap_or(0),
-        variants: !o.pure,
-        verbose_text: o.midi_verbose,
-        name: sound.to_string(),
-        ..MidiOptions::default()
-    };
+    let mut options = MidiOptions::default();
+    options.loops = o.loops.max(1);
+    options.max_seconds = o.secs;
+    options.seed = o.seed.map_or(DEFAULT_SEED, |Seed(s)| s);
+    options.note_mask = o
+        .tracks
+        .mask()?
+        .unwrap_or_else(|| note_mask_from_track_mask(info.track_mask()));
+    options.voices = o.voices;
+    options.format = o.midi_format;
+    options.ppq = o.ppq.unwrap_or(0);
+    options.variants = !o.pure;
+    options.verbose_text = o.midi_verbose;
+    options.name = sound.to_string();
     // The sequence is captured even for a SoundFont alone, so files written separately still match.
     let m = midi::export(
         seq.data(),

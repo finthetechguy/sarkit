@@ -1,5 +1,33 @@
 //! Sound archive playback engine.
+//!
+//! The engine plays sequence, stream and wave sounds from a [`SoundArchive`](sarkit_format::SoundArchive). It does
+//! no I/O and starts no threads: the host calls [`Engine::render`] for each buffer, and that call never allocates.
+//! The same input, settings and seed give the same output on every platform.
+//!
+//! # Example
+//!
+//! ```no_run
+//! use sarkit_engine::{Engine, EngineConfig};
+//! use sarkit_format::SoundArchive;
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let archive = SoundArchive::from_bytes(&std::fs::read("sound.bcsar")?)?;
+//! let (index, _) = archive.sound_by_name("BGM_TITLE").ok_or("no such sound")?;
+//!
+//! let mut config = EngineConfig::default();
+//! config.sample_rate = 44_100;
+//! let mut engine = Engine::new(archive, config);
+//! let handle = engine.play(index)?;
+//!
+//! // Interleaved stereo, left then right.
+//! let mut buffer = vec![0.0f32; 2 * 1024];
+//! engine.render(&mut buffer);
+//! engine.stop(handle, 500);
+//! # Ok(())
+//! # }
+//! ```
 
+#![deny(missing_docs)]
 #![no_std]
 #![forbid(unsafe_code)]
 

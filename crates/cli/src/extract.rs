@@ -13,24 +13,14 @@ fn extension(data: &[u8]) -> String {
     let Some(magic) = data.get(..4).and_then(|m| <[u8; 4]>::try_from(m).ok()) else {
         return "bin".into();
     };
-    let Some(kind) = FileKind::from_magic(magic) else {
+    if FileKind::from_magic(magic).is_none() {
         return "bin".into();
-    };
+    }
     let family = match magic[0] {
         b'F' => 'f',
         _ => 'c',
     };
-    let tail = match kind {
-        FileKind::SoundArchive => "sar",
-        FileKind::Sequence => "seq",
-        FileKind::Bank => "bnk",
-        FileKind::WaveArchive => "war",
-        FileKind::Wave => "wav",
-        FileKind::Stream => "stm",
-        FileKind::StreamPrefetch => "stp",
-        FileKind::WaveSound => "wsd",
-        FileKind::Group => "grp",
-    };
+    let tail = String::from_utf8_lossy(&magic[1..]).to_ascii_lowercase();
     format!("b{family}{tail}")
 }
 

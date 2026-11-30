@@ -33,7 +33,14 @@ const TABLE: u16 = type_id::BYTE_TABLE;
 
 /// Why a project could not be built.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BuildError(pub String);
+pub struct BuildError(pub(crate) String);
+
+impl BuildError {
+    /// The message, which is also what [`Display`](fmt::Display) prints.
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
 
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -343,8 +350,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
             .enumerate()
             .map(|(i, s)| (&s.name, s.id, Snd::Seq(i))),
     );
-    let ids =
-        assign_ids(&sound_list.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>()).map_err(err)?;
+    let ids = assign_ids(&sound_list.iter().map(|x| (x.0, x.1)).collect::<Vec<_>>())?;
     let mut sounds: Vec<Option<Snd>> = vec![None; sound_list.len()];
     let mut sound_id: BTreeMap<&str, u32> = BTreeMap::new();
     for (x, &id) in sound_list.iter().zip(&ids) {
@@ -355,7 +361,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
 
     let index_of =
         |list: Vec<(&String, Option<u32>)>| -> Result<BTreeMap<String, u32>, BuildError> {
-            let ids = assign_ids(&list).map_err(err)?;
+            let ids = assign_ids(&list)?;
             Ok(list
                 .iter()
                 .zip(ids)
@@ -438,10 +444,9 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
                     )));
                 }
                 let source = read(base, &b.source)?;
-                let options = sf2_import::ImportOptions {
-                    archive: warc_item(id),
-                    codec: codec(b.encoding),
-                };
+                let mut options = sf2_import::ImportOptions::default();
+                options.archive = warc_item(id);
+                options.codec = codec(b.encoding);
                 let key = format!("sf2 {:?} {id}", options.codec);
                 let both = cache.get_or(&key, &[&source], || {
                     let imported = sf2_import::import(&source, &options)

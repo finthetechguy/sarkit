@@ -1,5 +1,34 @@
 //! Desktop audio output for the playback engine.
+//!
+//! [`Output`] plays a [`Source`] on the default device. The source runs on the audio thread, and [`Output::send`]
+//! controls it through a queue that never blocks.
+//!
+//! # Example
+//!
+//! ```no_run
+//! use std::time::Duration;
+//!
+//! use sarkit_engine::{RenderOptions, live_sound};
+//! use sarkit_format::SoundArchive;
+//! use sarkit_output::Output;
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let archive = SoundArchive::from_bytes(&std::fs::read("sound.bcsar")?)?;
+//! let (index, _) = archive.sound_by_name("BGM_TITLE").ok_or("no such sound")?;
+//!
+//! let mut options = RenderOptions::default();
+//! options.sample_rate = sarkit_output::device_rate()?;
+//! let live = live_sound(&archive, index, &options)?;
+//! let output = Output::start(move |_| live)?;
+//! while !output.ended() {
+//!     std::thread::sleep(Duration::from_millis(100));
+//! }
+//! output.finish();
+//! # Ok(())
+//! # }
+//! ```
 
+#![deny(missing_docs)]
 #![forbid(unsafe_code)]
 
 use std::fmt;
@@ -27,6 +56,7 @@ impl Source for sarkit_engine::Live {
 
 /// A message to the audio thread.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Command {
     /// Stop making sound and output silence.
     Pause,
@@ -38,13 +68,14 @@ pub enum Command {
 
 /// Why output could not start.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// The system has no output device.
     NoDevice,
     /// The device rejected the stream.
-    Device(cpal::Error),
+    Device(DeviceError),
     /// The device uses a sample format this crate cannot write.
-    Format(SampleFormat),
+    Format(UnsupportedFormat),
 }
 
 impl fmt::Display for Error {
@@ -57,11 +88,37 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Device(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
-impl From<cpal::Error> for Error {
-    fn from(e: cpal::Error) -> Self {
-        Error::Device(e)
+fn device_error(e: impl Into<cpal::Error>) -> Error {
+    Error::Device(DeviceError(e.into()))
+}
+
+/// An error from the audio backend.
+#[derive(Debug)]
+pub struct DeviceError(cpal::Error);
+
+impl fmt::Display for DeviceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for DeviceError {}
+
+/// A device sample format this crate cannot write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnsupportedFormat(SampleFormat);
+impl fmt::Display for UnsupportedFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
 }
 
@@ -93,7 +150,10 @@ pub fn device_rate() -> Result<u32, Error> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or(Error::NoDevice)?;
-    Ok(device.default_output_config()?.sample_rate())
+    Ok(device
+        .default_output_config()
+        .map_err(device_error)?
+        .sample_rate())
 }
 
 /// The audio-thread side: the source, the command queue and a stereo scratch buffer.
@@ -150,7 +210,7 @@ impl Output {
         let device = cpal::default_host()
             .default_output_device()
             .ok_or(Error::NoDevice)?;
-        let supported = device.default_output_config()?;
+        let supported = device.default_output_config().map_err(device_error)?;
         let format = supported.sample_format();
         let mut config: StreamConfig = supported.config();
         if let SupportedBufferSize::Range { min, max } = *supported.buffer_size() {
@@ -173,9 +233,9 @@ impl Output {
             SampleFormat::I16 => build::<i16, S>(&device, &config, callback, channels)?,
             SampleFormat::U16 => build::<u16, S>(&device, &config, callback, channels)?,
             SampleFormat::I32 => build::<i32, S>(&device, &config, callback, channels)?,
-            other => return Err(Error::Format(other)),
+            other => return Err(Error::Format(UnsupportedFormat(other))),
         };
-        stream.play()?;
+        stream.play().map_err(device_error)?;
         Ok(Self {
             stream,
             commands,
@@ -219,12 +279,14 @@ fn build<T: SizedSample + FromSample<f32>, S: Source>(
     mut callback: Callback<S>,
     channels: usize,
 ) -> Result<cpal::Stream, Error> {
-    let stream = device.build_output_stream::<T, _, _>(
-        *config,
-        move |out: &mut [T], _| callback.run(out, channels),
-        |e| eprintln!("audio stream error: {e}"),
-        None,
-    )?;
+    let stream = device
+        .build_output_stream::<T, _, _>(
+            *config,
+            move |out: &mut [T], _| callback.run(out, channels),
+            |e| eprintln!("audio stream error: {e}"),
+            None,
+        )
+        .map_err(device_error)?;
     Ok(stream)
 }
 

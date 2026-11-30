@@ -14,6 +14,7 @@ use crate::smf::{MidiFile, TextKind};
 
 /// Settings of a MIDI export.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct MidiOptions {
     /// 1 writes one pass with loop markers; more unrolls the loop that many times.
     pub loops: u32,
@@ -59,6 +60,7 @@ impl Default for MidiOptions {
 
 /// Why a MIDI export failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MidiError {
     /// The requested ticks per quarter note is not a multiple of the timebase.
     Ppq {
@@ -84,6 +86,7 @@ impl std::error::Error for MidiError {}
 
 /// A finished MIDI export.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct MidiExport {
     /// The `.mid` file.
     pub bytes: Vec<u8>,

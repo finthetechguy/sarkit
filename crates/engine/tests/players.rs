@@ -32,13 +32,11 @@ fn archive(limit: u32, priorities: &[u8]) -> SoundArchive {
 }
 
 fn engine(ar: SoundArchive) -> Engine {
-    Engine::new(
-        ar,
-        EngineConfig {
-            master: None,
-            ..EngineConfig::default()
-        },
-    )
+    Engine::new(ar, {
+        let mut config = EngineConfig::default();
+        config.master = None;
+        config
+    })
 }
 
 fn playing(e: &Engine, h: Handle) -> bool {
@@ -88,10 +86,8 @@ fn a_player_of_none_refuses_every_start() {
 #[test]
 fn priority_can_be_given_at_start_and_changed() {
     let mut e = engine(archive(1, &[64]));
-    let low = PlayOptions {
-        priority: Some(30),
-        ..PlayOptions::default()
-    };
+    let mut low = PlayOptions::default();
+    low.priority = Some(30);
     let a = e.play(0).unwrap();
     assert!(e.play_with(0, low).is_err());
     e.set_priority(a, 20);
@@ -102,10 +98,8 @@ fn priority_can_be_given_at_start_and_changed() {
 #[test]
 fn a_hold_start_competes_one_lower() {
     let mut e = engine(archive(1, &[64]));
-    let hold = PlayOptions {
-        hold: true,
-        ..PlayOptions::default()
-    };
+    let mut hold = PlayOptions::default();
+    hold.hold = true;
     let a = e.play_with(0, hold).unwrap();
     // Another hold start can't push it out, but a normal start can.
     assert!(e.play_with(0, hold).is_err());

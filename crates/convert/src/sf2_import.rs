@@ -96,7 +96,14 @@ const INSTRUMENT_ONLY: [u16; 13] = [
 
 /// Why a SoundFont could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Sf2ImportError(pub String);
+pub struct Sf2ImportError(pub(crate) String);
+
+impl Sf2ImportError {
+    /// The message, which is also what [`Display`](fmt::Display) prints.
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
 
 impl fmt::Display for Sf2ImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -112,6 +119,7 @@ fn err(message: impl Into<String>) -> Sf2ImportError {
 
 /// Settings of an import.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ImportOptions {
     /// Item ID of the wave archive that the bank points at.
     pub archive: ItemId,
@@ -130,6 +138,7 @@ impl Default for ImportOptions {
 
 /// A SoundFont as a bank and its wave archive.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Imported {
     /// The SoundFont's name.
     pub name: String,

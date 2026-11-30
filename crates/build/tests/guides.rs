@@ -29,7 +29,9 @@ fn example() -> sarkit_build::Built {
 
 /// An example file from `tests/examples`.
 fn example_file(name: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/examples").join(name);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/examples")
+        .join(name);
     fs::read_to_string(path).unwrap()
 }
 
@@ -44,10 +46,8 @@ fn sound(archive: &SoundArchive, name: &str) -> u32 {
 
 fn peak(bytes: &[u8], name: &str) -> f32 {
     let archive = SoundArchive::from_bytes(bytes).unwrap();
-    let options = sarkit_engine::RenderOptions {
-        seconds: 2.0,
-        ..Default::default()
-    };
+    let mut options = sarkit_engine::RenderOptions::default();
+    options.seconds = 2.0;
     let out = sarkit_engine::render_sound(&archive, sound(&archive, name), &options).unwrap();
     out.samples.iter().fold(0f32, |m, s| m.max(s.abs()))
 }

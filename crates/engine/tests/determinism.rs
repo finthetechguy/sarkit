@@ -97,12 +97,10 @@ fn hash(samples: &[f32]) -> u64 {
 
 fn render(interpolation: Interpolation, master: MasterMode) -> Vec<f32> {
     let (ar, source) = archive();
-    let config = EngineConfig {
-        interpolation,
-        master: Some(master),
-        master_gain: 8.0,
-        ..EngineConfig::default()
-    };
+    let mut config = EngineConfig::default();
+    config.interpolation = interpolation;
+    config.master = Some(master);
+    config.master_gain = 8.0;
     let mut e = Engine::new(ar, config);
     e.set_file_source(Box::new(source));
     let seq = e.play(0).unwrap();

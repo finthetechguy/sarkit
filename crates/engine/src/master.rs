@@ -10,6 +10,7 @@ pub const LIMIT_THRESHOLD: f32 = 0.985;
 
 /// How the master stage treats peaks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MasterMode {
     /// A look-ahead brickwall limiter that leaves quieter audio untouched.
     #[default]

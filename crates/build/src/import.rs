@@ -19,6 +19,7 @@ const VERSION: &str = "2.0.0";
 
 /// A project read from SoundMaker files.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Imported {
     /// The manifest.
     pub project: Project,

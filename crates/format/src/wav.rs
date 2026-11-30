@@ -22,6 +22,7 @@ const BLOCK_ALIGN: usize = 0x20;
 
 /// Sample encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Codec {
     /// Signed 8-bit PCM.
     Pcm8,

@@ -9,18 +9,7 @@ pub const SILENCE_DB: f32 = -90.4;
 /// Length of one envelope frame in milliseconds.
 pub const FRAME_MS: i64 = 5;
 
-/// Per-millisecond attack multipliers, indexed by the attack parameter: the fifth root of a per-frame rate `m / 256`,
-/// written to 7 decimal places and read as an `f32`. `m` is `255 − attack` up to attack 108, a fixed list of faster
-/// rates for 109 to 126, and 0 for the instant attack 127.
-pub use crate::tables::ATTACK_COEFFICIENTS;
-
-/// Sustain levels in tenths of a decibel, indexed by the sustain parameter: `round(400 × log10(s / 127))`, the level
-/// of `(s / 127)²`, with parameters 0 and 1 at −723 and −722.
-pub use crate::tables::SUSTAIN_LEVELS;
-
-/// Linear ratio at each tenth of a decibel from −90.4 dB (index 0, exactly 0) to +6.0 dB (index 964), 0 dB at index
-/// 904: `10^(dB / 20)` written to 9 decimal places, or to 6 significant digits below 1e-4, and read as an `f32`.
-pub use crate::tables::VOLUME_RATIOS;
+pub use crate::tables::{ATTACK_COEFFICIENTS, SUSTAIN_LEVELS, VOLUME_RATIOS};
 
 /// Index of 0 dB in [`VOLUME_RATIOS`].
 const VOLUME_ZERO: i32 = 904;

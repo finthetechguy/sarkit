@@ -41,6 +41,23 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo test --workspace
 
+  semver:
+    name: semver checks
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      # Fails when the public API breaks without a matching version bump.
+      - run: cargo semver-checks --workspace --baseline-rev "origin/${{ github.base_ref }}"
+
   no-std:
     name: no_std build
     runs-on: ubuntu-latest

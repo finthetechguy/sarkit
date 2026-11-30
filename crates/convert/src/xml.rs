@@ -1,5 +1,7 @@
 //! A small XML tree, enough for SoundMaker's project, sound set and bank files.
 
+use std::fmt;
+
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::reader::Reader;
 
@@ -78,8 +80,31 @@ fn element(e: &BytesStart<'_>) -> Result<Node, String> {
     })
 }
 
+/// Why XML text could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XmlError(String);
+
+impl XmlError {
+    /// The message, which is also what [`Display`](fmt::Display) prints.
+    pub fn message(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for XmlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for XmlError {}
+
 /// Reads XML text into a tree under an unnamed root node.
-pub fn parse(text: &str) -> Result<Node, String> {
+pub fn parse(text: &str) -> Result<Node, XmlError> {
+    parse_text(text).map_err(XmlError)
+}
+
+fn parse_text(text: &str) -> Result<Node, String> {
     let mut reader = Reader::from_str(text);
     let mut stack = vec![Node::default()];
     loop {

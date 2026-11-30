@@ -4,6 +4,8 @@ use sarkit_format::ItemId;
 use sarkit_format::common::item_type;
 use sarkit_format::sar::ArchiveItems;
 
+use crate::compile::{BuildError, err};
+
 /// A named item: its name, kind and item ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdEntry {
@@ -101,9 +103,9 @@ fn guard(archive: &str) -> String {
 }
 
 /// A C header with a `#define` for each named item of `items`; `archive` names the archive in the comment.
-pub fn c_header(items: &ArchiveItems, archive: &str) -> Result<String, String> {
+pub fn c_header(items: &ArchiveItems, archive: &str) -> Result<String, BuildError> {
     let entries = entries(items);
-    check_names(&entries)?;
+    check_names(&entries).map_err(err)?;
     let guard = guard(archive);
     let mut out = format!(
         "/* Item IDs of {archive}, written by sarkit. The index of an item is its lowest 24 bits. */\n\n#ifndef {guard}\n#define {guard}\n"
@@ -121,9 +123,9 @@ pub fn c_header(items: &ArchiveItems, archive: &str) -> Result<String, String> {
 }
 
 /// A Rust file with a `pub const` for each named item of `items`; `archive` names the archive in the comment.
-pub fn rust_consts(items: &ArchiveItems, archive: &str) -> Result<String, String> {
+pub fn rust_consts(items: &ArchiveItems, archive: &str) -> Result<String, BuildError> {
     let entries = entries(items);
-    check_names(&entries)?;
+    check_names(&entries).map_err(err)?;
     let mut out = format!(
         "// Item IDs of {archive}, written by sarkit. The index of an item is its lowest 24 bits.\n"
     );

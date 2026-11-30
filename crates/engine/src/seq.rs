@@ -24,6 +24,7 @@ const COMMAND_LIMIT: u32 = 100_000;
 
 /// Kind of a decoded command, after its arguments are resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Kind {
     /// Note.
     Note,
@@ -652,6 +653,7 @@ struct Capture {
 
 /// Statistics of a run.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Stats {
     /// Notes on unmuted tracks.
     pub attempts: u64,
