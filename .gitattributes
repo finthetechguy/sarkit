@@ -1,0 +1,2 @@
+# Check text out with LF everywhere, so golden text files match on Windows.
+* text=auto eol=lf
