@@ -1,0 +1,103 @@
+[archive]
+version = "2.0.0"
+string_table = true
+stream_dir = "stream"
+
+[archive.limits]
+sequences = 16
+sequence_tracks = 32
+streams = 2
+stream_tracks = 2
+stream_channels = 4
+wave_sounds = 16
+wave_sound_tracks = 16
+
+[[players]]
+name = "PLAYER_BGM"
+max_sounds = 1
+
+[[players]]
+name = "PLAYER_SE"
+max_sounds = 4
+heap_size = 0
+
+[[streams]]
+name = "STRM_TITLE"
+player = "PLAYER_BGM"
+volume = 100
+pan_mode = "balance"
+loop = true
+tracks = [
+  { source = "streams/title_lead.wav" },
+  { source = "streams/title_drums.wav", volume = 110, pan = 40 },
+]
+
+[[wave_sound_sets]]
+name = "WSDSET_VOICE"
+
+[[wave_sounds]]
+name = "SE_HELLO"
+set = "WSDSET_VOICE"
+player = "PLAYER_SE"
+source = "voice/hello.aiff"
+encoding = "pcm16"
+
+[[wave_sounds]]
+name = "SE_BUZZ"
+set = "WSDSET_VOICE"
+player = "PLAYER_SE"
+source = "voice/buzz.wav"
+loop = [0, 4410]
+sends = { aux_a = 30 }
+pitch = 1.5
+3d = { doppler_factor = 50 }
+
+[[sequence_sets]]
+name = "SEQSET_SE"
+
+[[sequences]]
+name = "SEQ_COIN"
+set = "SEQSET_SE"
+player = "PLAYER_SE"
+source = "seq/se.mml"
+label = "coin"
+banks = ["BANK_SE"]
+
+[[sequences]]
+name = "SEQ_JUMP"
+set = "SEQSET_SE"
+player = "PLAYER_SE"
+source = "seq/se.mml"
+label = "jump"
+banks = ["BANK_SE", "BANK_DRUMS"]
+
+[[sequences]]
+name = "SEQ_TITLE_INTRO"
+player = "PLAYER_BGM"
+source = "midi/intro.mid"
+banks = ["BANK_BGM"]
+tracks = [0, 1, 2, 3]
+volume = 80
+
+[[banks]]
+name = "BANK_SE"
+source = "banks/se.toml"
+wave_archives = ["WARC_SE"]
+
+[[banks]]
+name = "BANK_DRUMS"
+source = "banks/drums.sf2"
+encoding = "adpcm"
+
+[[banks]]
+name = "BANK_BGM"
+source = "banks/bgm.cbnk"
+
+[[wave_archives]]
+name = "WARC_SE"
+file = "banks/se.bcwar"
+
+[[groups]]
+name = "GROUP_TITLE"
+output = "embed"
+items = ["SEQ_TITLE_INTRO"]

@@ -1,17 +1,14 @@
-//! The project manifest: the book example validates, and every kind of mistake is reported.
+//! The project manifest: the example validates, and every kind of mistake is reported.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use sarkit_build::manifest::{GroupOutput, Loop, Project, assign_ids};
 
-/// The first TOML block of the manifest chapter.
-fn book_example() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/src/project.md");
-    let text = fs::read_to_string(path).unwrap();
-    let start = text.find("```toml\n").unwrap() + 8;
-    let end = start + text[start..].find("```").unwrap();
-    text[start..end].to_string()
+/// The example manifest.
+fn example() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/examples/project.toml");
+    fs::read_to_string(path).unwrap()
 }
 
 /// A scratch folder holding an empty file for every source the project names.
@@ -45,7 +42,7 @@ fn folder_for(project: &Project, tag: &str) -> PathBuf {
 }
 
 fn example() -> Project {
-    Project::from_toml(&book_example()).unwrap()
+    Project::from_toml(&example()).unwrap()
 }
 
 /// Validates `project` next to the example's files and returns the problems.
@@ -68,7 +65,7 @@ fn expect(project: &Project, needle: &str) {
 }
 
 #[test]
-fn book_example_validates() {
+fn example_validates() {
     let project = example();
     assert_eq!(problems(&project), Vec::<String>::new());
     assert_eq!(project.version(), Some(0x0200_0000));
@@ -93,7 +90,7 @@ fn text_round_trip() {
 
 #[test]
 fn unknown_keys_are_errors() {
-    let text = book_example().replace("max_sounds = 1", "max_sound = 1");
+    let text = example().replace("max_sounds = 1", "max_sound = 1");
     let e = Project::from_toml(&text).unwrap_err();
     assert!(e.to_string().contains("max_sound"), "{e}");
 }

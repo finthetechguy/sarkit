@@ -324,7 +324,7 @@ fn key_group_cuts_off_the_tracks_other_notes_in_it() {
 }
 
 #[test]
-fn pan_curves_match_the_players_chapter() {
+fn pan_curves_match_the_formulas() {
     use sarkit_engine::voice::pan_ratio;
     let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
     let half = core::f32::consts::FRAC_1_SQRT_2;

@@ -1,0 +1,2 @@
+$ sarkit encode song.wav -o bgm.bcstm --rate 32000 --loop 374850:3528000
+bgm.bcstm: 2928128 bytes, 2 channels at 32000 Hz, loop 272384..2560384

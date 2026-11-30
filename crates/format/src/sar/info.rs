@@ -184,7 +184,7 @@ impl SoundInfo {
         self.option_byte(option_bit::SOUND_PAN, 0).unwrap_or(0)
     }
 
-    /// Pan curve, 0 to 8 (see the players chapter); 0, square root, when not set.
+    /// Pan curve, 0 to 8; 0, square root, when not set.
     pub fn pan_curve(&self) -> u8 {
         self.option_byte(option_bit::SOUND_PAN, 1).unwrap_or(0)
     }

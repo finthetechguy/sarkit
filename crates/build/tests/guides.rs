@@ -27,13 +27,10 @@ fn example() -> sarkit_build::Built {
     build(&project, &dir, &Cache::none()).unwrap()
 }
 
-/// The first code block in `guide` that comes after `after` and has the given language.
-fn block(guide: &str, after: &str, lang: &str) -> String {
-    let text = fs::read_to_string(root().join("docs/src/guides").join(guide)).unwrap();
-    let rest = &text[text.find(after).unwrap()..];
-    let open = format!("```{lang}\n");
-    let start = rest.find(&open).unwrap() + open.len();
-    rest[start..start + rest[start..].find("```").unwrap()].to_string()
+/// An example file from `tests/examples`.
+fn example_file(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/examples").join(name);
+    fs::read_to_string(path).unwrap()
 }
 
 fn sound(archive: &SoundArchive, name: &str) -> u32 {
@@ -109,7 +106,7 @@ fn modding_guide() {
         project_dir.join("new-beep.wav"),
     )
     .unwrap();
-    let text = block("modding.md", "## 4. Patch", "toml");
+    let text = example_file("modding_patch.toml");
     let options = PatchFile::from_toml(&text).unwrap().options(&project_dir);
     let patched = patch(&game.archive, &options, &Cache::none()).unwrap();
     let report = patched.report.to_string();
@@ -124,9 +121,9 @@ fn modding_guide() {
 fn homebrew_guide() {
     let built = example();
 
-    // The constants that `--emit-ids` writes are the ones the guide shows and the code uses.
+    // The constants that `--emit-ids` writes are the expected ones.
     let consts = sarkit_build::ids::rust_consts(&built.items, "demo.bcsar").unwrap();
-    for line in block("homebrew.md", "`--emit-ids` writes", "rust").lines() {
+    for line in example_file("homebrew_ids.txt").lines() {
         assert!(consts.contains(line), "{line}");
     }
     const STRM_DEMO: u32 = 0x0100_0000;

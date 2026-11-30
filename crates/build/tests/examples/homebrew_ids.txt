@@ -1,0 +1,7 @@
+// sounds
+pub const STRM_DEMO: u32 = 0x0100_0000;
+pub const SE_BEEP: u32 = 0x0100_0001;
+pub const SE_NOISE: u32 = 0x0100_0002;
+pub const SEQ_JINGLE: u32 = 0x0100_0003;
+pub const SEQ_ARP: u32 = 0x0100_0004;
+pub const SEQ_TUNE: u32 = 0x0100_0005;

@@ -338,19 +338,15 @@ fn corpus_waves_streams_banks_and_new_sounds() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The first TOML block after the `patch.toml` heading of the tools chapter.
-fn documented_patch_file() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/src/tools.md");
-    let text = fs::read_to_string(path).unwrap();
-    let section = &text[text.find("### `patch.toml`").unwrap()..];
-    let start = section.find("```toml\n").unwrap() + 8;
-    let end = start + section[start..].find("```").unwrap();
-    section[start..end].to_string()
+/// The example `patch.toml`.
+fn example_patch_file() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/examples/patch.toml");
+    fs::read_to_string(path).unwrap()
 }
 
 #[test]
-fn documented_patch_file_reads() {
-    let file = sarkit_build::patch::PatchFile::from_toml(&documented_patch_file()).unwrap();
+fn example_patch_file_reads() {
+    let file = sarkit_build::patch::PatchFile::from_toml(&example_patch_file()).unwrap();
     let options = file.options(Path::new("mods"));
     assert!(!options.replace.is_empty());
     assert!(options.replace.iter().all(|(_, p)| p.starts_with("mods")));

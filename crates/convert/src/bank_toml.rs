@@ -3,7 +3,7 @@
 //!
 //! The text lists the wave table and the instruments. Each instrument names the programs that
 //! use it, splits the keys into key regions, and each key region splits the velocities into
-//! velocity regions that play one wave each. See the book chapter on bank TOML for the schema.
+//! velocity regions that play one wave each.
 
 use std::collections::BTreeMap;
 use std::fmt;

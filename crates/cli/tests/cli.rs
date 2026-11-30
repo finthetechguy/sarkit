@@ -751,19 +751,11 @@ fn encode_options() {
 }
 
 #[test]
-fn theme_example_from_the_docs() {
-    let docs = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/src/tools.md"),
+fn theme_example() {
+    let block = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/examples/theme.txt"),
     )
     .unwrap();
-    let theme = &docs[docs.find("### Home Menu theme music").unwrap()..];
-    let block = theme
-        .split("```text\n")
-        .nth(1)
-        .unwrap()
-        .split("```")
-        .next()
-        .unwrap();
     let mut lines = block.lines();
     let command = lines.next().unwrap().strip_prefix("$ sarkit ").unwrap();
     let want = lines.next().unwrap();
