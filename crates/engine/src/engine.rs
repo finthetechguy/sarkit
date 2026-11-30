@@ -6,9 +6,9 @@ use alloc::vec::Vec;
 use core::borrow::Borrow;
 use core::fmt;
 
-use sarkit_format::sar::info::{SoundDetail, SoundInfo, option_bit};
+use sarkit_format::sar::info::{SoundInfo, option_bit};
 use sarkit_format::seq::Sequence;
-use sarkit_format::{ItemId, SoundArchive, SoundKind, Stream};
+use sarkit_format::{Endian, ItemId, SoundArchive, SoundKind, Stream};
 
 use crate::bank::{BankSelection, ResolvedBank, sequence_banks};
 use crate::master::{Master, MasterMode};
@@ -426,7 +426,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             SoundKind::Sequence => {}
             SoundKind::Stream => {
                 let file_id = sound.file_id;
-                let default_mask = stream_track_mask(sound);
+                let default_mask = stream_track_mask(sound, archive.header().endian);
                 let own = external_path(archive, file_id).and_then(|path| {
                     let files = self.files.0.as_deref_mut()?.open(&path)?;
                     Some(FileStream::open(files, path))
@@ -657,7 +657,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
 
     /// How many sounds of kind `pool` (sequence, stream, wave) can exist at once, from the archive.
     fn pool_size(&self, pool: usize) -> Option<usize> {
-        let c = self.archive().info().sound_counts()?;
+        let c = self.archive().sound_counts()?;
         Some(usize::from([c.sequences, c.streams, c.waves][pool]))
     }
 
@@ -1078,11 +1078,6 @@ fn apply_mix(mixer: &mut Mixer, slot: usize, a: &mut Active) {
 }
 
 /// The tracks a stream sound plays, from its archive settings; every track if they are missing.
-fn stream_track_mask(sound: &SoundInfo) -> u32 {
-    match &sound.detail {
-        SoundDetail::Stream(raw) if raw.len() >= 2 => {
-            u32::from(u16::from_le_bytes([raw[0], raw[1]]))
-        }
-        _ => u32::MAX,
-    }
+fn stream_track_mask(sound: &SoundInfo, endian: Endian) -> u32 {
+    sound.stream_track_mask(endian).map_or(u32::MAX, u32::from)
 }

@@ -65,7 +65,12 @@ impl Sequence {
                 0,
             ));
         }
-        if header.version_major() != Some(1) {
+        // 3DS sequences are always 1.x. Wii U archives hold 1.0.0 and 2.0.0 sequences with the same blocks.
+        let supported = match header.flavor() {
+            Some(Flavor::Cafe) => matches!(header.version_major(), Some(1 | 2)),
+            _ => header.version_major() == Some(1),
+        };
+        if !supported {
             return Err(Error::new(
                 ErrorKind::Invalid("unsupported sequence version"),
                 8,
@@ -336,5 +341,18 @@ mod tests {
             bad[at] = (seed >> 24) as u8;
             let _ = Sequence::from_bytes(&bad);
         }
+    }
+
+    #[test]
+    fn cafe_accepts_version_2() {
+        let mut seq = sample(Flavor::Cafe);
+        seq.header.version = 0x0002_0000;
+        let bytes = seq.to_bytes().unwrap();
+        assert_eq!(
+            Sequence::from_bytes(&bytes).unwrap().to_bytes().unwrap(),
+            bytes
+        );
+        seq.header.version = 0x0003_0000;
+        assert!(Sequence::from_bytes(&seq.to_bytes().unwrap()).is_err());
     }
 }

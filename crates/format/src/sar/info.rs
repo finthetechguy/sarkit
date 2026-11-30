@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::common::{ItemId, OptionParams, Reference, SizedReference, type_id};
 use crate::error::{Context, Error, ErrorKind, Result};
-use crate::reader::Reader;
+use crate::reader::{Endian, Reader};
 use crate::writer::Writer;
 
 /// Bits used in [`OptionParams`].
@@ -709,11 +709,19 @@ pub struct SoundCounts {
 }
 
 impl Info {
-    /// The counts in the sound archive player settings, or `None` if they are cut short.
+    /// The counts in the sound archive player settings read as little-endian, as a 3DS archive stores them, or
+    /// `None` if they are cut short. [`SoundArchive::sound_counts`](crate::SoundArchive::sound_counts) reads them
+    /// in the archive's own byte order.
     pub fn sound_counts(&self) -> Option<SoundCounts> {
+        self.sound_counts_in(Endian::Little)
+    }
+
+    /// The counts in the sound archive player settings read in `endian`, the byte order of the archive they come
+    /// from, or `None` if they are cut short.
+    pub fn sound_counts_in(&self, endian: Endian) -> Option<SoundCounts> {
         let c = |i: usize| {
             let b = self.archive_player.get(i * 2..i * 2 + 2)?;
-            Some(u16::from_le_bytes([b[0], b[1]]))
+            Reader::new(b, endian).u16().ok()
         };
         Some(SoundCounts {
             sequences: c(0)?,

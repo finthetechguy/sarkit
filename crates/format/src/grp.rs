@@ -153,39 +153,61 @@ impl Group {
             dependencies,
             trailing_padding: bytes.len() == full_len,
         };
-        if group.to_bytes()? != bytes {
+        let written = group.to_bytes()?;
+        if written != bytes {
+            let at = written
+                .iter()
+                .zip(bytes)
+                .position(|(a, b)| a != b)
+                .unwrap_or(written.len().min(bytes.len()));
             return Err(Error::new(
                 ErrorKind::Invalid("group is not in the standard layout"),
-                0,
+                at,
             ));
         }
         Ok(group)
     }
 
     /// Writes the file in the standard layout.
+    ///
+    /// If the stored `header.file_size` is not a multiple of 0x20, the file uses the unpadded variant: the last
+    /// block's size and the file size count only its content, and no padding follows it. Some Wii U groups are
+    /// stored this way. Otherwise the last block is padded and [`Group::trailing_padding`] decides whether that
+    /// padding is written.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let endian = self.header.endian;
+        let unpadded_end = self.header.file_size as usize % ALIGN != 0;
         let mut header = self.header.clone();
         let mut pos = usize::from(header.header_size);
         let mut blocks = Vec::with_capacity(header.blocks.len());
-        for b in &mut header.blocks {
-            let block = match b.reference.type_id {
+        let count = header.blocks.len();
+        for (i, b) in header.blocks.iter_mut().enumerate() {
+            let mut block = match b.reference.type_id {
                 type_id::GROUP_INFO_BLOCK => self.write_info(endian, pos)?,
                 type_id::GROUP_FILE_BLOCK => self.write_files(endian, pos)?,
                 type_id::GROUP_INFX_BLOCK => self.write_infx(endian, pos)?,
                 _ => return Err(Error::new(ErrorKind::Invalid("unexpected block"), 0)),
             };
+            let size = match i + 1 == count && unpadded_end {
+                true => {
+                    // The block's own size field also counts only its content.
+                    let mut w = Writer::new(endian);
+                    w.u32(to_u32(block.content)?);
+                    block.bytes[4..8].copy_from_slice(w.as_slice());
+                    block.content
+                }
+                false => block.bytes.len(),
+            };
             b.reference.offset = to_u32(pos)?;
-            b.size = to_u32(block.bytes.len())?;
-            pos += block.bytes.len();
+            b.size = to_u32(size)?;
+            pos += size;
             blocks.push(block);
         }
         header.file_size = to_u32(pos)?;
         let mut w = Writer::new(endian);
         header.write(&mut w);
-        let count = blocks.len();
         for (i, b) in blocks.iter().enumerate() {
-            let end = match i + 1 == count && !self.trailing_padding {
+            let end = match i + 1 == count && (unpadded_end || !self.trailing_padding) {
                 true => b.content,
                 false => b.bytes.len(),
             };
@@ -396,6 +418,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn unpadded_end_round_trips() {
+        // Some Wii U groups end with an INFX block whose size, and the file size, leave out the padding.
+        let mut group = sample(Endian::Big, true, false);
+        let padded = group.to_bytes().unwrap();
+        group.header.file_size = 1;
+        let bytes = group.to_bytes().unwrap();
+        let infx = 12 + 16;
+        assert_eq!(bytes.len(), padded.len() - (ALIGN - infx));
+        assert_eq!(&bytes[0x0c..0x10], &(bytes.len() as u32).to_be_bytes());
+        let at = bytes.len() - infx;
+        assert_eq!(&bytes[at..at + 4], b"INFX");
+        assert_eq!(&bytes[at + 4..at + 8], &(infx as u32).to_be_bytes());
+        let back = Group::from_bytes(&bytes).unwrap();
+        assert_eq!(back.dependencies, group.dependencies);
+        assert_eq!(back.to_bytes().unwrap(), bytes);
     }
 
     #[test]

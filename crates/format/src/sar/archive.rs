@@ -7,8 +7,8 @@ use crate::error::{Context, Error, ErrorKind, Result};
 use crate::reader::{Endian, Reader};
 use crate::sar::file::{FILE_ALIGN, FileBlock};
 use crate::sar::info::{
-    BankInfo, FileInfo, FileLocation, Info, PlayerInfo, SequenceSoundInfo, SoundDetail, SoundInfo,
-    WaveArchiveInfo, option_bit,
+    BankInfo, FileInfo, FileLocation, Info, PlayerInfo, SequenceSoundInfo, SoundCounts,
+    SoundDetail, SoundInfo, WaveArchiveInfo, option_bit,
 };
 use crate::sar::strg::Strg;
 use crate::writer::Writer;
@@ -42,6 +42,15 @@ impl SoundInfo {
         self.options
             .get(TRACK_MASK_BIT)
             .map_or(0, |v| (v >> 16) as u16)
+    }
+
+    /// The track mask in a stream sound's settings, read in `endian`, the byte order of its archive: bit `n` set
+    /// means track `n` plays. `None` if this is not a stream sound or its settings are cut short.
+    pub fn stream_track_mask(&self, endian: Endian) -> Option<u16> {
+        match &self.detail {
+            SoundDetail::Stream(raw) => Reader::new(raw.get(..2)?, endian).u16().ok(),
+            _ => None,
+        }
     }
 
     /// True if track `n` (0 to 15) plays under the track mask.
@@ -199,6 +208,12 @@ impl SoundArchive {
     /// The file header.
     pub fn header(&self) -> &FileHeader {
         &self.header
+    }
+
+    /// The counts in the sound archive player settings, read in the archive's byte order, or `None` if they are
+    /// cut short.
+    pub fn sound_counts(&self) -> Option<SoundCounts> {
+        self.info.sound_counts_in(self.header.endian)
     }
 
     /// The STRG block, if the archive has names.
