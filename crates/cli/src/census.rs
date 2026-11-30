@@ -48,6 +48,7 @@ pub(crate) fn run(dir: &Path, as_json: bool) -> Result<String, String> {
     let mut sites = BTreeSet::new();
     let mut skipped = Vec::new();
     let mut problems = 0;
+    let mut unread = 0;
     for (a, path) in paths.iter().enumerate() {
         let archive = match std::fs::read(path)
             .map_err(|e| e.to_string())
@@ -76,6 +77,7 @@ pub(crate) fn run(dir: &Path, as_json: bool) -> Result<String, String> {
             });
             let Some(seq) = seq else {
                 sequences.remove(&(a, sound.file_id, start));
+                unread += 1;
                 continue;
             };
             let listing = disassemble(seq.data(), seq.data_endian(), start, "", &[]);
@@ -106,6 +108,9 @@ pub(crate) fn run(dir: &Path, as_json: bool) -> Result<String, String> {
     }
     for s in &skipped {
         eprintln!("warning: skipped {s}");
+    }
+    if unread > 0 {
+        eprintln!("warning: {unread} sequence sounds could not be read");
     }
     if problems > 0 {
         eprintln!("warning: {problems} places could not be followed; see `sarkit disasm`");
