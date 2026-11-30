@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use sarkit_build::manifest::{GroupOutput, Loop, Project, assign_ids};
 
 /// The example manifest.
-fn example() -> String {
+fn example_text() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/examples/project.toml");
     fs::read_to_string(path).unwrap()
 }
@@ -42,7 +42,7 @@ fn folder_for(project: &Project, tag: &str) -> PathBuf {
 }
 
 fn example() -> Project {
-    Project::from_toml(&example()).unwrap()
+    Project::from_toml(&example_text()).unwrap()
 }
 
 /// Validates `project` next to the example's files and returns the problems.
@@ -90,7 +90,7 @@ fn text_round_trip() {
 
 #[test]
 fn unknown_keys_are_errors() {
-    let text = example().replace("max_sounds = 1", "max_sound = 1");
+    let text = example_text().replace("max_sounds = 1", "max_sound = 1");
     let e = Project::from_toml(&text).unwrap_err();
     assert!(e.to_string().contains("max_sound"), "{e}");
 }
