@@ -653,7 +653,11 @@ fn replace_wave(
             "the wave of `{name}` is also played by {others} other sounds of its set"
         ));
     }
-    war.waves[k] = Some(encode_wave(source, wave_codec(&war, k), cache)?);
+    // The last pass skips waves inside a Wii U wave archive, so the new wave is converted here.
+    let wave = encode_wave(source, wave_codec(&war, k), cache)?;
+    let wave = crate::flavor::convert(wave, items.flavor)
+        .map_err(|e| err(format!("wave sound `{name}`: {e}")))?;
+    war.waves[k] = Some(wave);
     let bytes = war
         .to_bytes()
         .map_err(|e| err(format!("wave sound `{name}`: {e}")))?;

@@ -380,6 +380,47 @@ fn corpus_waves_streams_banks_and_new_sounds() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A new wave in a Wii U archive is a Wii U wave.
+#[test]
+fn corpus_wii_u_wave_sound_gets_a_wii_u_wave() {
+    let Some(root) = sarkit_testkit::corpus_dir() else {
+        return;
+    };
+    let dir = scratch("wiiu-wave");
+    let wav = dir.join("tone.wav");
+    fs::write(&wav, tone(32000, 0.5)).unwrap();
+    let mut count = 0;
+    for path in sarkit_testkit::files_with_ext(&root, &["bfsar"]) {
+        let bytes = fs::read(&path).unwrap();
+        let before = items(&bytes);
+        let Some(name) = before
+            .sounds
+            .iter()
+            .find(|s| matches!(s.item.detail, SoundDetail::Wave(_)))
+            .and_then(|s| s.name.clone())
+        else {
+            continue;
+        };
+        let mut options = PatchOptions::default();
+        options.replace = vec![(name.clone(), wav.clone())];
+        let patched = patch(&bytes, &options, &Cache::none()).unwrap();
+        let after = items(&patched.archive);
+        for id in changed(&before, &after) {
+            let Some(war) =
+                data(&after, id).and_then(|d| sarkit_format::WaveArchive::from_bytes(d).ok())
+            else {
+                continue;
+            };
+            for w in war.waves.iter().flatten() {
+                assert_eq!(&w[..4], b"FWAV", "{}: {name}", path.display());
+            }
+        }
+        count += 1;
+    }
+    eprintln!("{count} Wii U archives patched");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The example `patch.toml`.
 fn example_patch_file() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/examples/patch.toml");
