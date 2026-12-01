@@ -507,7 +507,21 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
                     .map_err(|_| err(format!("{what}: not UTF-8 text")))?;
                 let dir = base.join(&b.source);
                 let dir = dir.parent().unwrap_or(base).to_path_buf();
-                let text = resolve_toml_waves(&text, &dir, first, &mut warcs, b.encoding)
+                let text =
+                    resolve_toml_waves(&text, &dir, first, codec(b.encoding), |id, path, codec| {
+                        let c = &mut warcs[id as usize];
+                        if c.ready.is_some() || c.imported.is_some() {
+                            return Err(
+                                "a wave with a `source` needs a wave archive built from files"
+                                    .into(),
+                            );
+                        }
+                        Ok(c.add(WaveEntry {
+                            path,
+                            codec,
+                            looping: Loop::FromSource,
+                        }))
+                    })
                     .map_err(|e| err(format!("{what}: {e}")))?;
                 let bank = bank_toml::from_toml(&text).map_err(|e| err(format!("{what}: {e}")))?;
                 bank.to_bytes().map_err(|e| err(format!("{what}: {e}")))?
@@ -1217,13 +1231,13 @@ pub(crate) fn build_stream(
     Ok((path, bytes, s.tracks.len() as u16, channels))
 }
 
-/// Replaces `source` entries in a bank TOML wave table with archive and index pairs, and adds the usual `file` header when there is none.
-fn resolve_toml_waves(
+/// Replaces `source` entries in a bank TOML wave table with the archive and index that `add` gives, and adds the usual `file` header when there is none.
+pub(crate) fn resolve_toml_waves(
     text: &str,
     dir: &Path,
     warc: Option<u32>,
-    warcs: &mut [WarcContent],
-    encoding: Encoding,
+    default: Codec,
+    mut add: impl FnMut(u32, PathBuf, Codec) -> Result<u32, String>,
 ) -> Result<String, String> {
     let mut doc: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
     let mut changed = false;
@@ -1252,29 +1266,21 @@ fn resolve_toml_waves(
             .as_str()
             .ok_or("`source` of a wave must be a path")?
             .to_string();
-        let enc = match t.remove("encoding") {
+        let codec = match t.remove("encoding") {
             Some(v) => match v.as_str() {
-                Some("adpcm") => Encoding::Adpcm,
-                Some("pcm16") => Encoding::Pcm16,
-                Some("pcm8") => Encoding::Pcm8,
+                Some("adpcm") => Codec::DspAdpcm,
+                Some("pcm16") => Codec::Pcm16,
+                Some("pcm8") => Codec::Pcm8,
                 _ => {
                     return Err(format!(
                         "`encoding` of wave `{src}` is not adpcm, pcm16 or pcm8"
                     ));
                 }
             },
-            None => encoding,
+            None => default,
         };
-        let id = warc.ok_or("a wave with a `source` needs a wave archive built from files")?;
-        let c = &mut warcs[id as usize];
-        if c.ready.is_some() || c.imported.is_some() {
-            return Err("a wave with a `source` needs a wave archive built from files".into());
-        }
-        let index = c.add(WaveEntry {
-            path: dir.join(&src),
-            codec: codec(enc),
-            looping: Loop::FromSource,
-        });
+        let id = warc.ok_or("a wave with a `source` needs a wave archive")?;
+        let index = add(id, dir.join(&src), codec)?;
         t.insert(
             "archive".into(),
             toml::Value::String(format!(

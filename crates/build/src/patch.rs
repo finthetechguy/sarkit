@@ -12,11 +12,13 @@ use sarkit_format::seq::event::{Command, decode};
 use sarkit_format::stm::{StreamSpec, Track};
 use sarkit_format::wav::{Codec, WaveSpec};
 use sarkit_format::{
-    FileKind, Flavor, Sequence, SoundArchive, Stream, Wave, WaveArchive, WaveSoundSet,
+    Bank, FileKind, Flavor, Sequence, SoundArchive, Stream, Wave, WaveArchive, WaveSoundSet,
 };
 
 use crate::cache::Cache;
-use crate::compile::{BuildError, alloc_tracks, compile_sequence_file, err, ext, read, stream_ext};
+use crate::compile::{
+    BuildError, alloc_tracks, compile_sequence_file, err, ext, read, resolve_toml_waves, stream_ext,
+};
 
 /// A new sound, made like an existing one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,7 +126,7 @@ pub fn patch(bytes: &[u8], options: &PatchOptions, cache: &Cache) -> Result<Patc
                 )?),
             }
         } else if let Some(b) = bank_index(&items, name) {
-            replace_bank(&mut items, b, source, here, &mut warnings)?;
+            replace_bank(&mut items, b, source, here, cache, &mut warnings)?;
         } else {
             return Err(err(format!("there is no sound or bank named `{name}`")));
         }
@@ -758,49 +760,102 @@ fn replace_stream(
     Ok((path, bytes))
 }
 
+/// The wave archives of bank `b`: the ones its info lists, or else the ones its waves point at.
+fn bank_warcs(items: &ArchiveItems, b: usize) -> Vec<u32> {
+    let mut found: Vec<u32> = items.banks[b]
+        .item
+        .wave_archives
+        .iter()
+        .flatten()
+        .map(|w| w.index())
+        .collect();
+    if found.is_empty() {
+        let bank =
+            file_data(items, items.banks[b].item.file_id).and_then(|d| Bank::from_bytes(d).ok());
+        for w in bank.iter().flat_map(|k| &k.waves) {
+            if w.archive.kind() == item_type::WAVE_ARCHIVE && !found.contains(&w.archive.index()) {
+                found.push(w.archive.index());
+            }
+        }
+    }
+    found
+}
+
 fn replace_bank(
     items: &mut ArchiveItems,
     b: usize,
     source: &Path,
     base: &Path,
+    cache: &Cache,
     warnings: &mut Vec<String>,
 ) -> Result<(), BuildError> {
     let name = items.banks[b].name.clone().unwrap_or_default();
     let what = source.display().to_string();
     let file = items.banks[b].item.file_id;
+    let warcs = bank_warcs(items, b);
     let bytes = match ext(source).as_str() {
         "toml" => {
             let text = String::from_utf8(read(base, source)?)
                 .map_err(|_| err(format!("{what}: not UTF-8 text")))?;
+            let dir = base.join(source);
+            let dir = dir.parent().unwrap_or(base);
+            let warc = warcs.first().copied();
+            let warc_file = warc
+                .and_then(|w| items.wave_archives.get(w as usize))
+                .map(|w| w.item.fields[0]);
+            let mut war = warc_file
+                .and_then(|f| file_data(items, f))
+                .and_then(|d| WaveArchive::from_bytes(d).ok());
+            let default = war.as_ref().map_or(Codec::DspAdpcm, |w| wave_codec(w, 0));
+            let flavor = items.flavor;
+            let mut added: Vec<(PathBuf, Codec)> = Vec::new();
+            let text = resolve_toml_waves(&text, dir, warc, default, |_, path, codec| {
+                let war = war
+                    .as_mut()
+                    .ok_or("the wave archive of the bank cannot be read")?;
+                let old = war.waves.len() - added.len();
+                if let Some(k) = added.iter().position(|a| *a == (path.clone(), codec)) {
+                    return Ok((old + k) as u32);
+                }
+                // The last pass skips waves inside a Wii U wave archive, so the new wave is converted here.
+                let wave = encode_wave(&path, codec, cache).map_err(|e| e.message().to_string())?;
+                let wave = crate::flavor::convert(wave, flavor)?;
+                war.waves.push(Some(wave));
+                added.push((path, codec));
+                Ok(war.waves.len() as u32 - 1)
+            })
+            .map_err(|e| err(format!("{what}: {e}")))?;
+            if let (Some(f), Some(war), false) = (warc_file, war, added.is_empty()) {
+                let bytes = war
+                    .to_bytes()
+                    .map_err(|e| err(format!("bank `{name}`: {e}")))?;
+                set_file_data(items, f, bytes);
+            }
             let bank = bank_toml::from_toml(&text).map_err(|e| err(format!("{what}: {e}")))?;
             bank.to_bytes().map_err(|e| err(format!("{what}: {e}")))?
         }
         "bcbnk" | "bfbnk" => read(base, source)?,
         "sf2" => {
-            let warcs: Vec<u32> = items.banks[b]
-                .item
-                .wave_archives
-                .iter()
-                .flatten()
-                .map(|w| w.index())
-                .collect();
             let &[warc] = warcs.as_slice() else {
                 return Err(err(format!(
                     "bank `{name}`: a SoundFont needs the bank to have one wave archive, not {}",
                     warcs.len()
                 )));
             };
-            let shared = items.banks.iter().enumerate().any(|(o, x)| {
-                o != b
-                    && x.item
-                        .wave_archives
-                        .iter()
-                        .flatten()
-                        .any(|w| w.index() == warc)
-            });
+            let shared =
+                (0..items.banks.len()).any(|o| o != b && bank_warcs(items, o).contains(&warc));
             if shared {
                 return Err(err(format!(
                     "bank `{name}`: its wave archive is used by other banks too, so a SoundFont cannot replace it"
+                )));
+            }
+            let in_set = (0..items.files.len() as u32)
+                .filter_map(|f| file_data(items, f))
+                .filter_map(|d| WaveSoundSet::from_bytes(d).ok())
+                .any(|s| s.waves.iter().any(|w| w.archive.index() == warc));
+            if in_set {
+                return Err(err(format!(
+                    "bank `{name}`: its wave archive is used by wave sounds too, so a SoundFont cannot replace it"
                 )));
             }
             let warc_file = items.wave_archives[warc as usize].item.fields[0];
