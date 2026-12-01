@@ -1,9 +1,12 @@
 //! The per-voice biquad filter, with preset coefficient rows picked by a filter kind and a 0–1 value.
 
+use crate::platform::PlatformProfile;
 use crate::tables::{
-    BIQUAD_BAND_PASS_512 as BAND_PASS_512, BIQUAD_BAND_PASS_1024 as BAND_PASS_1024,
-    BIQUAD_BAND_PASS_2048 as BAND_PASS_2048, BIQUAD_HIGH_PASS as HIGH_PASS,
-    BIQUAD_LOW_PASS as LOW_PASS,
+    BIQUAD_BAND_PASS_512 as BAND_PASS_512, BIQUAD_BAND_PASS_512_48K,
+    BIQUAD_BAND_PASS_1024 as BAND_PASS_1024, BIQUAD_BAND_PASS_1024_48K,
+    BIQUAD_BAND_PASS_2048 as BAND_PASS_2048, BIQUAD_BAND_PASS_2048_48K,
+    BIQUAD_HIGH_PASS as HIGH_PASS, BIQUAD_HIGH_PASS_48K, BIQUAD_LOW_PASS as LOW_PASS,
+    BIQUAD_LOW_PASS_48K,
 };
 
 /// No filter.
@@ -18,18 +21,32 @@ pub const BAND_PASS_512_KIND: u8 = 3;
 pub const BAND_PASS_1024_KIND: u8 = 4;
 /// Band-pass (2048).
 pub const BAND_PASS_2048_KIND: u8 = 5;
+/// Kinds 6 to 10 on Switch are kinds 1 to 5 designed for 48,000 Hz.
+pub const KINDS_48K: u8 = 5;
 
 /// Coefficients `[n0, n1, n2, d1, d2]` for `kind` at `value`: `None` when off, the identity for an unknown kind.
 pub fn coefficients(kind: u8, value: f32) -> Option<[f32; 5]> {
+    coefficients_on(PlatformProfile::Ctr, kind, value)
+}
+
+/// Like [`coefficients`], with the filter kinds of `platform`.
+pub fn coefficients_on(platform: PlatformProfile, kind: u8, value: f32) -> Option<[f32; 5]> {
     if kind == NONE || value <= 0.0 {
         return None;
     }
-    let (table, index): (&[[i16; 5]], f32) = match kind {
-        LOW_PASS_KIND => (&LOW_PASS, value * 111.0),
-        HIGH_PASS_KIND => (&HIGH_PASS, value * 96.0),
-        BAND_PASS_512_KIND => (&BAND_PASS_512, (2.0 - value) * value * 121.0),
-        BAND_PASS_1024_KIND => (&BAND_PASS_1024, (2.0 - value) * value * 92.0),
-        BAND_PASS_2048_KIND => (&BAND_PASS_2048, (2.0 - value) * value * 92.0),
+    let high = platform == PlatformProfile::Nx && kind > KINDS_48K;
+    let base = if high { kind - KINDS_48K } else { kind };
+    let (table, index): (&[[i16; 5]], f32) = match (base, high) {
+        (LOW_PASS_KIND, false) => (&LOW_PASS, value * 111.0),
+        (HIGH_PASS_KIND, false) => (&HIGH_PASS, value * 96.0),
+        (BAND_PASS_512_KIND, false) => (&BAND_PASS_512, (2.0 - value) * value * 121.0),
+        (BAND_PASS_1024_KIND, false) => (&BAND_PASS_1024, (2.0 - value) * value * 92.0),
+        (BAND_PASS_2048_KIND, false) => (&BAND_PASS_2048, (2.0 - value) * value * 92.0),
+        (LOW_PASS_KIND, true) => (&BIQUAD_LOW_PASS_48K, value * 111.0),
+        (HIGH_PASS_KIND, true) => (&BIQUAD_HIGH_PASS_48K, value * 96.0),
+        (BAND_PASS_512_KIND, true) => (&BIQUAD_BAND_PASS_512_48K, (2.0 - value) * value * 121.0),
+        (BAND_PASS_1024_KIND, true) => (&BIQUAD_BAND_PASS_1024_48K, (2.0 - value) * value * 92.0),
+        (BAND_PASS_2048_KIND, true) => (&BIQUAD_BAND_PASS_2048_48K, (2.0 - value) * value * 92.0),
         _ => return Some([1.0, 0.0, 0.0, 0.0, 0.0]),
     };
     let row = table[(index as usize).min(table.len() - 1)];
@@ -39,6 +56,7 @@ pub fn coefficients(kind: u8, value: f32) -> Option<[f32; 5]> {
 /// Filter state of one voice.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Biquad {
+    platform: PlatformProfile,
     kind: u8,
     value: f32,
     coefs: Option<[f32; 5]>,
@@ -49,10 +67,16 @@ pub struct Biquad {
 impl Biquad {
     /// A filter with empty history.
     pub fn new(kind: u8, value: f32) -> Self {
+        Self::on(PlatformProfile::Ctr, kind, value)
+    }
+
+    /// Like [`Biquad::new`], with the filter kinds of `platform`.
+    pub fn on(platform: PlatformProfile, kind: u8, value: f32) -> Self {
         Self {
+            platform,
             kind,
             value,
-            coefs: coefficients(kind, value),
+            coefs: coefficients_on(platform, kind, value),
             ..Self::default()
         }
     }
@@ -62,7 +86,7 @@ impl Biquad {
         if self.kind != kind || self.value != value {
             self.kind = kind;
             self.value = value;
-            self.coefs = coefficients(kind, value);
+            self.coefs = coefficients_on(self.platform, kind, value);
         }
     }
 
@@ -94,6 +118,21 @@ mod tests {
         // The band-pass index peaks at a value of 1.
         let top = BAND_PASS_512[121].map(|c| f32::from(c) / 16384.0);
         assert_eq!(coefficients(BAND_PASS_512_KIND, 1.0), Some(top));
+    }
+
+    #[test]
+    fn switch_kinds_above_five_use_the_48k_set() {
+        let nx = PlatformProfile::Nx;
+        assert_eq!(coefficients_on(nx, 2, 0.5), coefficients(2, 0.5));
+        let row = BIQUAD_HIGH_PASS_48K[48].map(|c| f32::from(c) / 16384.0);
+        assert_eq!(coefficients_on(nx, 7, 0.5), Some(row));
+        assert_eq!(coefficients(7, 0.5), Some([1.0, 0.0, 0.0, 0.0, 0.0]));
+        assert_eq!(
+            coefficients_on(nx, 11, 0.5),
+            Some([1.0, 0.0, 0.0, 0.0, 0.0])
+        );
+        // The same cutoff sits lower in the table at the higher rate.
+        assert!(BIQUAD_LOW_PASS_48K[60][0] < LOW_PASS[60][0]);
     }
 
     #[test]

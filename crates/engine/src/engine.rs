@@ -29,7 +29,7 @@ pub const DEFAULT_SOUNDS: usize = 16;
 /// The most ticks one sequence plays in one 3DS sound frame.
 const MAX_TICKS_PER_FRAME: u32 = 768;
 
-/// A guard against a runaway tempo on Wii U, which has no limit of its own.
+/// A guard against a runaway tempo on Wii U and Switch, which have no limit of their own.
 const MAX_TICKS_PER_FRAME_CAFE: u32 = 1 << 20;
 
 /// Settings of an [`Engine`].
@@ -1005,10 +1005,12 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                             / 60_000.0
                     };
                     let frame_ms = self.platform.frame_ms_real();
-                    // On Wii U the tick length is worked out again after each tick, with no 768-tick limit.
+                    // On Wii U and Switch the tick length is worked out again after each tick, with no 768-tick limit.
                     let (recompute, cap) = match self.platform {
                         PlatformProfile::Ctr => (false, MAX_TICKS_PER_FRAME),
-                        PlatformProfile::Cafe => (true, MAX_TICKS_PER_FRAME_CAFE),
+                        PlatformProfile::Cafe | PlatformProfile::Nx => {
+                            (true, MAX_TICKS_PER_FRAME_CAFE)
+                        }
                     };
                     let mut per_tick = 1.0 / rate(seq);
                     if per_tick.is_finite() {

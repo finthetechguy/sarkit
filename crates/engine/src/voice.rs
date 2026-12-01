@@ -39,7 +39,7 @@ impl From<i32> for LfoTarget {
     }
 }
 
-/// LFO settings, whose output is `depth × sin(2π × phase) × range`.
+/// LFO settings, whose output is `depth × curve(phase) × range`.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Lfo {
     /// Depth, as the raw value divided by 128.
@@ -52,6 +52,10 @@ pub struct Lfo {
     pub range: i32,
     /// Time from the note's start before the LFO moves, in milliseconds.
     pub delay_ms: i32,
+    /// Wave shape on Switch: 0 sine, 1 triangle, 2 saw, 3 square, 4 random; other values give no output.
+    pub curve: u8,
+    /// Phase the LFO starts at on Switch, in 127ths of a cycle.
+    pub phase: u8,
 }
 
 /// Live track controls applied to every voice of the track.
@@ -224,6 +228,11 @@ pub struct Voice {
     lfo_waited: f32,
     lfo_step_mul: f32,
     lfo_gain_mul: f32,
+    /// The LFO has started moving, which on Switch sets its start phase.
+    lfo_moving: bool,
+    /// The random curve's value, which changes each time the phase wraps.
+    lfo_random: f32,
+    pub(crate) lfo_rng: u32,
     filter: Biquad,
     lowpass: Lowpass,
     porta: Portamento,
@@ -261,6 +270,38 @@ pub(crate) fn lfo_sine(phase: f32) -> f32 {
         _ => -quarter(128 - i),
     };
     v / 127.0
+}
+
+/// The Switch LFO's value at `phase` on `curve`, with `random` for the random curve.
+pub(crate) fn lfo_curve(curve: u8, phase: f32, random: f32) -> f32 {
+    match curve {
+        0 => smooth_sine(phase),
+        1 => match phase {
+            p if p < 0.25 => 4.0 * p,
+            p if p < 0.75 => 2.0 - 4.0 * p,
+            p => 4.0 * p - 4.0,
+        },
+        2 => phase,
+        3 => {
+            if phase < 0.5 {
+                0.0
+            } else {
+                1.0
+            }
+        }
+        4 => random,
+        _ => 0.0,
+    }
+}
+
+/// `sin(2π × phase)` read from 256 points a cycle, with straight lines between them.
+fn smooth_sine(phase: f32) -> f32 {
+    let fixed = (f64::from(phase) * 4_294_967_296.0) as u64 as u32;
+    let point = |i: u32| math::sin(core::f64::consts::TAU * f64::from(i & 0xff) / 256.0) as f32;
+    let i = fixed >> 24;
+    let frac = (fixed & 0x00ff_ffff) as f32 / 16_777_216.0;
+    let a = point(i);
+    a + (point(i + 1) - a) * frac
 }
 
 /// Left and right gains for `amp` at `pan` from 0 to 127, where 64 is the centre, on pan curve `curve`.
@@ -358,7 +399,14 @@ impl Voice {
             lfo_waited: 0.0,
             lfo_step_mul: 1.0,
             lfo_gain_mul: 1.0,
-            filter: Biquad::new(note.controls.filter_kind, note.controls.filter_value),
+            lfo_moving: false,
+            lfo_random: 1.0,
+            lfo_rng: 0,
+            filter: Biquad::on(
+                platform,
+                note.controls.filter_kind,
+                note.controls.filter_value,
+            ),
             lowpass: Lowpass::on(platform),
             porta: Portamento::default(),
             porta_elapsed: 0,
@@ -441,10 +489,31 @@ impl Voice {
                 return self.glide();
             }
         }
-        if lfo.depth != 0.0 && lfo.range != 0 {
+        let nx = self.platform == PlatformProfile::Nx;
+        if nx {
+            if !self.lfo_moving {
+                self.lfo_moving = true;
+                self.lfo_phase = f32::from(lfo.phase) / 127.0;
+            }
             self.lfo_phase += lfo.speed * dt;
-            self.lfo_phase -= math::floorf(self.lfo_phase);
-            let value = lfo.depth * lfo_sine(self.lfo_phase) * lfo.range as f32;
+            if !(0.0..1.0).contains(&self.lfo_phase) {
+                self.lfo_phase -= math::floorf(self.lfo_phase);
+                self.lfo_rng = self
+                    .lfo_rng
+                    .wrapping_mul(1_664_525)
+                    .wrapping_add(1_013_904_223);
+                self.lfo_random = ((self.lfo_rng >> 16) & 0xffff) as f32 / 65535.0;
+            }
+        }
+        if lfo.depth != 0.0 && lfo.range != 0 {
+            let shape = if nx {
+                lfo_curve(lfo.curve, self.lfo_phase, self.lfo_random)
+            } else {
+                self.lfo_phase += lfo.speed * dt;
+                self.lfo_phase -= math::floorf(self.lfo_phase);
+                lfo_sine(self.lfo_phase)
+            };
+            let value = lfo.depth * shape * lfo.range as f32;
             match lfo.target {
                 LfoTarget::Pitch => self.lfo_step_mul = math::powf(2.0, value / 12.0),
                 LfoTarget::Volume => self.lfo_gain_mul = volume_ratio(value * 6.0),
@@ -597,5 +666,22 @@ mod tests {
         assert_eq!(lfo_sine(40.0 / 128.0), lfo_sine(24.0 / 128.0));
         assert_eq!(lfo_sine(80.0 / 128.0), -lfo_sine(16.0 / 128.0));
         assert_eq!(lfo_sine(127.0 / 128.0), -lfo_sine(1.0 / 128.0));
+    }
+
+    #[test]
+    fn switch_lfo_curves() {
+        for i in 0..=64 {
+            let p = i as f32 / 64.0;
+            let want = math::sinf(core::f32::consts::TAU * p);
+            assert!((lfo_curve(0, p, 0.0) - want).abs() < 1e-4, "{p}");
+        }
+        assert_eq!(lfo_curve(1, 0.125, 0.0), 0.5);
+        assert_eq!(lfo_curve(1, 0.5, 0.0), 0.0);
+        assert_eq!(lfo_curve(1, 0.875, 0.0), -0.5);
+        assert_eq!(lfo_curve(2, 0.3, 0.0), 0.3);
+        assert_eq!(lfo_curve(3, 0.49, 0.0), 0.0);
+        assert_eq!(lfo_curve(3, 0.5, 0.0), 1.0);
+        assert_eq!(lfo_curve(4, 0.7, 0.25), 0.25);
+        assert_eq!(lfo_curve(5, 0.7, 0.25), 0.0);
     }
 }

@@ -174,7 +174,7 @@ fn lfo_waits_for_its_delay() {
         speed: 10.0,
         target: LfoTarget::Volume,
         range: 1,
-        delay_ms: 0,
+        ..Lfo::default()
     };
     let plain = held(Lfo::default());
     let delayed = held(Lfo {

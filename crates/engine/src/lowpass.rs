@@ -37,9 +37,12 @@ pub fn pole(cutoff: u32, sample_rate: u32) -> f32 {
     pole_on(PlatformProfile::Ctr, cutoff, sample_rate)
 }
 
-/// Like [`pole`], for the mixer of `platform`; on Wii U the mixer runs at the design rate, so the cutoff is not moved.
+/// Like [`pole`], for the mixer of `platform`; only the 3DS moves the cutoff.
 pub fn pole_on(platform: PlatformProfile, cutoff: u32, sample_rate: u32) -> f32 {
-    let hz = f64::from(cutoff) * platform.mixer_rate() / DESIGN_RATE;
+    let hz = match platform {
+        PlatformProfile::Ctr => f64::from(cutoff) * platform.mixer_rate() / DESIGN_RATE,
+        PlatformProfile::Cafe | PlatformProfile::Nx => f64::from(cutoff),
+    };
     let c = math::cos(core::f64::consts::TAU * hz / f64::from(sample_rate));
     let k = 2.0 - c;
     (k - math::sqrt(k * k - 1.0)) as f32
@@ -125,12 +128,13 @@ mod tests {
     }
 
     #[test]
-    fn the_wii_u_cutoff_is_not_moved() {
-        let rate = 32000;
-        let b = f64::from(pole_on(PlatformProfile::Cafe, 1000, rate));
-        let w = core::f64::consts::TAU * 1000.0 / f64::from(rate);
-        let gain = (1.0 - b) * (1.0 - b) / (1.0 - 2.0 * b * math::cos(w) + b * b);
-        assert!((gain - 0.5).abs() < 1e-6, "{gain}");
+    fn the_wii_u_and_switch_cutoff_is_not_moved() {
+        for (platform, rate) in [(PlatformProfile::Cafe, 32000), (PlatformProfile::Nx, 48000)] {
+            let b = f64::from(pole_on(platform, 1000, rate));
+            let w = core::f64::consts::TAU * 1000.0 / f64::from(rate);
+            let gain = (1.0 - b) * (1.0 - b) / (1.0 - 2.0 * b * math::cos(w) + b * b);
+            assert!((gain - 0.5).abs() < 1e-6, "{platform:?} {gain}");
+        }
     }
 
     #[test]
