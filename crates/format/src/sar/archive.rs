@@ -399,6 +399,33 @@ mod tests {
     }
 
     #[test]
+    fn raw_settings_follow_the_byte_order() {
+        let mut s = sound(OptionParams::default());
+        s.detail = SoundDetail::Stream(vec![0x00, 0x03, 0xff, 0xff]);
+        assert_eq!(s.stream_track_mask(Endian::Big), Some(0x0003));
+        assert_eq!(s.stream_track_mask(Endian::Little), Some(0x0300));
+
+        let info = Info {
+            sounds: vec![],
+            sound_groups: vec![],
+            banks: vec![],
+            wave_archives: vec![],
+            groups: vec![],
+            players: vec![],
+            files: vec![],
+            archive_player: vec![0, 4, 0, 16, 0, 2, 0, 4, 0, 8, 0, 6, 0, 1, 0, 0, 0, 0, 0, 0],
+        };
+        let big = info.sound_counts_in(Endian::Big).unwrap();
+        assert_eq!(
+            (big.sequences, big.sequence_tracks, big.streams),
+            (4, 16, 2)
+        );
+        assert_eq!((big.stream_tracks, big.stream_channels), (4, 8));
+        assert_eq!((big.waves, big.wave_tracks), (6, 1));
+        assert_eq!(info.sound_counts().unwrap().sequences, 0x0400);
+    }
+
+    #[test]
     fn rejects_non_archives() {
         assert!(SoundArchive::from_bytes(b"CWAV\xff\xfe\x14\x00").is_err());
         assert!(SoundArchive::from_bytes(&[]).is_err());
