@@ -498,7 +498,7 @@ mod tests {
     #[test]
     fn unpadded_end_round_trips() {
         // Some Wii U groups end with an INFX block whose size, and the file size, leave out the padding.
-        let mut group = sample(Endian::Big, true, false);
+        let mut group = sample(Endian::Big, true, true);
         let padded = group.to_bytes().unwrap();
         group.unpadded_end = true;
         let bytes = group.to_bytes().unwrap();

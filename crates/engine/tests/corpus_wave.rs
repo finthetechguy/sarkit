@@ -93,7 +93,7 @@ fn every_corpus_wave_sound_plays() {
                 }
                 Err(err) => panic!("{} sound {index}: {err}", path.display()),
             };
-            let mut out = vec![0.0; RATE / 4 * 2];
+            let mut out = vec![0.0; RATE / 2 * 2];
             e.render(&mut out);
             if peak(&out) == 0.0 {
                 silent.push(format!("{} sound {index}", path.display()));

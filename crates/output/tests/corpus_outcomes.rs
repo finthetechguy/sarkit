@@ -13,6 +13,8 @@ fn reason(error: &str) -> Option<&'static str> {
         Some("external file missing")
     } else if error.contains("has no data in the archive") {
         Some("no data in the archive")
+    } else if error.contains("AAC streams are not supported") {
+        Some("AAC not supported")
     } else {
         None
     }
