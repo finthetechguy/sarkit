@@ -1,6 +1,6 @@
 # sarkit
 
-A toolkit for NintendoWare-format sound archives. It can read, play, convert and build a `.bcsar` sound archive found in 3DS software.
+A toolkit for NintendoWare-format sound archives. It can read, play, convert and build the `.bcsar` sound archives found in 3DS software and the `.bfsar` archives found in Wii U software.
 
 ## Features
 
@@ -10,7 +10,15 @@ A toolkit for NintendoWare-format sound archives. It can read, play, convert and
 - **Build** a new archive from a project file, **unpack** an archive into a project, or **patch** sounds of an existing archive.
 - **Embed (Library)** the playback engine in a Rust or C program. Engine core is `no_std`.
 
-_Wii U and Switch support is planned._
+## Supported consoles
+
+| Console | Files | Read and write | Play | Build, unpack and patch |
+|---|---|---|---|---|
+| 3DS | `.bcsar`, `.bcseq`, `.bcbnk`, `.bcwar`, `.bcwav`, `.bcstm` … | yes | yes, with the 3DS DSP's timing and filters | yes |
+| Wii U | `.bfsar`, `.bfseq`, `.bfbnk`, `.bfwar`, `.bfwav`, `.bfstm` … | yes | yes, with the Wii U mixer's timing and filters | yes, with `platform = "wiiu"` in the manifest |
+| Switch | `.bfsar` (little-endian) | recognised, but untested: no Switch files were checked | no | no |
+
+Wii U playback is picked from the archive, or set with `--platform`. AAC stream sounds, which a few Wii U archives name, are not played.
 
 ## Install
 
@@ -72,6 +80,7 @@ sarkit patch game.bcsar --replace BGM_TITLE=new_title.mid -o patched.bcsar
 - `build` reads a `project.toml` manifest of players, sounds, banks and groups. `--emit-ids` writes the sound IDs as a C header or Rust file. See [`examples/project`](examples/project) for a small project with every kind of sound.
 - `patch` gives new sources to some sounds or banks and keeps all IDs, names and other bytes as they were. It prints how much each group grows, since games load groups into fixed-size memory; `--strict-size` refuses any growth. A `patch.toml` file can list many changes at once, and `--add NAME@LIKE=FILE` adds a sound with the settings of an existing one.
 - `import-soundmaker` turns a SoundMaker `.cspj` project into a manifest.
+- The same commands work on Wii U `.bfsar` archives. `unpack` writes `platform = "wiiu"` into the manifest, and `build` then writes a Wii U archive.
 
 ## Library
 
@@ -112,7 +121,7 @@ engine.stop(handle, 500);
 
 ## Notes
 
-sarkit is not affiliated with or endorsed by Nintendo. Nintendo, NintendoWare and Nintendo 3DS are trademarks of Nintendo.
+sarkit is not affiliated with or endorsed by Nintendo. Nintendo, NintendoWare, Nintendo 3DS and Wii U are trademarks of Nintendo.
 
 ## Licence
 
