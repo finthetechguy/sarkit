@@ -196,7 +196,9 @@ mod tests {
     fn nx_waves_sit_on_0x40() {
         let war = WaveArchive::build(Flavor::Nx, vec![vec![1; 0x21], vec![2; 0x20]]);
         let bytes = war.to_bytes().unwrap();
-        assert_eq!(WaveArchive::from_bytes(&bytes).unwrap(), war);
+        let read = WaveArchive::from_bytes(&bytes).unwrap();
+        assert_eq!(read.waves, war.waves);
+        assert_eq!(read.to_bytes().unwrap(), bytes);
         let first = bytes.windows(0x21).position(|w| w == [1; 0x21]).unwrap();
         assert_eq!(first % 0x40, 0);
         assert_eq!((bytes.len() - 0x20) % 0x40, 0);
