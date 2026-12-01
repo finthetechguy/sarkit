@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use crate::common::{FileHeader, ItemId, Reference, SizedReference, block_body, type_id};
+use crate::common::{FileHeader, Flavor, ItemId, Reference, SizedReference, block_body, type_id};
 use crate::error::{Context, Error, ErrorKind, Result};
 use crate::reader::{Endian, Reader};
 use crate::writer::Writer;
@@ -11,7 +11,7 @@ use crate::writer::Writer;
 const FILE_ENTRY: u16 = 0x7900;
 /// Reference type of a dependency entry.
 const DEPENDENCY: u16 = 0x7901;
-/// Alignment of blocks and embedded files, from the start of the group.
+/// Alignment of blocks, from the start of the group.
 const ALIGN: usize = 0x20;
 
 /// A file the group loads.
@@ -69,7 +69,8 @@ impl Group {
             ));
         }
         let full_len = header.file_size as usize;
-        if bytes.len() > full_len || full_len - bytes.len() >= ALIGN {
+        let file_align = header.flavor().map_or(ALIGN, Flavor::file_align);
+        if bytes.len() > full_len || full_len - bytes.len() >= file_align {
             return Err(Error::new(
                 ErrorKind::Invalid("file size does not match"),
                 0,
@@ -149,7 +150,7 @@ impl Group {
             }
             None => None,
         };
-        let unpadded_end = header.file_size as usize % ALIGN != 0;
+        let unpadded_end = header.file_size as usize % file_align != 0;
         let group = Group {
             header,
             entries,
@@ -191,16 +192,22 @@ impl Group {
                 type_id::GROUP_INFX_BLOCK => self.write_infx(endian, pos)?,
                 _ => return Err(Error::new(ErrorKind::Invalid("unexpected block"), 0)),
             };
-            let size = match i + 1 == count && unpadded_end {
-                true => {
-                    // The block's own size field also counts only its content.
-                    let mut w = Writer::new(endian);
-                    w.u32(to_u32(block.content)?);
-                    block.bytes[4..8].copy_from_slice(w.as_slice());
-                    block.content
+            let size = match (i + 1 == count, unpadded_end) {
+                (false, _) => block.bytes.len(),
+                // The block's own size field also counts only its content.
+                (true, true) => block.content,
+                // The group ends on a file boundary, which is wider than a block boundary on Switch.
+                (true, false) => {
+                    let end = block.content + pad_to(pos + block.content, self.file_align());
+                    block.bytes.resize(end, 0);
+                    end
                 }
-                false => block.bytes.len(),
             };
+            if i + 1 == count {
+                let mut w = Writer::new(endian);
+                w.u32(to_u32(size)?);
+                block.bytes[4..8].copy_from_slice(w.as_slice());
+            }
             b.reference.offset = to_u32(pos)?;
             b.size = to_u32(size)?;
             pos += size;
@@ -229,12 +236,13 @@ impl Group {
             Reference::new(FILE_ENTRY, to_u32(4 + n * Reference::SIZE + i * 16)?).write(&mut w);
         }
         let files_body = start + self.info_len()? + 8;
+        let align = self.file_align();
         let mut pos = 0;
         for e in &self.entries {
             w.u32(e.file_id);
             match &e.data {
                 Some(d) => {
-                    pos += pad(files_body + pos);
+                    pos += pad_to(files_body + pos, align);
                     SizedReference::new(type_id::SAMPLE_DATA, to_u32(pos)?, to_u32(d.len())?)
                         .write(&mut w);
                     pos += d.len();
@@ -258,9 +266,10 @@ impl Group {
         let mut w = Writer::new(endian);
         w.bytes(b"FILE");
         let size = w.reserve_u32();
-        w.fill(pad(start + w.pos()), 0);
+        let align = self.file_align();
+        w.fill(pad_to(start + w.pos(), align), 0);
         for d in self.entries.iter().filter_map(|e| e.data.as_deref()) {
-            w.fill(pad(start + w.pos()), 0);
+            w.fill(pad_to(start + w.pos(), align), 0);
             w.bytes(d);
         }
         finish(w, size, start)
@@ -287,16 +296,21 @@ impl Group {
     pub fn file_offsets(&self) -> Result<Vec<(u32, usize)>> {
         let start = usize::from(self.header.header_size);
         let files_body = start + self.info_len()? + 8;
+        let align = self.file_align();
         let mut pos = 0;
         let mut out = Vec::new();
         for e in &self.entries {
             if let Some(d) = &e.data {
-                pos += pad(files_body + pos);
+                pos += pad_to(files_body + pos, align);
                 out.push((e.file_id, files_body + pos));
                 pos += d.len();
             }
         }
         Ok(out)
+    }
+
+    fn file_align(&self) -> usize {
+        self.header.flavor().map_or(ALIGN, Flavor::file_align)
     }
 
     /// The bytes of an embedded file, by archive file ID.
@@ -312,7 +326,7 @@ impl Group {
 /// Pads a block to the alignment and patches its size.
 fn finish(mut w: Writer, size: crate::writer::Slot, start: usize) -> Result<Block> {
     let content = w.pos();
-    w.fill(pad(start + content), 0);
+    w.fill(pad_to(start + content, ALIGN), 0);
     w.patch_offset(size, 0)?;
     Ok(Block {
         bytes: w.into_inner(),
@@ -320,8 +334,8 @@ fn finish(mut w: Writer, size: crate::writer::Slot, start: usize) -> Result<Bloc
     })
 }
 
-fn pad(pos: usize) -> usize {
-    pos.next_multiple_of(ALIGN) - pos
+fn pad_to(pos: usize, align: usize) -> usize {
+    pos.next_multiple_of(align) - pos
 }
 
 /// Reads the reference table at the start of a block body and returns the target of each entry.
@@ -511,6 +525,24 @@ mod tests {
         let back = Group::from_bytes(&bytes).unwrap();
         assert_eq!(back.dependencies, group.dependencies);
         assert_eq!(back.to_bytes().unwrap(), bytes);
+    }
+
+    #[test]
+    fn nx_files_and_end_sit_on_0x40() {
+        for trailing in [true, false] {
+            let mut group = sample(Endian::Little, true, trailing);
+            group.header.magic = *b"FGRP";
+            group.header.version = 0x0001_0000;
+            let bytes = group.to_bytes().unwrap();
+            let back = Group::from_bytes(&bytes).unwrap();
+            assert_eq!(back.to_bytes().unwrap(), bytes);
+            for (_, at) in back.file_offsets().unwrap() {
+                assert_eq!(at % 0x40, 0);
+            }
+            let file_size = u32::from_le_bytes(bytes[0x0c..0x10].try_into().unwrap()) as usize;
+            assert_eq!(file_size % 0x40, 0);
+            assert_eq!(bytes.len() == file_size, trailing);
+        }
     }
 
     #[test]

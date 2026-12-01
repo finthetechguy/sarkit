@@ -7,7 +7,7 @@ use crate::reader::Reader;
 use crate::sar::info::{FileInfo, FileLocation};
 use crate::writer::Writer;
 
-/// Alignment of each file in the archive, from the start of the archive.
+/// Alignment of each file in 3DS and Wii U archives, from the start of the archive.
 pub const FILE_ALIGN: usize = 0x20;
 
 /// Where a file's data sits in the FILE block.
@@ -24,7 +24,7 @@ pub struct FileSlot {
 /// The FILE block of a sound archive.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FileBlock {
-    /// Top-level file data, in file order; each chunk starts on a [`FILE_ALIGN`] boundary.
+    /// Top-level file data, in file order; each chunk starts on a file boundary.
     pub chunks: Vec<Vec<u8>>,
     /// Bytes after the last chunk, kept as read.
     pub tail: Vec<u8>,
@@ -36,9 +36,9 @@ pub struct FileBlock {
 const BLOCK_HEADER: usize = 8;
 
 /// Padding needed after `pos` to reach the next file boundary, given the block's file offset.
-fn pad_for(block_start: usize, pos: usize) -> usize {
+fn pad_for(block_start: usize, pos: usize, align: usize) -> usize {
     let abs = block_start + BLOCK_HEADER + pos;
-    abs.next_multiple_of(FILE_ALIGN) - abs
+    abs.next_multiple_of(align) - abs
 }
 
 impl FileBlock {
@@ -58,8 +58,13 @@ impl FileBlock {
         out
     }
 
-    /// Reads the block from a reader over exactly the block bytes.
+    /// Reads the block from a reader over exactly the block bytes, with files on [`FILE_ALIGN`] boundaries.
     pub fn read(block: &Reader<'_>, files: &[FileInfo]) -> Result<Self> {
+        Self::read_aligned(block, files, FILE_ALIGN)
+    }
+
+    /// Reads the block from a reader over exactly the block bytes, with files on `align` boundaries.
+    pub fn read_aligned(block: &Reader<'_>, files: &[FileInfo], align: usize) -> Result<Self> {
         let mut r = block.at(0)?;
         r.expect_magic(*b"FILE")?;
         let size = r.u32()? as usize;
@@ -98,7 +103,7 @@ impl FileBlock {
                 });
                 continue;
             }
-            let pad = pad_for(block.base(), end);
+            let pad = pad_for(block.base(), end, align);
             if off != end + pad || body.slice(end, pad)?.iter().any(|&b| b != 0) {
                 return Err(body.error_at(
                     off,
@@ -126,13 +131,19 @@ impl FileBlock {
             .get(slot.offset..slot.offset + slot.size)
     }
 
-    /// Offset of each chunk in the block body when the block starts at `block_start`.
+    /// Offset of each chunk in the block body when the block starts at `block_start`, with [`FILE_ALIGN`].
     pub fn layout(&self, block_start: usize) -> Vec<usize> {
+        self.layout_aligned(block_start, FILE_ALIGN)
+    }
+
+    /// Offset of each chunk in the block body when the block starts at `block_start`, with files on `align`
+    /// boundaries.
+    pub fn layout_aligned(&self, block_start: usize, align: usize) -> Vec<usize> {
         let mut pos = 0;
         self.chunks
             .iter()
             .map(|c| {
-                pos += pad_for(block_start, pos);
+                pos += pad_for(block_start, pos, align);
                 let at = pos;
                 pos += c.len();
                 at
@@ -140,13 +151,18 @@ impl FileBlock {
             .collect()
     }
 
-    /// Writes the block, starting at the writer's current position.
+    /// Writes the block, starting at the writer's current position, with [`FILE_ALIGN`].
     pub fn write(&self, w: &mut Writer) -> Result<()> {
+        self.write_aligned(w, FILE_ALIGN)
+    }
+
+    /// Writes the block, starting at the writer's current position, with files on `align` boundaries.
+    pub fn write_aligned(&self, w: &mut Writer, align: usize) -> Result<()> {
         let start = w.pos();
         w.bytes(b"FILE");
         let size = w.reserve_u32();
         let body = w.pos();
-        for (chunk, at) in self.chunks.iter().zip(self.layout(start)) {
+        for (chunk, at) in self.chunks.iter().zip(self.layout_aligned(start, align)) {
             w.pad_to(body + at, 0)?;
             w.bytes(chunk);
         }
@@ -209,6 +225,22 @@ mod tests {
                 size: 5
             })
         );
+    }
+
+    #[test]
+    fn wider_alignment() {
+        let block = FileBlock::from_files(vec![Some(vec![1; 5]), Some(vec![2; 3])]);
+        let mut w = Writer::new(Endian::Little);
+        w.fill(0x20, 0);
+        block.write_aligned(&mut w, 0x40).unwrap();
+        let bytes = w.into_inner();
+        assert_eq!(block.layout_aligned(0x20, 0x40), [0x18, 0x58]);
+        let r = Reader::new(&bytes, Endian::Little)
+            .sub(0x20, bytes.len() - 0x20)
+            .unwrap();
+        let files = [internal(0x18, 5), internal(0x58, 3)];
+        assert_eq!(FileBlock::read_aligned(&r, &files, 0x40).unwrap(), block);
+        assert!(FileBlock::read(&r, &files).is_err());
     }
 
     #[test]

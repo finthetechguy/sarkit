@@ -1,6 +1,6 @@
-//! Every Wii U (Cafe) file in the corpus parses and writes back byte-identical: archives, the files stored in
-//! them, the files embedded in their groups, the waves inside their wave archives, and loose streams, waves and
-//! sequences. Each has a header version that the format spec records.
+//! Every Wii U (Cafe) and Switch (Nx) file in the corpus parses and writes back byte-identical: archives, the files
+//! stored in them, the files embedded in their groups, the waves inside their wave archives, and loose streams, waves
+//! and sequences. Each has a header version that the format spec records.
 
 use sarkit_format::{
     Bank, Endian, FileHeader, FileKind, Flavor, Group, Reader, Result, Sequence, SoundArchive,
@@ -9,7 +9,7 @@ use sarkit_format::{
 use sarkit_testkit::{files_with_ext, require_corpus};
 
 /// The header versions recorded in the format spec; a new one means the spec table needs a new row.
-const KNOWN_VERSIONS: &[(FileKind, &[u32])] = &[
+const CAFE_VERSIONS: &[(FileKind, &[u32])] = &[
     (FileKind::SoundArchive, &[0x0002_0000, 0x0002_0200]),
     (FileKind::Sequence, &[0x0001_0000, 0x0002_0000]),
     (FileKind::Bank, &[0x0001_0000]),
@@ -20,18 +20,42 @@ const KNOWN_VERSIONS: &[(FileKind, &[u32])] = &[
     (FileKind::Stream, &[0x0003_0000]),
 ];
 
+/// The Switch header versions recorded in the format spec.
+const NX_VERSIONS: &[(FileKind, &[u32])] = &[
+    (FileKind::SoundArchive, &[0x0002_0500, 0x0002_0600]),
+    (FileKind::Sequence, &[0x0002_0000]),
+    (FileKind::Bank, &[0x0001_0000]),
+    (FileKind::WaveArchive, &[0x0001_0000]),
+    (FileKind::Wave, &[0x0001_0200]),
+    (FileKind::WaveSound, &[0x0001_0100]),
+    (FileKind::Group, &[0x0001_0000]),
+];
+
+fn known_versions(flavor: Flavor) -> &'static [(FileKind, &'static [u32])] {
+    match flavor {
+        Flavor::Nx => NX_VERSIONS,
+        _ => CAFE_VERSIONS,
+    }
+}
+
 /// Parses `data` as a file of `kind` and writes it back. Wave archives and groups also check each file they hold.
-fn round_trip(kind: FileKind, data: &[u8], what: &str, failures: &mut Vec<String>) -> usize {
+fn round_trip(
+    flavor: Flavor,
+    kind: FileKind,
+    data: &[u8],
+    what: &str,
+    failures: &mut Vec<String>,
+) -> usize {
     let mut checked = 1;
     let header = FileHeader::read(&mut Reader::new(data, Endian::Little));
     let header = match header {
-        Ok(h) if h.flavor() == Some(Flavor::Cafe) => h,
+        Ok(h) if h.flavor() == Some(flavor) => h,
         _ => {
-            failures.push(format!("{what}: not a Cafe file"));
+            failures.push(format!("{what}: not a {flavor:?} file"));
             return checked;
         }
     };
-    let known = KNOWN_VERSIONS
+    let known = known_versions(flavor)
         .iter()
         .find(|(k, _)| *k == kind)
         .is_some_and(|(_, v)| v.contains(&header.version));
@@ -52,7 +76,7 @@ fn round_trip(kind: FileKind, data: &[u8], what: &str, failures: &mut Vec<String
                 let Some(file) = &e.data else { continue };
                 let what = format!("{what} entry {}", e.file_id);
                 match kind_of(file) {
-                    Some(kind) => checked += round_trip(kind, file, &what, failures),
+                    Some(kind) => checked += round_trip(flavor, kind, file, &what, failures),
                     None => failures.push(format!("{what}: unknown magic")),
                 }
             }
@@ -62,8 +86,8 @@ fn round_trip(kind: FileKind, data: &[u8], what: &str, failures: &mut Vec<String
         FileKind::WaveArchive => WaveArchive::from_bytes(data).and_then(|f| {
             for (i, wave) in f.waves.iter().enumerate() {
                 if let Some(wave) = wave {
-                    checked +=
-                        round_trip(FileKind::Wave, wave, &format!("{what} wave {i}"), failures);
+                    let what = format!("{what} wave {i}");
+                    checked += round_trip(flavor, FileKind::Wave, wave, &what, failures);
                 }
             }
             f.to_bytes()
@@ -90,11 +114,17 @@ fn kind_of(data: &[u8]) -> Option<FileKind> {
     FileKind::from_magic(data.get(..4)?.try_into().ok()?)
 }
 
+fn flavor_of(data: &[u8]) -> Option<Flavor> {
+    FileHeader::read(&mut Reader::new(data, Endian::Little))
+        .ok()?
+        .flavor()
+}
+
 #[test]
-fn corpus_cafe_files_round_trip() {
+fn corpus_f_files_round_trip() {
     let dir = require_corpus!();
     let mut failures = Vec::new();
-    let mut checked = 0;
+    let mut checked = [(Flavor::Cafe, 0), (Flavor::Nx, 0)];
     for path in files_with_ext(&dir, &["bfsar", "bfstm", "bfwav", "bfseq"]) {
         let what = path
             .strip_prefix(&dir)
@@ -102,11 +132,15 @@ fn corpus_cafe_files_round_trip() {
             .display()
             .to_string();
         let data = std::fs::read(&path).unwrap();
-        let Some(kind) = kind_of(&data) else {
+        let (Some(kind), Some(flavor)) = (kind_of(&data), flavor_of(&data)) else {
             failures.push(format!("{what}: unknown magic"));
             continue;
         };
-        checked += round_trip(kind, &data, &what, &mut failures);
+        let Some((_, count)) = checked.iter_mut().find(|(f, _)| *f == flavor) else {
+            failures.push(format!("{what}: not an F file"));
+            continue;
+        };
+        *count += round_trip(flavor, kind, &data, &what, &mut failures);
         if kind != FileKind::SoundArchive {
             continue;
         }
@@ -119,12 +153,12 @@ fn corpus_cafe_files_round_trip() {
             };
             let what = format!("{what} file {id}");
             match kind_of(file) {
-                Some(kind) => checked += round_trip(kind, file, &what, &mut failures),
+                Some(kind) => *count += round_trip(flavor, kind, file, &what, &mut failures),
                 None => failures.push(format!("{what}: unknown magic")),
             }
         }
     }
-    eprintln!("{checked} Cafe files checked");
+    eprintln!("files checked: {checked:?}");
     assert!(
         failures.is_empty(),
         "{} failures:\n{}",
@@ -134,13 +168,14 @@ fn corpus_cafe_files_round_trip() {
 }
 
 #[test]
-fn corpus_cafe_names_and_settings_resolve() {
+fn corpus_f_names_and_settings_resolve() {
     let dir = require_corpus!();
     for path in files_with_ext(&dir, &["bfsar"]) {
         let what = path.display();
         let archive = SoundArchive::from_bytes(&std::fs::read(&path).unwrap())
             .unwrap_or_else(|e| panic!("{what}: {e}"));
-        assert_eq!(archive.header().flavor(), Some(Flavor::Cafe), "{what}");
+        let flavor = archive.header().flavor();
+        assert!(matches!(flavor, Some(Flavor::Cafe | Flavor::Nx)), "{what}");
         for (i, sound) in archive.info().sounds.iter().enumerate() {
             let name = archive.string(sound.options.string_id().unwrap()).unwrap();
             assert_eq!(
@@ -156,7 +191,7 @@ fn corpus_cafe_names_and_settings_resolve() {
             "{what}: {counts:?}"
         );
         for sound in &archive.info().sounds {
-            if let Some(mask) = sound.stream_track_mask(Endian::Big) {
+            if let Some(mask) = sound.stream_track_mask(archive.header().endian) {
                 assert!(
                     mask != 0 && mask < 256,
                     "{what}: stream track mask {mask:#x}"

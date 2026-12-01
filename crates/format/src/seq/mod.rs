@@ -65,9 +65,9 @@ impl Sequence {
                 0,
             ));
         }
-        // 3DS sequences are always 1.x. Wii U archives hold 1.0.0 and 2.0.0 sequences with the same blocks.
+        // 3DS sequences are always 1.x. Wii U and Switch archives also hold 2.0.0 sequences with the same blocks.
         let supported = match header.flavor() {
-            Some(Flavor::Cafe) => matches!(header.version_major(), Some(1 | 2)),
+            Some(Flavor::Cafe | Flavor::Nx) => matches!(header.version_major(), Some(1 | 2)),
             _ => header.version_major() == Some(1),
         };
         if !supported {
@@ -344,15 +344,17 @@ mod tests {
     }
 
     #[test]
-    fn cafe_accepts_version_2() {
-        let mut seq = sample(Flavor::Cafe);
-        seq.header.version = 0x0002_0000;
-        let bytes = seq.to_bytes().unwrap();
-        assert_eq!(
-            Sequence::from_bytes(&bytes).unwrap().to_bytes().unwrap(),
-            bytes
-        );
-        seq.header.version = 0x0003_0000;
-        assert!(Sequence::from_bytes(&seq.to_bytes().unwrap()).is_err());
+    fn cafe_and_nx_accept_version_2() {
+        for flavor in [Flavor::Cafe, Flavor::Nx] {
+            let mut seq = sample(flavor);
+            seq.header.version = 0x0002_0000;
+            let bytes = seq.to_bytes().unwrap();
+            assert_eq!(
+                Sequence::from_bytes(&bytes).unwrap().to_bytes().unwrap(),
+                bytes
+            );
+            seq.header.version = 0x0003_0000;
+            assert!(Sequence::from_bytes(&seq.to_bytes().unwrap()).is_err());
+        }
     }
 }

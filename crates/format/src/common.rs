@@ -54,6 +54,14 @@ impl Flavor {
         }
     }
 
+    /// Alignment of files stored in archives, wave archives and groups, from the start of the outer file.
+    pub fn file_align(self) -> usize {
+        match self {
+            Flavor::Ctr | Flavor::Cafe => 0x20,
+            Flavor::Nx => 0x40,
+        }
+    }
+
     /// Major, minor and revision numbers of a version stored by this family.
     pub fn version_parts(self, version: u32) -> (u8, u8, u8) {
         let b = version.to_be_bytes();
