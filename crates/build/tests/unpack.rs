@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sarkit_build::unpack::{LAYOUT, UnpackOptions, unpack};
+use sarkit_build::unpack::{UnpackOptions, layout_name, unpack};
 use sarkit_build::{Cache, Project, build};
 use sarkit_convert::{asm, bank_toml};
 use sarkit_format::SoundArchive;
@@ -43,7 +43,7 @@ fn unpack_and_check(bytes: &[u8], dir: &Path, external: Option<PathBuf>) -> Proj
     let items = ArchiveItems::from_archive(&SoundArchive::from_bytes(bytes).unwrap()).unwrap();
 
     // The layout keeps every table.
-    let layout = fs::read(dir.join(LAYOUT)).unwrap();
+    let layout = fs::read(dir.join(layout_name(items.flavor))).unwrap();
     let layout = ArchiveItems::from_archive(&SoundArchive::from_bytes(&layout).unwrap()).unwrap();
     assert_eq!(layout.sounds, items.sounds);
     assert_eq!(layout.sound_groups, items.sound_groups);
@@ -65,7 +65,7 @@ fn unpack_and_check(bytes: &[u8], dir: &Path, external: Option<PathBuf>) -> Proj
         let back = asm::assemble(&asm::decode_text(&text)).unwrap();
         let original = data(&items, items.sounds[i].item.file_id);
         assert!(
-            back.to_sequence().to_bytes().unwrap() == original,
+            back.to_sequence_for(items.flavor).to_bytes().unwrap() == original,
             "{}",
             s.name
         );
@@ -171,12 +171,46 @@ fn example_archive_unpacks() {
 }
 
 #[test]
+fn example_builds_for_wii_u() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project");
+    let mut project = Project::load(&example.join("project.toml")).unwrap();
+    project.archive.platform = sarkit_build::manifest::Platform::Cafe;
+    let built = build(&project, &example, &Cache::none()).unwrap();
+    let archive = SoundArchive::from_bytes(&built.archive).unwrap();
+    assert_eq!(archive.header().flavor(), Some(sarkit_format::Flavor::Cafe));
+    assert_eq!(archive.header().version, 0x0002_0000);
+    let items = ArchiveItems::from_archive(&archive).unwrap();
+    for (i, f) in items.files.iter().enumerate() {
+        if let ArchiveFile::Internal(d) | ArchiveFile::GroupOnly(d) = f {
+            assert_eq!((d[0], &d[4..6]), (b'F', &[0xfe, 0xff][..]), "file {i}");
+        }
+    }
+    let (path, stream) = &built.streams[0];
+    assert!(path.ends_with(".bfstm"), "{path}");
+    assert_eq!(&stream[..4], b"FSTM");
+
+    // Every sound plays, the stream included.
+    let mut options = sarkit_engine::render::RenderOptions::default();
+    options.seconds = 1.0;
+    for s in 0..archive.info().sounds.len() as u32 {
+        let mut files = sarkit_engine::MemorySource::new();
+        files.insert(path.clone(), stream.clone());
+        let played =
+            sarkit_engine::render::render_sound_with(&archive, s, &options, Some(Box::new(files)))
+                .unwrap();
+        let peak = played.samples.iter().fold(0f32, |m, x| m.max(x.abs()));
+        assert!(peak > 0.01, "sound {s}: peak {peak}");
+    }
+}
+
+#[test]
 fn corpus_archives_unpack() {
     let Some(root) = sarkit_testkit::corpus_dir() else {
         return;
     };
     let mut count = 0;
-    for path in sarkit_testkit::archives(&root) {
+    let wii_u = sarkit_testkit::files_with_ext(&root, &["bfsar"]);
+    for path in sarkit_testkit::archives(&root).chain(wii_u) {
         let bytes = fs::read(&path).unwrap();
         let dir = scratch("corpus");
         let project = unpack_and_check(&bytes, &dir, path.parent().map(Path::to_path_buf));
