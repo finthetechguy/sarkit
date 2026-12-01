@@ -20,7 +20,7 @@ use crate::render::RenderError;
 use crate::resample::Interpolation;
 use crate::seq::{DEFAULT_SEED, Sequencer, Stats, TrackMute, note_mask_from_track_mask};
 use crate::source::{FileSource, LoadError, external_path, load_file};
-use crate::stream::{FileStream, MemoryStream, StreamSource, StreamVoice};
+use crate::stream::{FileStream, MemoryStream, StreamError, StreamSource, StreamVoice};
 use crate::wave::WavePlayer;
 
 /// Default number of sounds that can play at once.
@@ -446,7 +446,17 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             SoundKind::Stream => {
                 let file_id = sound.file_id;
                 let default_mask = stream_track_mask(sound, archive.header().endian);
-                let own = external_path(archive, file_id).and_then(|path| {
+                let path = external_path(archive, file_id);
+                // Some Wii U archives name AAC files, which are not stream files.
+                let aac = path.as_deref().is_some_and(|p| {
+                    p.rsplit('.')
+                        .next()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("aac"))
+                });
+                if aac {
+                    return Err(RenderError::Stream(StreamError::Aac));
+                }
+                let own = path.and_then(|path| {
                     let files = self.files.0.as_deref_mut()?.open(&path)?;
                     Some(FileStream::open(files, path))
                 });

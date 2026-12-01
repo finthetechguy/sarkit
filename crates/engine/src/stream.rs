@@ -281,6 +281,8 @@ pub enum StreamError {
     UnknownCodec(u8),
     /// The block layout or channel table does not fit together.
     Invalid,
+    /// The stream is an AAC file, which sarkit does not decode.
+    Aac,
 }
 
 impl core::fmt::Display for StreamError {
@@ -288,6 +290,7 @@ impl core::fmt::Display for StreamError {
         match self {
             StreamError::UnknownCodec(c) => write!(f, "unknown stream encoding {c}"),
             StreamError::Invalid => f.write_str("stream block layout is invalid"),
+            StreamError::Aac => f.write_str("AAC streams are not supported"),
         }
     }
 }
