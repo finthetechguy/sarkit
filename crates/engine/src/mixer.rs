@@ -4,6 +4,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::bank::{Region, ResolvedBank};
+use crate::platform::PlatformProfile;
 use crate::resample::{Interpolation, Resampler};
 use crate::voice::{Controls, Note, Voice};
 
@@ -73,6 +74,7 @@ pub struct Mixer {
     /// Clock that orders voice starts and releases.
     serial: u64,
     allocation: Allocation,
+    platform: PlatformProfile,
 }
 
 impl Mixer {
@@ -90,7 +92,18 @@ impl Mixer {
             mixes: vec![SoundMix::default()],
             serial: 0,
             allocation: Allocation::default(),
+            platform: PlatformProfile::default(),
         }
+    }
+
+    /// Sets the console whose frame timing, envelopes and filters the voices follow; voices already sounding keep theirs.
+    pub fn set_platform(&mut self, platform: PlatformProfile) {
+        self.platform = platform;
+    }
+
+    /// The console the voices follow.
+    pub fn platform(&self) -> PlatformProfile {
+        self.platform
     }
 
     /// Sets how notes take voices when every voice is in use.
@@ -115,12 +128,9 @@ impl Mixer {
         self.owner = owner;
     }
 
-    /// Output position where sound frame `k` starts.
-    ///
-    /// A sound frame is one DSP frame of the console: 160 samples at 32728.5 Hz, about 4.889 ms.
+    /// Output position where sound frame `k` starts; a sound frame is one frame of the console's mixer.
     fn frame_start(&self, k: u64) -> u64 {
-        let k = u128::from(k);
-        (k * u128::from(self.sample_rate) * 320 / 65457) as u64
+        self.platform.frame_start(k, self.sample_rate)
     }
 
     /// Output frames left until the next sound frame starts.
@@ -230,7 +240,15 @@ impl Mixer {
         let Some(slot) = self.alloc(note.priority) else {
             return;
         };
-        let mut voice = Voice::new(note, region, index, wave, self.sample_rate, &mix);
+        let mut voice = Voice::new(
+            note,
+            region,
+            index,
+            wave,
+            self.sample_rate,
+            &mix,
+            self.platform,
+        );
         voice.owner = self.owner;
         voice.serial = self.tick_order();
         voice.priority_order = voice.serial;

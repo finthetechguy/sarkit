@@ -11,6 +11,7 @@ use crate::bank::{BankError, BankSelection, ResolvedBank, sequence_banks};
 use crate::engine::{Engine, EngineConfig, Handle, PlayOptions};
 use crate::master::{self, MasterMode};
 use crate::mixer::{Allocation, DEFAULT_MASTER_GAIN, Mixer};
+use crate::platform::PlatformProfile;
 use crate::quality::Quality;
 use crate::resample::Interpolation;
 use crate::seq::{DEFAULT_SEED, Stats};
@@ -45,6 +46,8 @@ pub struct RenderOptions {
     pub loops: Option<u32>,
     /// How notes take voices when every voice is in use.
     pub allocation: Allocation,
+    /// The console to follow, or `None` to pick it from the archive's file family.
+    pub platform: Option<PlatformProfile>,
 }
 
 impl Default for RenderOptions {
@@ -68,6 +71,7 @@ impl RenderOptions {
             banks: BankSelection::Primary,
             loops: None,
             allocation: Allocation::default(),
+            platform: None,
         }
     }
 
@@ -82,6 +86,7 @@ impl RenderOptions {
             seed: self.seed,
             banks: self.banks,
             allocation: self.allocation,
+            platform: self.platform,
             ..EngineConfig::default()
         }
     }
@@ -99,6 +104,7 @@ impl RenderOptions {
         mixer.set_master_gain(self.master_gain);
         mixer.set_interpolation(self.interpolation);
         mixer.set_allocation(self.allocation);
+        mixer.set_platform(self.platform.unwrap_or_default());
         mixer
     }
 }

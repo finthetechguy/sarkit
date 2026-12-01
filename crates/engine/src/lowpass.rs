@@ -1,6 +1,7 @@
 //! The per-voice one-pole low-pass filter set by the sequence's `lpf_cutoff` (`0xD8`).
 
 use crate::math;
+use crate::platform::PlatformProfile;
 
 /// Cutoffs in Hz, in 1/3-octave steps from 80 Hz.
 const CUTOFFS: [u32; 24] = [
@@ -11,10 +12,7 @@ const CUTOFFS: [u32; 24] = [
 /// The lowest value that moves the cutoff above 80 Hz.
 const FIRST_STEP: f32 = 0.135_614_38;
 
-/// The DSP's output rate.
-const DSP_RATE: f64 = 32_728.5;
-
-/// The rate the DSP's coefficients are worked out for.
+/// The rate the mixer's coefficients are worked out for.
 const DESIGN_RATE: f64 = 32_000.0;
 
 /// Cutoff in Hz for a filter value from 0 to 1, where 1 is fully open; `None` when the filter is off.
@@ -36,7 +34,12 @@ pub fn cutoff(value: f32) -> Option<u32> {
 ///
 /// The console works the pole out for 32000 Hz and runs it at the DSP's 32728.5 Hz, which moves the cutoff up by 2.3 %. The pole here keeps that real cutoff at any output rate.
 pub fn pole(cutoff: u32, sample_rate: u32) -> f32 {
-    let hz = f64::from(cutoff) * DSP_RATE / DESIGN_RATE;
+    pole_on(PlatformProfile::Ctr, cutoff, sample_rate)
+}
+
+/// Like [`pole`], for the mixer of `platform`; on Wii U the mixer runs at the design rate, so the cutoff is not moved.
+pub fn pole_on(platform: PlatformProfile, cutoff: u32, sample_rate: u32) -> f32 {
+    let hz = f64::from(cutoff) * platform.mixer_rate() / DESIGN_RATE;
     let c = math::cos(core::f64::consts::TAU * hz / f64::from(sample_rate));
     let k = 2.0 - c;
     (k - math::sqrt(k * k - 1.0)) as f32
@@ -49,9 +52,18 @@ pub struct Lowpass {
     rate: u32,
     pole: f32,
     y: f32,
+    platform: PlatformProfile,
 }
 
 impl Lowpass {
+    /// An open filter for the mixer of `platform`.
+    pub fn on(platform: PlatformProfile) -> Self {
+        Self {
+            platform,
+            ..Self::default()
+        }
+    }
+
     /// Sets the filter value, keeping the history so the output stays continuous.
     pub fn set(&mut self, value: f32) {
         let cutoff = cutoff(value);
@@ -65,7 +77,9 @@ impl Lowpass {
     pub fn prepare(&mut self, sample_rate: u32) {
         if self.rate != sample_rate {
             self.rate = sample_rate;
-            self.pole = self.cutoff.map_or(0.0, |f| pole(f, sample_rate));
+            self.pole = self
+                .cutoff
+                .map_or(0.0, |f| pole_on(self.platform, f, sample_rate));
         }
     }
 
@@ -103,9 +117,18 @@ mod tests {
     fn the_pole_halves_power_at_the_cutoff() {
         let rate = 48000;
         let b = f64::from(pole(1000, rate));
-        let hz = 1000.0 * DSP_RATE / DESIGN_RATE;
+        let hz = 1000.0 * PlatformProfile::Ctr.mixer_rate() / DESIGN_RATE;
         let w = core::f64::consts::TAU * hz / f64::from(rate);
         // |H|² of y = (1 − b)x + b·y₁ at the cutoff.
+        let gain = (1.0 - b) * (1.0 - b) / (1.0 - 2.0 * b * math::cos(w) + b * b);
+        assert!((gain - 0.5).abs() < 1e-6, "{gain}");
+    }
+
+    #[test]
+    fn the_wii_u_cutoff_is_not_moved() {
+        let rate = 32000;
+        let b = f64::from(pole_on(PlatformProfile::Cafe, 1000, rate));
+        let w = core::f64::consts::TAU * 1000.0 / f64::from(rate);
         let gain = (1.0 - b) * (1.0 - b) / (1.0 - 2.0 * b * math::cos(w) + b * b);
         assert!((gain - 0.5).abs() < 1e-6, "{gain}");
     }

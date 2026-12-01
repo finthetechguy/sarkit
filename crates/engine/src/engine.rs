@@ -14,6 +14,7 @@ use crate::bank::{BankSelection, ResolvedBank, sequence_banks};
 use crate::master::{Master, MasterMode};
 use crate::math;
 use crate::mixer::{Allocation, DEFAULT_MASTER_GAIN, Mixer, SoundMix};
+use crate::platform::PlatformProfile;
 use crate::quality::Quality;
 use crate::render::RenderError;
 use crate::resample::Interpolation;
@@ -25,11 +26,11 @@ use crate::wave::WavePlayer;
 /// Default number of sounds that can play at once.
 pub const DEFAULT_SOUNDS: usize = 16;
 
-/// Real length of one sound frame in milliseconds: 160 samples at the DSP's 32728.5 Hz.
-const FRAME_MS_REAL: f64 = 160_000.0 / 32_728.5;
-
-/// The most ticks one sequence plays in one sound frame.
+/// The most ticks one sequence plays in one 3DS sound frame.
 const MAX_TICKS_PER_FRAME: u32 = 768;
+
+/// A guard against a runaway tempo on Wii U, which has no limit of its own.
+const MAX_TICKS_PER_FRAME_CAFE: u32 = 1 << 20;
 
 /// Settings of an [`Engine`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,6 +54,8 @@ pub struct EngineConfig {
     pub banks: BankSelection,
     /// How notes take voices when every voice is in use.
     pub allocation: Allocation,
+    /// The console to follow, or `None` to pick it from the archive's file family.
+    pub platform: Option<PlatformProfile>,
 }
 
 impl Default for EngineConfig {
@@ -74,6 +77,7 @@ impl EngineConfig {
             seed: DEFAULT_SEED,
             banks: BankSelection::Primary,
             allocation: Allocation::default(),
+            platform: None,
         }
     }
 }
@@ -180,7 +184,7 @@ impl Settings {
     }
 }
 
-/// A volume ramp moved once per 5 ms frame.
+/// A volume ramp moved once per sound frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Fade {
     value: f32,
@@ -197,8 +201,8 @@ impl Fade {
         stop_at_end: false,
     };
 
-    fn to(&mut self, target: f32, ms: u32, stop_at_end: bool) {
-        let frames = (ms / 5).max(1);
+    fn to(&mut self, target: f32, ms: u32, stop_at_end: bool, frame_ms: u32) {
+        let frames = (ms / frame_ms).max(1);
         self.step = (target - self.value) / frames as f32;
         self.frames_left = frames;
         self.stop_at_end = stop_at_end;
@@ -234,11 +238,11 @@ struct Active {
 }
 
 impl Active {
-    fn new(body: Body, fade_in_ms: u32) -> Self {
+    fn new(body: Body, fade_in_ms: u32, frame_ms: u32) -> Self {
         let mut fade = Fade::NONE;
         if fade_in_ms > 0 {
             fade.value = 0.0;
-            fade.to(1.0, fade_in_ms, false);
+            fade.to(1.0, fade_in_ms, false, frame_ms);
         }
         Self {
             body,
@@ -317,6 +321,7 @@ struct Slot {
 pub struct Engine<A = SoundArchive> {
     archive: A,
     config: EngineConfig,
+    platform: PlatformProfile,
     mixer: Mixer,
     slots: Vec<Slot>,
     banks: Vec<(Vec<ItemId>, Arc<ResolvedBank>)>,
@@ -346,7 +351,11 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
     /// An engine for `archive` with nothing playing.
     pub fn new(archive: A, config: EngineConfig) -> Self {
         let sounds = config.sounds.clamp(1, 0xffff);
+        let platform = config
+            .platform
+            .unwrap_or_else(|| PlatformProfile::of(archive.borrow()));
         let mut mixer = Mixer::new(config.sample_rate, config.voices);
+        mixer.set_platform(platform);
         mixer.set_master_gain(config.master_gain);
         mixer.set_interpolation(config.interpolation);
         mixer.set_allocation(config.allocation);
@@ -361,6 +370,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         Self {
             archive,
             config,
+            platform,
             mixer,
             slots,
             banks: Vec::new(),
@@ -388,6 +398,15 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
     /// The settings the engine was made with.
     pub fn config(&self) -> &EngineConfig {
         &self.config
+    }
+
+    /// The console the engine follows.
+    pub fn platform(&self) -> PlatformProfile {
+        self.platform
+    }
+
+    fn frame_ms(&self) -> u32 {
+        self.platform.frame_ms() as u32
     }
 
     /// Starts sound `index` of the archive.
@@ -535,7 +554,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             self.admit(ticket)?;
         }
         let slot = self.free_slot().ok_or(RenderError::NoFreeSound)?;
-        let mut active = Active::new(body, options.fade_in_ms);
+        let mut active = Active::new(body, options.fade_in_ms, self.frame_ms());
         if let Some((t, settings)) = entry {
             let order = self.tick();
             active.settings = settings;
@@ -751,8 +770,9 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             return;
         }
         let order = self.tick();
+        let frame_ms = self.frame_ms();
         self.update(h, |a| {
-            a.fade.to(0.0, fade_ms, true);
+            a.fade.to(0.0, fade_ms, true, frame_ms);
             // A fading sound goes to priority 0 on its player, though not among the sounds of its kind.
             if let Some(ad) = a.admission.as_mut() {
                 ad.priority = 0;
@@ -782,7 +802,8 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
 
     /// Fades the sound of `h` to full volume over `ms` milliseconds.
     pub fn fade_in(&mut self, h: Handle, ms: u32) {
-        self.update(h, |a| a.fade.to(1.0, ms, false));
+        let frame_ms = self.frame_ms();
+        self.update(h, |a| a.fade.to(1.0, ms, false, frame_ms));
     }
 
     /// Fades the sound of `h` out over `ms` milliseconds, then stops it.
@@ -968,15 +989,22 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                 }
                 Body::Seq(seq) => {
                     // Ticks per millisecond; a tempo of 0 stops the sequence.
-                    let rate = f64::from(seq.tempo().clamp(0, 1023))
-                        * f64::from(seq.timebase())
-                        * a.tempo_ratio
-                        / 60_000.0;
-                    if rate > 0.0 {
-                        let per_tick = 1.0 / rate;
+                    let ratio = a.tempo_ratio;
+                    let rate = |seq: &Seq| {
+                        f64::from(seq.tempo().clamp(0, 1023)) * f64::from(seq.timebase()) * ratio
+                            / 60_000.0
+                    };
+                    let frame_ms = self.platform.frame_ms_real();
+                    // On Wii U the tick length is worked out again after each tick, with no 768-tick limit.
+                    let (recompute, cap) = match self.platform {
+                        PlatformProfile::Ctr => (false, MAX_TICKS_PER_FRAME),
+                        PlatformProfile::Cafe => (true, MAX_TICKS_PER_FRAME_CAFE),
+                    };
+                    let mut per_tick = 1.0 / rate(seq);
+                    if per_tick.is_finite() {
                         let mut due = a.tick_phase * per_tick;
                         let mut ticks = 0;
-                        while due < FRAME_MS_REAL && ticks < MAX_TICKS_PER_FRAME {
+                        while due < frame_ms && ticks < cap {
                             if a.started {
                                 if !a.last_any && self.mixer.owner_voices(i) == 0 {
                                     a.idle += 1;
@@ -994,10 +1022,20 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
                             self.globals = *seq.globals();
                             a.started = true;
                             self.peak_voices = self.peak_voices.max(self.mixer.active_voices());
+                            if recompute {
+                                per_tick = 1.0 / rate(seq);
+                                if !per_tick.is_finite() {
+                                    break;
+                                }
+                            }
                             due += per_tick;
                             ticks += 1;
                         }
-                        a.tick_phase = ((due - FRAME_MS_REAL) / per_tick).max(0.0);
+                        a.tick_phase = if per_tick.is_finite() {
+                            ((due - frame_ms) / per_tick).max(0.0)
+                        } else {
+                            0.0
+                        };
                     }
                 }
             }

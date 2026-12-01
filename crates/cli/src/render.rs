@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use sarkit_convert::wav::{self, WavFormat};
 use sarkit_engine::bank::BankSelection;
 use sarkit_engine::render::{self, RenderOptions};
-use sarkit_engine::{Allocation, Interpolation, MasterMode, Quality};
+use sarkit_engine::{Allocation, Interpolation, MasterMode, PlatformProfile, Quality};
 use sarkit_format::SoundArchive;
 
 /// Engine settings shared by `render`, `testnote` and `play`.
@@ -32,6 +32,19 @@ pub(crate) struct Engine {
     /// Which voice gives way when every voice is in use.
     #[arg(long, value_enum, default_value_t = Steal::Priority)]
     steal: Steal,
+    /// Console whose timing, filters and voice count to follow.
+    #[arg(long, value_enum, default_value_t = Platform::Auto)]
+    platform: Platform,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub(crate) enum Platform {
+    /// From the archive: Wii U for `.bfsar`, 3DS otherwise.
+    Auto,
+    /// 3DS.
+    Ctr,
+    /// Wii U.
+    Cafe,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -68,7 +81,7 @@ pub(crate) struct Output {
 pub(crate) enum QualityArg {
     /// Windowed sinc, look-ahead limiter and 64 voices.
     High,
-    /// The DSP's interpolation, hard clamp and 24 voices, like the hardware.
+    /// The console's interpolation, hard clamp and voice count (24 on 3DS, 96 on Wii U), like the hardware.
     Hardware,
 }
 
@@ -166,13 +179,20 @@ impl std::str::FromStr for Seed {
 }
 
 impl Engine {
-    pub(crate) fn options(&self) -> RenderOptions {
-        let mut options = RenderOptions::with_quality(match self.quality {
+    pub(crate) fn options(&self, archive: &SoundArchive) -> RenderOptions {
+        let quality = match self.quality {
             QualityArg::High => Quality::High,
             QualityArg::Hardware => Quality::Hardware,
-        });
+        };
+        let mut options = RenderOptions::with_quality(quality);
+        let platform = match self.platform {
+            Platform::Auto => PlatformProfile::of(archive),
+            Platform::Ctr => PlatformProfile::Ctr,
+            Platform::Cafe => PlatformProfile::Cafe,
+        };
+        options.platform = Some(platform);
         options.master_gain = self.gain;
-        options.voices = self.voices.unwrap_or(options.voices);
+        options.voices = self.voices.unwrap_or(quality.voices_on(platform));
         options.interpolation = match self.interp {
             Some(Interp::Sinc) => Interpolation::Sinc,
             Some(Interp::Linear) => Interpolation::Linear,
@@ -194,8 +214,8 @@ impl Engine {
 }
 
 impl Output {
-    fn options(&self) -> RenderOptions {
-        let mut options = self.engine.options();
+    fn options(&self, archive: &SoundArchive) -> RenderOptions {
+        let mut options = self.engine.options(archive);
         options.seconds = self.secs;
         options.master = match self.limiter {
             Some(Limiter::Limit) => MasterMode::Limit,
@@ -260,7 +280,7 @@ pub(crate) fn run(
     seed: Option<Seed>,
 ) -> Result<String, String> {
     let index = sound_index(archive, sound)?;
-    let mut options = output.options();
+    let mut options = output.options(archive);
     options.note_mask = tracks.mask()?;
     if let Some(Seed(s)) = seed {
         options.seed = s;
@@ -313,7 +333,7 @@ pub(crate) fn test_note(
     output: &Output,
 ) -> Result<String, String> {
     let index = sequence_index(archive, sound)?;
-    let options = output.options();
+    let options = output.options(archive);
     let bank = render::sound_bank(archive, index, options.banks).map_err(|e| e.to_string())?;
     let samples = render::render_test_note(&bank, program, key, &options)
         .ok_or_else(|| format!("program {program} has no region for key {key}"))?;

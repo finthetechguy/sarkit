@@ -2,6 +2,7 @@
 
 use crate::master::MasterMode;
 use crate::mixer::DEFAULT_VOICES;
+use crate::platform::PlatformProfile;
 use crate::resample::Interpolation;
 
 /// Voices the 3DS DSP mixes at once.
@@ -35,11 +36,16 @@ impl Quality {
         }
     }
 
-    /// Size of the voice pool.
+    /// Size of the voice pool, with the 3DS voice count for [`Quality::Hardware`].
     pub fn voices(self) -> usize {
+        self.voices_on(PlatformProfile::Ctr)
+    }
+
+    /// Size of the voice pool, with the voice count of `platform` for [`Quality::Hardware`].
+    pub fn voices_on(self, platform: PlatformProfile) -> usize {
         match self {
             Self::High => DEFAULT_VOICES,
-            Self::Hardware => HARDWARE_VOICES,
+            Self::Hardware => platform.hardware_voices(),
         }
     }
 }

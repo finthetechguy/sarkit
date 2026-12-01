@@ -20,7 +20,7 @@ pub(crate) fn run(
     seed: Option<Seed>,
 ) -> Result<String, String> {
     let index = sound_index(archive, sound)?;
-    let mut options = engine.options();
+    let mut options = engine.options(archive);
     options.note_mask = tracks.mask()?;
     if let Some(Seed(s)) = seed {
         options.seed = s;

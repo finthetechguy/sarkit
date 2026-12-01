@@ -1,4 +1,4 @@
-//! The ADSR envelope, kept in tenths of a decibel from the floor of −904 up to 0 and stepped once per 5 ms frame.
+//! The ADSR envelope, kept in tenths of a decibel from the floor of −904 up to 0 and stepped once per sound frame.
 
 /// Envelope floor and starting value, in tenths of a decibel.
 pub const FLOOR: f32 = -904.0;
@@ -6,7 +6,7 @@ pub const FLOOR: f32 = -904.0;
 /// Level in decibels at or below which the gain is exactly 0.
 pub const SILENCE_DB: f32 = -90.4;
 
-/// Length of one envelope frame in milliseconds.
+/// Length of one 3DS envelope frame in milliseconds.
 pub const FRAME_MS: i64 = 5;
 
 pub use crate::tables::{ATTACK_COEFFICIENTS, SUSTAIN_LEVELS, VOLUME_RATIOS};
@@ -55,15 +55,29 @@ pub struct EnvelopeParams {
 }
 
 impl EnvelopeParams {
-    /// Converts raw 0–127 parameters; values above 127 are clamped.
+    /// Converts raw 0–127 parameters for 5 ms frames; values above 127 are clamped.
     pub fn new(attack: u8, decay: u8, sustain: u8, release: u8, hold: u8) -> Self {
+        Self::with_frame(attack, decay, sustain, release, hold, FRAME_MS)
+    }
+
+    /// Like [`EnvelopeParams::new`], for frames of `frame_ms` milliseconds.
+    pub fn with_frame(
+        attack: u8,
+        decay: u8,
+        sustain: u8,
+        release: u8,
+        hold: u8,
+        frame_ms: i64,
+    ) -> Self {
         let [a, d, s, r, h] = [attack, decay, sustain, release, hold].map(|p| p.min(127));
         let coef = ATTACK_COEFFICIENTS[usize::from(a)];
         let hold = i64::from(h) + 1;
+        // The attack multiplies by its coefficient once per millisecond.
+        let attack_mul = (0..frame_ms).fold(1.0, |m, _| m * coef);
         Self {
-            attack_mul: coef * coef * coef * coef * coef,
-            decay_per_frame: rate(d) * 5.0,
-            release_per_frame: rate(r) * 5.0,
+            attack_mul,
+            decay_per_frame: rate(d) * frame_ms as f32,
+            release_per_frame: rate(r) * frame_ms as f32,
             sustain: f32::from(SUSTAIN_LEVELS[usize::from(s)]),
             hold_ms: hold * hold / 4,
         }
@@ -92,16 +106,23 @@ pub struct Envelope {
     phase: Phase,
     value: f32,
     hold_left: i64,
+    frame_ms: i64,
 }
 
 impl Envelope {
-    /// An envelope at the floor, about to start its attack.
+    /// An envelope at the floor, about to start its attack, stepped in 5 ms frames.
     pub fn new(params: EnvelopeParams) -> Self {
+        Self::with_frame(params, FRAME_MS)
+    }
+
+    /// Like [`Envelope::new`], stepped in frames of `frame_ms` milliseconds, which `params` must be made for.
+    pub fn with_frame(params: EnvelopeParams, frame_ms: i64) -> Self {
         Self {
             params,
             phase: Phase::Attack,
             value: FLOOR,
             hold_left: params.hold_ms,
+            frame_ms,
         }
     }
 
@@ -127,11 +148,12 @@ impl Envelope {
 
     /// Starts the release from the current level at release rate `release` instead of the note's own.
     pub fn release_at(&mut self, release: u8) {
-        self.params.release_per_frame = EnvelopeParams::new(0, 0, 0, release, 0).release_per_frame;
+        let params = EnvelopeParams::with_frame(0, 0, 0, release, 0, self.frame_ms);
+        self.params.release_per_frame = params.release_per_frame;
         self.release();
     }
 
-    /// Advances one 5 ms frame; returns false, without advancing, once the release is below the floor.
+    /// Advances one frame; returns false, without advancing, once the release is below the floor.
     ///
     /// The check comes before the step, so the frame that takes the release below the floor still plays, fading to
     /// silence, and the voice ends on the frame after.
@@ -154,7 +176,7 @@ impl Envelope {
                 }
             }
             Phase::Hold => {
-                self.hold_left -= FRAME_MS;
+                self.hold_left -= self.frame_ms;
                 if self.hold_left <= 0 {
                     self.phase = Phase::Decay;
                 }
@@ -262,6 +284,31 @@ mod tests {
         assert_eq!(volume_ratio(-3.05), VOLUME_RATIOS[904 - 30]);
         assert_eq!(volume_ratio(-1000.0), 0.0);
         assert_eq!(volume_ratio(f32::NAN), 1.0);
+    }
+
+    #[test]
+    fn wii_u_frames_count_3_ms() {
+        let params = |a, r, h| EnvelopeParams::with_frame(a, 127, 127, r, h, 3);
+        let coef = ATTACK_COEFFICIENTS[100];
+        assert_eq!(params(100, 127, 0).attack_mul, coef * coef * coef);
+        // Release 124 falls 18 per frame, so it is below -904 after 51 frames and ends on the next.
+        let mut env = Envelope::with_frame(params(127, 124, 0), 3);
+        env.step();
+        env.release();
+        let mut frames = 1;
+        while env.step() {
+            frames += 1;
+        }
+        assert_eq!(frames, 52);
+        // Hold 9 lasts 25 ms, which is 9 frames of 3 ms.
+        let mut env = Envelope::with_frame(params(127, 127, 9), 3);
+        env.step();
+        let mut held = 0;
+        while env.phase() == Phase::Hold {
+            env.step();
+            held += 1;
+        }
+        assert_eq!(held, 9);
     }
 
     #[test]

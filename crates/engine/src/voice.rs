@@ -2,10 +2,11 @@
 
 use crate::bank::{DecodedWave, Region};
 use crate::biquad::Biquad;
-use crate::envelope::{Envelope, EnvelopeParams, FRAME_MS, Phase, db_to_linear, volume_ratio};
+use crate::envelope::{Envelope, EnvelopeParams, Phase, db_to_linear, volume_ratio};
 use crate::lowpass::Lowpass;
 use crate::math;
 use crate::mixer::SoundMix;
+use crate::platform::PlatformProfile;
 use crate::resample::{Interpolation, Resampler};
 use crate::tables::LFO_QUARTER_SINE;
 
@@ -93,7 +94,7 @@ pub struct Portamento {
     pub start: f32,
     /// Length in steps, where 0 means no glide.
     pub frames: i32,
-    /// The steps are sequence ticks, counted by [`crate::Mixer::tick_gates`], instead of 5 ms frames.
+    /// The steps are sequence ticks, counted by [`crate::Mixer::tick_gates`], instead of 5 ms steps.
     pub by_tick: bool,
 }
 
@@ -227,8 +228,13 @@ pub struct Voice {
     lowpass: Lowpass,
     porta: Portamento,
     porta_elapsed: i32,
+    /// How far a timed glide moves each frame.
+    porta_inc: i32,
     /// The region asks the DSP for linear interpolation instead of its filter.
     linear: bool,
+    platform: PlatformProfile,
+    /// Mixer speed that picks the DSP filter, once it is fixed at the voice's start.
+    dsp_speed: Option<f64>,
     pub(crate) controls: Controls,
 }
 
@@ -291,16 +297,19 @@ impl Voice {
         wave: &DecodedWave,
         sample_rate: u32,
         mix: &SoundMix,
+        platform: PlatformProfile,
     ) -> Self {
         let base_note = i32::from(region.base_note);
         let e = region.envelope;
         let o = note.envelope;
-        let params = EnvelopeParams::new(
+        let frame_ms = platform.frame_ms();
+        let params = EnvelopeParams::with_frame(
             o.attack.unwrap_or(e.attack),
             o.decay.unwrap_or(e.decay),
             o.sustain.unwrap_or(e.sustain),
             o.release.unwrap_or(e.release),
             o.hold.unwrap_or(e.hold),
+            frame_ms,
         );
         let mut voice = Self {
             wave: wave_index,
@@ -321,7 +330,7 @@ impl Voice {
             key_group: region.key_group,
             pan_curve: mix.pan_curve,
             ignore_note_off: region.ignore_note_off,
-            env: Envelope::new(params),
+            env: Envelope::with_frame(params, frame_ms),
             wave_rate: wave.sample_rate,
             base_note,
             pos: 0.0,
@@ -350,10 +359,14 @@ impl Voice {
             lfo_step_mul: 1.0,
             lfo_gain_mul: 1.0,
             filter: Biquad::new(note.controls.filter_kind, note.controls.filter_value),
-            lowpass: Lowpass::default(),
+            lowpass: Lowpass::on(platform),
             porta: Portamento::default(),
             porta_elapsed: 0,
-            linear: region.interpolation == 1,
+            porta_inc: 1,
+            // The Wii U library always picks one of the mixer's filters.
+            linear: platform == PlatformProfile::Ctr && region.interpolation == 1,
+            platform,
+            dsp_speed: None,
             controls: note.controls,
         };
         voice.set_portamento(note.portamento);
@@ -391,6 +404,12 @@ impl Voice {
             Portamento::default()
         };
         self.porta_elapsed = 0;
+        self.porta_inc = 1;
+        if self.platform == PlatformProfile::Cafe && !self.porta.by_tick {
+            // Each step is 5 ms, counted in milliseconds a frame at a time.
+            self.porta.frames = self.porta.frames.saturating_mul(5);
+            self.porta_inc = self.platform.frame_ms() as i32;
+        }
     }
 
     /// Applies live track controls and the sound's mix.
@@ -406,12 +425,12 @@ impl Voice {
         self.lowpass.set(c.lowpass);
     }
 
-    /// Advances the LFO and the glide by one frame, which counts as 5 ms whatever its real length.
+    /// Advances the LFO and the glide by one frame, which counts as the platform's frame length whatever its real length.
     fn modulate(&mut self) {
         self.lfo_step_mul = 1.0;
         self.lfo_gain_mul = 1.0;
         let lfo = self.lfo;
-        let mut dt = FRAME_MS as f32 / 1000.0;
+        let mut dt = self.platform.frame_ms() as f32 / 1000.0;
         let delay = lfo.delay_ms as f32 / 1000.0;
         if self.lfo_waited < delay {
             // The delay counts from the note's start; what is left of the frame after it moves the LFO.
@@ -448,7 +467,7 @@ impl Voice {
                 let offset = self.porta.start * left / self.porta.frames as f32;
                 self.lfo_step_mul *= math::powf(2.0, offset / 12.0);
                 if !self.porta.by_tick {
-                    self.porta_elapsed += 1;
+                    self.porta_elapsed = self.porta_elapsed.saturating_add(self.porta_inc);
                 }
             } else {
                 self.porta.frames = 0;
@@ -526,11 +545,20 @@ impl Voice {
                     self.gain_step[k] = (env * amp - self.cur_gain[k]) / left as f32;
                 }
                 self.frame_left = left;
+                if self.platform == PlatformProfile::Cafe && self.dsp_speed.is_none() {
+                    let step = self.step * f64::from(self.lfo_step_mul);
+                    self.dsp_speed =
+                        Some(step * f64::from(sample_rate) / self.platform.mixer_rate());
+                }
             }
             let idx = self.pos as usize;
             let frac = (self.pos - idx as f64) as f32;
             let step = self.step * f64::from(self.lfo_step_mul);
-            let sample = resampler.read(mode, wave, idx, frac, step, self.looped);
+            let speed = match (mode, self.dsp_speed) {
+                (Interpolation::Hardware, Some(fixed)) => fixed,
+                _ => step,
+            };
+            let sample = resampler.read(mode, wave, idx, frac, speed, self.looped);
             let v = self.lowpass.process(self.filter.process(sample));
             frame[0] += v * self.cur_gain[0];
             frame[1] += v * self.cur_gain[1];

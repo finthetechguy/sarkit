@@ -43,6 +43,7 @@ pub mod lowpass;
 pub mod master;
 mod math;
 pub mod mixer;
+pub mod platform;
 pub mod quality;
 pub mod render;
 pub mod resample;
@@ -57,6 +58,7 @@ pub use bank::{BankSelection, DecodedWave, Program, Region, ResolvedBank};
 pub use engine::{Engine, EngineConfig, Handle, PlayOptions, SoundState};
 pub use master::MasterMode;
 pub use mixer::{Allocation, Mixer};
+pub use platform::PlatformProfile;
 pub use quality::Quality;
 pub use render::{
     Live, RenderError, RenderOptions, Rendered, live_sound, render_sound, render_test_note,
