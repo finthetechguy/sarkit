@@ -48,7 +48,7 @@ enum Cmd {
     },
     /// Write each file stored in an archive to its own file, named after the item that uses it.
     Extract {
-        /// The `.bcsar` file.
+        /// The `.bcsar` or `.bfsar` file.
         archive: PathBuf,
         /// Folder to write into; created if needed.
         #[arg(short, long)]
@@ -62,9 +62,9 @@ enum Cmd {
     /// Given a `.bcseq` file, or `--whole`, it prints the whole sequence file instead, which `asm`
     /// turns back into the same bytes.
     Disasm {
-        /// The `.bcsar` or `.bcseq` file.
+        /// The `.bcsar`, `.bfsar`, `.bcseq` or `.bfseq` file.
         archive: PathBuf,
-        /// Name of a sequence sound, needed for a `.bcsar` file.
+        /// Name of a sequence sound, needed for an archive.
         sound: Option<String>,
         /// Start at this offset into the sequence data instead, such as `0x1a0`.
         #[arg(long, value_parser = parse_offset, conflicts_with = "whole")]
@@ -100,7 +100,7 @@ enum Cmd {
     Build {
         /// The project manifest.
         manifest: PathBuf,
-        /// `.bcsar` file to write.
+        /// `.bcsar` or `.bfsar` file to write.
         #[arg(short, long)]
         out: PathBuf,
         #[command(flatten)]
@@ -111,7 +111,7 @@ enum Cmd {
     /// Sequences are written as text MML, banks as bank TOML, and waves and streams as WAV files
     /// next to the original files. Each sequence sound is also written as MIDI and a SoundFont.
     Unpack {
-        /// The `.bcsar` file. Stream files are looked for next to it.
+        /// The `.bcsar` or `.bfsar` file. Stream files are looked for next to it.
         archive: PathBuf,
         /// Folder to write the project into; created if needed.
         #[arg(short, long)]
@@ -134,11 +134,11 @@ enum Cmd {
     ///
     /// Item IDs and names stay the same. New stream files are written next to the new archive.
     Patch {
-        /// The `.bcsar` file.
+        /// The `.bcsar` or `.bfsar` file.
         archive: PathBuf,
         /// A `patch.toml` file listing replacements and new sounds; its paths count from its folder.
         patch_file: Option<PathBuf>,
-        /// `.bcsar` file to write.
+        /// `.bcsar` or `.bfsar` file to write.
         #[arg(short, long)]
         out: PathBuf,
         #[command(flatten)]
@@ -168,7 +168,7 @@ enum Cmd {
     },
     /// Render a sequence, stream or wave sound to a WAV file.
     Render {
-        /// The `.bcsar` file.
+        /// The `.bcsar` or `.bfsar` file.
         archive: PathBuf,
         /// Name of the sound.
         sound: String,
@@ -182,7 +182,7 @@ enum Cmd {
     },
     /// Export a sequence sound as MIDI, and its banks as a matching SoundFont.
     Export {
-        /// The `.bcsar` file.
+        /// The `.bcsar` or `.bfsar` file.
         archive: PathBuf,
         /// Name of a sequence sound.
         sound: String,
@@ -191,7 +191,7 @@ enum Cmd {
     },
     /// Play a sequence, stream or wave sound on the default audio device until it ends or Ctrl-C is pressed.
     Play {
-        /// The `.bcsar` file.
+        /// The `.bcsar` or `.bfsar` file.
         archive: PathBuf,
         /// Name of the sound.
         sound: String,
@@ -205,7 +205,7 @@ enum Cmd {
     },
     /// Render one held note from the banks of a sequence sound, at velocity 110.
     Testnote {
-        /// The `.bcsar` file.
+        /// The `.bcsar` or `.bfsar` file.
         archive: PathBuf,
         /// Name of the sequence sound whose banks to use.
         sound: String,
@@ -273,7 +273,7 @@ fn parse_offset(s: &str) -> Result<u32, String> {
 
 #[derive(Debug, clap::Args)]
 struct Target {
-    /// The `.bcsar` file.
+    /// The `.bcsar` or `.bfsar` file.
     archive: PathBuf,
     /// Print JSON instead of text.
     #[arg(long)]

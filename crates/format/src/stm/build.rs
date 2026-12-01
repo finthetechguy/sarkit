@@ -248,6 +248,10 @@ impl Stream {
             .flat_map(|k| histories.iter().map(move |h| h[k]))
             .collect();
 
+        let (major, minor, _) = spec.flavor.version_parts(spec.version);
+        let has_region = (major, minor) >= (2, 2);
+        // Only 3DS streams store the original loop points.
+        let has_original_loop = spec.flavor == Flavor::Ctr && (major, minor) >= (2, 3);
         Ok(Stream {
             header: header(
                 spec.flavor,
@@ -276,7 +280,7 @@ impl Stream {
                 seek_size: 4,
                 seek_interval: bsm,
                 sample_offset: SAMPLE_OFFSET as u32,
-                region: (spec.version >= VERSION).then_some(RegionInfo {
+                region: has_region.then_some(RegionInfo {
                     size: 0x100,
                     reserved: 0,
                     reference: Reference {
@@ -285,7 +289,7 @@ impl Stream {
                         offset: u32::MAX,
                     },
                 }),
-                original_loop: (spec.version >= VERSION_ORIGINAL_LOOP).then(|| {
+                original_loop: has_original_loop.then(|| {
                     spec.original_loop
                         .or(spec.loop_points)
                         .unwrap_or((0, len as u32))

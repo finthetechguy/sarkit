@@ -8,11 +8,12 @@ use sarkit_format::common::{ItemId, OptionParams, item_type};
 use sarkit_format::sar::info::{SoundDetail, SoundInfo, option_bit};
 use sarkit_format::sar::{ArchiveFile, ArchiveItems};
 use sarkit_format::wav::WaveSpec;
-use sarkit_format::{SoundArchive, Wave, WaveArchive};
+use sarkit_format::{Flavor, SoundArchive, Wave, WaveArchive};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::{Cache, fnv};
 use crate::compile::{BuildError, Built, build_stream, compile_sequence, err, ext, read, sound_3d};
+use crate::flavor::convert;
 use crate::manifest::{self, PanCurve, PanMode, Project, Sound3d};
 use crate::unpack::names;
 
@@ -197,14 +198,20 @@ fn wave_archive(
             .codec()
             .ok_or_else(|| err(format!("{what}: wave {k} has an unknown encoding")))?;
         let source = std::fs::read(&path).map_err(|e| err(format!("{}: {e}", path.display())))?;
-        let bytes = cache.get_or(&format!("wave {codec:?} unpacked"), &[&source], || {
+        let flavor = war.header.flavor().unwrap_or(Flavor::Ctr);
+        let key = match flavor {
+            Flavor::Ctr => format!("wave {codec:?} unpacked"),
+            _ => format!("wave {codec:?} {flavor:?} unpacked"),
+        };
+        let bytes = cache.get_or(&key, &[&source], || {
             let a = audio::read(&source).map_err(|e| err(format!("{}: {e}", path.display())))?;
             let channels: Vec<&[i16]> = a.channels.iter().map(Vec::as_slice).collect();
             let mut spec = WaveSpec::sound_maker(channels, codec, a.sample_rate);
             spec.loop_points = a.loop_points;
-            Wave::build(&spec)
+            let built = Wave::build(&spec)
                 .and_then(|w| w.to_bytes())
-                .map_err(|e| err(format!("{}: {e}", path.display())))
+                .map_err(|e| err(format!("{}: {e}", path.display())))?;
+            convert(built, flavor).map_err(|e| err(format!("{}: {e}", path.display())))
         })?;
         war.waves[k] = Some(bytes);
     }
@@ -220,9 +227,9 @@ fn bank_bytes(b: &manifest::Bank, base: &Path) -> Result<Vec<u8>, BuildError> {
             let bank = bank_toml::from_toml(&text).map_err(|e| err(format!("{what}: {e}")))?;
             bank.to_bytes().map_err(|e| err(format!("{what}: {e}")))
         }
-        "bcbnk" => read(base, &b.source),
+        "bcbnk" | "bfbnk" => read(base, &b.source),
         _ => Err(err(format!(
-            "bank `{}`: an unpacked project takes a bank TOML or `.bcbnk` file",
+            "bank `{}`: an unpacked project takes a bank TOML, `.bcbnk` or `.bfbnk` file",
             b.name
         ))),
     }
@@ -315,7 +322,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
             .iter()
             .find(|o| o.name == s.name)
             .expect("same items");
-        let compiled = compile_sequence(s, base, cache)?;
+        let compiled = compile_sequence(s, items.flavor, base, cache)?;
         let file_id = items.sounds[i].item.file_id;
         match seq_source.get(&file_id) {
             None => {
@@ -513,13 +520,15 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
             .push("changes to groups and sound sets are not applied to an unpacked project".into());
     }
 
-    // Every file that holds data gets it from the project.
+    // Every file that holds data gets it from the project, in the archive's family.
+    let flavor = items.flavor;
     for (id, f) in items.files.iter_mut().enumerate() {
         if let ArchiveFile::Internal(d) | ArchiveFile::GroupOnly(d) = f {
             if d.is_empty() {
-                *d = data
+                let given = data
                     .remove(&(id as u32))
                     .ok_or_else(|| err(format!("no item of the project gives file {id}")))?;
+                *d = convert(given, flavor).map_err(|e| err(format!("file {id}: {e}")))?;
             }
         }
     }

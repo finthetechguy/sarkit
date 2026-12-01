@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use sarkit_format::Flavor;
 use serde::{Deserialize, Serialize};
 
 use crate::compile::{BuildError, err};
@@ -73,18 +74,65 @@ pub struct Project {
     pub groups: Vec<Group>,
 }
 
+/// The console an archive is built for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Platform {
+    /// 3DS: `.bcsar` files.
+    #[default]
+    #[serde(rename = "3ds")]
+    Ctr,
+    /// Wii U: big-endian `.bfsar` files.
+    #[serde(rename = "wiiu")]
+    Cafe,
+}
+
+impl Platform {
+    /// The file family the platform uses.
+    pub fn flavor(self) -> Flavor {
+        match self {
+            Platform::Ctr => Flavor::Ctr,
+            Platform::Cafe => Flavor::Cafe,
+        }
+    }
+
+    /// The platform of a file family; Switch files have no platform yet.
+    pub fn of(flavor: Flavor) -> Option<Self> {
+        match flavor {
+            Flavor::Ctr => Some(Platform::Ctr),
+            Flavor::Cafe => Some(Platform::Cafe),
+            _ => None,
+        }
+    }
+
+    /// The stream version encoded when the manifest gives none.
+    pub fn default_stream_version(self) -> &'static str {
+        match self {
+            Platform::Ctr => "2.2.0",
+            Platform::Cafe => "3.0.0",
+        }
+    }
+
+    fn is_ctr(&self) -> bool {
+        *self == Platform::Ctr
+    }
+}
+
 /// Settings of the archive itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ArchiveSettings {
+    /// The console the archive is for.
+    #[serde(skip_serializing_if = "Platform::is_ctr")]
+    pub platform: Platform,
     /// Archive file version, such as `"2.0.0"`.
     pub version: String,
     /// True to store item names, so items can be found by name.
     pub string_table: bool,
     /// Folder for stream files, next to the archive.
     pub stream_dir: String,
-    /// Version of the stream files that are encoded, such as `"2.2.0"`.
-    pub stream_version: String,
+    /// Version of the stream files that are encoded, such as `"2.2.0"`; `None` for the platform's usual one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stream_version: Option<String>,
     /// The tables of an unpacked archive, whose settings are kept where the manifest does not change them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<PathBuf>,
@@ -95,10 +143,11 @@ pub struct ArchiveSettings {
 impl Default for ArchiveSettings {
     fn default() -> Self {
         ArchiveSettings {
+            platform: Platform::Ctr,
             version: "2.0.0".into(),
             string_table: true,
             stream_dir: "stream".into(),
-            stream_version: "2.2.0".into(),
+            stream_version: None,
             layout: None,
             limits: Limits::default(),
         }
@@ -404,13 +453,13 @@ macro_rules! sound {
     };
 }
 
-fn packed_version(text: &str) -> Option<u32> {
+fn version_parts(text: &str) -> Option<(u8, u8, u8)> {
     let parts: Vec<u8> = text
         .split('.')
         .map(|p| p.parse().ok())
         .collect::<Option<_>>()?;
     match parts[..] {
-        [a, b, c] => Some(u32::from_be_bytes([a, b, c, 0])),
+        [a, b, c] => Some((a, b, c)),
         _ => None,
     }
 }
@@ -720,14 +769,28 @@ impl Project {
         Ok(project)
     }
 
-    /// The archive version as a packed number, such as `0x0200_0000` for `"2.0.0"`.
+    /// The archive version packed as the platform stores it, such as `0x0200_0000` for `"2.0.0"` on 3DS.
     pub fn version(&self) -> Option<u32> {
-        packed_version(&self.archive.version)
+        let (a, b, c) = version_parts(&self.archive.version)?;
+        Some(self.flavor().pack_version(a, b, c))
     }
 
-    /// The version of encoded stream files as a packed number.
+    /// The version of encoded stream files, packed as the platform stores it.
     pub fn stream_version(&self) -> Option<u32> {
-        packed_version(&self.archive.stream_version)
+        let (a, b, c) = version_parts(self.stream_version_text())?;
+        Some(self.flavor().pack_version(a, b, c))
+    }
+
+    /// The file family the project builds.
+    pub fn flavor(&self) -> Flavor {
+        self.archive.platform.flavor()
+    }
+
+    fn stream_version_text(&self) -> &str {
+        self.archive
+            .stream_version
+            .as_deref()
+            .unwrap_or(self.archive.platform.default_stream_version())
     }
 
     /// Every named item with its kind, in manifest order.
@@ -787,13 +850,18 @@ impl Project {
                 self.archive.version
             ));
         }
-        if !matches!(
-            self.stream_version(),
-            Some(0x0200_0000 | 0x0202_0000 | 0x0203_0000)
-        ) {
+        let stream = version_parts(self.stream_version_text());
+        let (known, list) = match self.archive.platform {
+            Platform::Ctr => (
+                matches!(stream, Some((2, 0 | 2 | 3, 0))),
+                "\"2.0.0\", \"2.2.0\" or \"2.3.0\"",
+            ),
+            Platform::Cafe => (stream == Some((3, 0, 0)), "\"3.0.0\""),
+        };
+        if !known {
             problems.push(format!(
-                "stream version `{}` is not \"2.0.0\", \"2.2.0\" or \"2.3.0\"",
-                self.archive.stream_version
+                "stream version `{}` is not {list}",
+                self.stream_version_text()
             ));
         }
         self.check_links(&kinds, &mut problems);

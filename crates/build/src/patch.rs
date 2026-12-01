@@ -11,10 +11,12 @@ use sarkit_format::sar::{ArchiveFile, ArchiveItems, GroupFile, Named};
 use sarkit_format::seq::event::{Command, decode};
 use sarkit_format::stm::{StreamSpec, Track};
 use sarkit_format::wav::{Codec, WaveSpec};
-use sarkit_format::{Sequence, SoundArchive, Stream, Wave, WaveArchive, WaveSoundSet};
+use sarkit_format::{
+    FileKind, Flavor, Sequence, SoundArchive, Stream, Wave, WaveArchive, WaveSoundSet,
+};
 
 use crate::cache::Cache;
-use crate::compile::{BuildError, alloc_tracks, compile_sequence_file, err, ext, read};
+use crate::compile::{BuildError, alloc_tracks, compile_sequence_file, err, ext, read, stream_ext};
 
 /// A new sound, made like an existing one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +161,14 @@ pub fn patch(bytes: &[u8], options: &PatchOptions, cache: &Cache) -> Result<Patc
         );
     }
 
+    // New files are made as 3DS files, so a Wii U archive gets them in its own family.
+    let flavor = items.flavor;
+    for (id, f) in items.files.iter_mut().enumerate() {
+        if let ArchiveFile::Internal(d) | ArchiveFile::GroupOnly(d) = f {
+            *d = crate::flavor::convert(std::mem::take(d), flavor)
+                .map_err(|e| err(format!("file {id}: {e}")))?;
+        }
+    }
     let archive = items
         .build()
         .and_then(|a| a.to_bytes())
@@ -533,7 +543,7 @@ fn replace_sequence(
     let old = file_data(items, file)
         .and_then(|d| Sequence::from_bytes(d).ok())
         .ok_or_else(|| err(format!("sequence `{name}`: its file cannot be read")))?;
-    let new = compile_sequence_file(source, 96, Path::new(""), cache)?;
+    let new = compile_sequence_file(source, 96, items.flavor, Path::new(""), cache)?;
     let own_start = starts(items, file)
         .into_iter()
         .find(|&(j, _)| j == i)
@@ -653,6 +663,7 @@ fn replace_wave(
 
 /// Encodes `source` as a stream, with the encoding and settings of the stream at `path` when it is found.
 fn encode_stream(
+    flavor: Flavor,
     name: &str,
     path: &str,
     source: &Path,
@@ -684,16 +695,22 @@ fn encode_stream(
             )
         }
         None => {
+            let version = match flavor {
+                Flavor::Ctr => 0x0202_0000,
+                _ => crate::flavor::cafe_version(FileKind::Stream),
+            };
+            let (x, y, z) = flavor.version_parts(version);
             warnings.push(format!(
-                "stream `{name}`: `{path}` was not found, so it is encoded as DSP ADPCM version 2.2 with one track"
+                "stream `{name}`: `{path}` was not found, so it is encoded as DSP ADPCM version {x}.{y}.{z} with one track"
             ));
-            (Codec::DspAdpcm, 0x0202_0000, 127, 64)
+            (Codec::DspAdpcm, version, 127, 64)
         }
     };
     let channels: Vec<&[i16]> = a.channels.iter().map(Vec::as_slice).collect();
     let count = channels.len() as u16;
     let mut spec = StreamSpec::sound_maker(channels, codec, a.sample_rate);
     spec.loop_points = a.loop_points;
+    spec.flavor = flavor;
     spec.version = version;
     spec.tracks = Some(vec![Track {
         volume,
@@ -708,13 +725,15 @@ fn encode_stream(
 }
 
 /// Writes one track of `channels` channels into a stream sound's settings.
-fn set_stream_detail(info: &mut SoundInfo, channels: u16) {
+fn set_stream_detail(info: &mut SoundInfo, channels: u16, flavor: Flavor) {
     if let SoundDetail::Stream(d) = &mut info.detail {
         if d.len() < 4 {
             d.resize(4, 0);
         }
-        d[0..2].copy_from_slice(&1u16.to_le_bytes());
-        d[2..4].copy_from_slice(&channels.to_le_bytes());
+        let mut w = sarkit_format::Writer::new(flavor.endian());
+        w.u16(1);
+        w.u16(channels);
+        d[0..4].copy_from_slice(&w.into_inner());
     }
 }
 
@@ -730,8 +749,8 @@ fn replace_stream(
         Some(ArchiveFile::External(p)) => p.clone(),
         _ => return Err(err(format!("stream `{name}` has no stream file path"))),
     };
-    let (bytes, channels) = encode_stream(&name, &path, source, options, warnings)?;
-    set_stream_detail(&mut items.sounds[i].item, channels);
+    let (bytes, channels) = encode_stream(items.flavor, &name, &path, source, options, warnings)?;
+    set_stream_detail(&mut items.sounds[i].item, channels, items.flavor);
     Ok((path, bytes))
 }
 
@@ -752,7 +771,7 @@ fn replace_bank(
             let bank = bank_toml::from_toml(&text).map_err(|e| err(format!("{what}: {e}")))?;
             bank.to_bytes().map_err(|e| err(format!("{what}: {e}")))?
         }
-        "bcbnk" => read(base, source)?,
+        "bcbnk" | "bfbnk" => read(base, source)?,
         "sf2" => {
             let warcs: Vec<u32> = items.banks[b]
                 .item
@@ -851,7 +870,7 @@ fn add_sound(
     let mut stream = None;
     match &info.detail {
         SoundDetail::Sequence(_) => {
-            let new = compile_sequence_file(&a.source, 96, Path::new(""), cache)?;
+            let new = compile_sequence_file(&a.source, 96, items.flavor, Path::new(""), cache)?;
             let start = new
                 .default_label
                 .as_deref()
@@ -869,11 +888,12 @@ fn add_sound(
                 _ => String::new(),
             };
             let path = match dir.is_empty() {
-                true => format!("{}.bcstm", a.name),
-                false => format!("{dir}/{}.bcstm", a.name),
+                true => format!("{}.{}", a.name, stream_ext(items.flavor)),
+                false => format!("{dir}/{}.{}", a.name, stream_ext(items.flavor)),
             };
-            let (bytes, channels) = encode_stream(&a.name, &path, &a.source, options, warnings)?;
-            set_stream_detail(&mut info, channels);
+            let (bytes, channels) =
+                encode_stream(items.flavor, &a.name, &path, &a.source, options, warnings)?;
+            set_stream_detail(&mut info, channels, items.flavor);
             items.files.push(ArchiveFile::External(path.clone()));
             stream = Some((path, bytes));
         }

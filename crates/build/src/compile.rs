@@ -167,16 +167,18 @@ pub(crate) struct SeqFile {
 
 pub(crate) fn compile_sequence(
     s: &manifest::SequenceSound,
+    flavor: Flavor,
     base: &Path,
     cache: &Cache,
 ) -> Result<SeqFile, BuildError> {
-    compile_sequence_file(&s.source, s.timebase, base, cache)
+    compile_sequence_file(&s.source, s.timebase, flavor, base, cache)
 }
 
 /// Compiles a MIDI, text MML or `.bcseq` file into a sequence file.
 pub(crate) fn compile_sequence_file(
     path: &Path,
     timebase: u16,
+    flavor: Flavor,
     base: &Path,
     cache: &Cache,
 ) -> Result<SeqFile, BuildError> {
@@ -189,7 +191,7 @@ pub(crate) fn compile_sequence_file(
         .to_string();
     let (bytes, default_label) = match ext(path).as_str() {
         "mid" | "midi" | "smf" => {
-            let key = format!("smf {stem} {timebase}");
+            let key = format!("smf {stem} {timebase} {flavor:?}");
             let bytes = cache.get_or(&key, &[&source], || {
                 let mut options = smf::CompileOptions::new(&stem);
                 options.timebase = timebase;
@@ -197,19 +199,26 @@ pub(crate) fn compile_sequence_file(
                     smf::compile(&source, &options).map_err(|e| err(format!("{what}: {e}")))?;
                 compiled
                     .sequence
-                    .to_sequence()
+                    .to_sequence_for(flavor)
                     .to_bytes()
                     .map_err(|e| err(format!("{what}: {e}")))
             })?;
             (bytes, Some(format!("SMF_{stem}_Start")))
         }
-        "bcseq" => (source, None),
+        "bcseq" | "bfseq" => (
+            crate::flavor::convert(source, flavor).map_err(|e| err(format!("{what}: {e}")))?,
+            None,
+        ),
         _ => {
-            let bytes = cache.get_or("mml", &[&source], || {
+            let key = match flavor {
+                Flavor::Ctr => "mml".to_string(),
+                _ => format!("mml {flavor:?}"),
+            };
+            let bytes = cache.get_or(&key, &[&source], || {
                 let text = asm::decode_text(&source);
                 let assembled = asm::assemble(&text).map_err(|e| err(format!("{what}: {e}")))?;
                 assembled
-                    .to_sequence()
+                    .to_sequence_for(flavor)
                     .to_bytes()
                     .map_err(|e| err(format!("{what}: {e}")))
             })?;
@@ -305,7 +314,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
     if project.archive.layout.is_some() {
         return crate::layout::build(project, base, cache);
     }
-    let flavor = Flavor::Ctr;
+    let flavor = project.flavor();
     let mut warnings = Vec::new();
     let mut items = ArchiveItems::new(flavor, project.version().unwrap_or(0x0200_0000));
     items.string_table = project.archive.string_table;
@@ -582,7 +591,12 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
             let src = project.sequences[q].source.as_path();
             if !seq_sources.contains(&src) {
                 seq_sources.push(src);
-                seq_files.push(compile_sequence(&project.sequences[q], base, cache)?);
+                seq_files.push(compile_sequence(
+                    &project.sequences[q],
+                    flavor,
+                    base,
+                    cache,
+                )?);
             }
         }
     }
@@ -645,7 +659,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
             if waves.is_empty() {
                 warnings.push(format!("wave archive {i} has no waves"));
             }
-            WarFile::build(flavor, waves)
+            WarFile::build(Flavor::Ctr, waves)
                 .to_bytes()
                 .map_err(|e| err(format!("wave archive {i}: {e}")))?
         };
@@ -677,10 +691,12 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
             Snd::Stream(k) => {
                 let st = &project.streams[k];
                 let (_, _, tracks, channels) = &stream_files[stream_n];
-                let mut detail = Vec::with_capacity(8);
-                detail.extend_from_slice(&((1u32 << tracks) - 1).to_le_bytes()[..2]);
-                detail.extend_from_slice(&channels.to_le_bytes());
-                detail.extend_from_slice(&[0; 4]);
+                // The track mask and channel count are in the archive's byte order.
+                let mut w = sarkit_format::Writer::new(flavor.endian());
+                w.u16(((1u32 << tracks) - 1) as u16);
+                w.u16(*channels);
+                w.u32(0);
+                let detail = w.into_inner();
                 let file_id = stream_n as u32;
                 stream_n += 1;
                 if st.pitch != 1.0 || st.sends != manifest::Sends::default() {
@@ -975,10 +991,12 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
                 });
             }
         }
+        // Wii U groups are version 1.0.0 and always have a dependency table.
+        let cafe = flavor == Flavor::Cafe;
         items.files[group_slot + i] = ArchiveFile::Group(GroupSpec {
-            version: GROUP_VERSION,
+            version: if cafe { 0x0001_0000 } else { GROUP_VERSION },
             files,
-            dependencies: None,
+            dependencies: cafe.then(Vec::new),
         });
         items.groups.push(Named::new(
             &g.name,
@@ -990,6 +1008,12 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
         ));
     }
 
+    for (id, f) in items.files.iter_mut().enumerate() {
+        if let ArchiveFile::Internal(d) | ArchiveFile::GroupOnly(d) = f {
+            *d = crate::flavor::convert(std::mem::take(d), flavor)
+                .map_err(|e| err(format!("file {id}: {e}")))?;
+        }
+    }
     let archive = items
         .build()
         .and_then(|a| a.to_bytes())
@@ -1073,6 +1097,14 @@ fn header(kind: FileKind, version: u32, size: u16, blocks: &[u16]) -> FileHeader
     }
 }
 
+/// The extension of stream files of `flavor`.
+pub(crate) fn stream_ext(flavor: Flavor) -> &'static str {
+    match flavor {
+        Flavor::Ctr => "bcstm",
+        _ => "bfstm",
+    }
+}
+
 /// Builds a stream file; returns its path, bytes, track count and channel count.
 pub(crate) fn build_stream(
     project: &Project,
@@ -1081,14 +1113,20 @@ pub(crate) fn build_stream(
     cache: &Cache,
     warnings: &mut Vec<String>,
 ) -> Result<(String, Vec<u8>, u16, u16), BuildError> {
-    let path = s
-        .path
-        .clone()
-        .unwrap_or_else(|| format!("{}/{}.bcstm", project.archive.stream_dir, s.name));
+    let path = s.path.clone().unwrap_or_else(|| {
+        let ext = stream_ext(project.flavor());
+        format!("{}/{}.{ext}", project.archive.stream_dir, s.name)
+    });
     if let Some(f) = &s.file {
         let bytes = read(base, f)?;
         let stream =
             Stream::from_bytes(&bytes).map_err(|e| err(format!("{}: {e}", f.display())))?;
+        if stream.header.flavor() != Some(project.flavor()) {
+            return Err(err(format!(
+                "{}: the stream is for another console than the project",
+                f.display()
+            )));
+        }
         let channels = stream.info.channel_count as u16;
         let tracks = stream.tracks.as_ref().map_or(1, |t| t.len().max(1)) as u16;
         return Ok((path, bytes, tracks, channels));
@@ -1120,8 +1158,10 @@ pub(crate) fn build_stream(
     let refs: Vec<&[u8]> = sources.iter().map(Vec::as_slice).collect();
     let settings: Vec<(u8, u8)> = s.tracks.iter().map(|t| (t.volume, t.pan)).collect();
     let key = format!(
-        "stream {:?} {:?} {settings:?} {}",
-        s.encoding, s.looping, project.archive.stream_version
+        "stream {:?} {:?} {settings:?} {:?}",
+        s.encoding,
+        s.looping,
+        (project.flavor(), project.stream_version())
     );
     let mut channels = 0u16;
     for (t, bytes) in s.tracks.iter().zip(&sources) {
@@ -1166,6 +1206,7 @@ pub(crate) fn build_stream(
         let mut spec = StreamSpec::sound_maker(refs, codec(s.encoding), rate);
         spec.loop_points = audios[0].loop_points;
         spec.tracks = Some(tracks);
+        spec.flavor = project.flavor();
         spec.version = project.stream_version().unwrap_or(0x0202_0000);
         Stream::build(&spec)
             .and_then(|st| st.to_bytes())

@@ -14,15 +14,25 @@ use sarkit_format::common::{ItemId, type_id};
 use sarkit_format::sar::info::{SoundDetail, SoundInfo, option_bit};
 use sarkit_format::sar::{ArchiveFile, ArchiveItems};
 use sarkit_format::wav::Codec;
-use sarkit_format::{Bank, Sequence, SoundArchive, Stream, WaveArchive, WaveSoundSet, wsd};
+use sarkit_format::{Bank, Flavor, Sequence, SoundArchive, Stream, WaveArchive, WaveSoundSet, wsd};
 use toml::{Table, Value};
 
 use crate::compile::BuildError;
 use crate::decode::{decode_stream, decode_wave};
-use crate::manifest::Project;
+use crate::manifest::{Platform, Project};
 
-/// Name of the layout file in an unpacked project.
+/// Name of the layout file in an unpacked 3DS project.
 pub const LAYOUT: &str = "layout.bcsar";
+/// Name of the layout file in an unpacked Wii U project.
+pub const LAYOUT_CAFE: &str = "layout.bfsar";
+
+/// Name of the layout file in an unpacked project of `flavor`.
+pub fn layout_name(flavor: Flavor) -> &'static str {
+    match flavor {
+        Flavor::Ctr => LAYOUT,
+        _ => LAYOUT_CAFE,
+    }
+}
 
 /// Settings of an unpack.
 #[derive(Debug, Clone, Default)]
@@ -244,6 +254,13 @@ fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String
     let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let n = names(&items, &mut warnings);
     let mut doc = Table::new();
+    let flavor = items.flavor;
+    let layout_file = layout_name(flavor);
+    // File extensions start `bc` on 3DS and `bf` on Wii U.
+    let x = match flavor {
+        Flavor::Ctr => "bc",
+        _ => "bf",
+    };
 
     // The layout: every table as it is, with no file data.
     let mut layout = items.clone();
@@ -256,7 +273,7 @@ fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String
         .build()
         .and_then(|a| a.to_bytes())
         .map_err(|e| format!("layout: {e}"))?;
-    files.push((LAYOUT.into(), layout));
+    files.push((layout_file.into(), layout));
 
     // Which items own each file, for groups.
     let mut owner: BTreeMap<u32, String> = BTreeMap::new();
@@ -311,7 +328,7 @@ fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String
                     .and_then(|p| std::fs::read(p).ok());
                 match found {
                     Some(bytes) => {
-                        let blob = PathBuf::from(format!("streams/{}.bcstm", file_name(name)));
+                        let blob = PathBuf::from(format!("streams/{}.{x}stm", file_name(name)));
                         match stream_tracks(&bytes, name) {
                             Ok((tracks, codec, version)) => {
                                 stream_version.get_or_insert(version);
@@ -453,7 +470,7 @@ fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String
             let file = g.item.file_ids.as_ref().and_then(|f| f.first().copied());
             if let Some(f) = file {
                 if let Some(bytes) = data(&items, f) {
-                    let p = PathBuf::from(format!("wave_sound_sets/{}.bcwsd", file_name(name)));
+                    let p = PathBuf::from(format!("wave_sound_sets/{}.{x}wsd", file_name(name)));
                     if let Ok(set) = WaveSoundSet::from_bytes(bytes) {
                         if let Some(w) = set.waves.first() {
                             if let Some((wn, _)) = n.warcs.get(w.archive.index() as usize) {
@@ -518,7 +535,7 @@ fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String
         }
         let file_id = w.item.fields[0];
         if let Some(bytes) = data(&items, file_id) {
-            let p = PathBuf::from(format!("wave_archives/{}.bcwar", file_name(name)));
+            let p = PathBuf::from(format!("wave_archives/{}.{x}war", file_name(name)));
             match WaveArchive::from_bytes(bytes) {
                 Ok(war) => {
                     let mut list = Vec::new();
@@ -596,7 +613,10 @@ fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String
 
     // The archive settings.
     let mut a = Table::new();
-    let [major, minor, micro, _] = items.version.to_be_bytes();
+    if let Some(Platform::Cafe) = Platform::of(flavor) {
+        a.insert("platform".into(), "wiiu".into());
+    }
+    let (major, minor, micro) = flavor.version_parts(items.version);
     a.insert("version".into(), format!("{major}.{minor}.{micro}").into());
     if !items.string_table {
         a.insert("string_table".into(), false.into());
@@ -604,11 +624,15 @@ fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String
     if let Some(d) = stream_dir.filter(|d| d != "stream") {
         a.insert("stream_dir".into(), d.into());
     }
-    if let Some(v) = stream_version.filter(|&v| v != 0x0202_0000) {
-        let [x, y, z, _] = v.to_be_bytes();
-        a.insert("stream_version".into(), format!("{x}.{y}.{z}").into());
+    let platform = Platform::of(flavor).unwrap_or_default();
+    if let Some(v) = stream_version {
+        let (x, y, z) = flavor.version_parts(v);
+        let text = format!("{x}.{y}.{z}");
+        if text != platform.default_stream_version() {
+            a.insert("stream_version".into(), text.into());
+        }
     }
-    a.insert("layout".into(), LAYOUT.into());
+    a.insert("layout".into(), layout_file.into());
     let ps = &items.player_settings;
     let mut l = Table::new();
     for (key, v, default) in [
@@ -703,7 +727,7 @@ fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String
     };
     let record = toml::to_string(&record).map_err(|e| format!("layout record: {e}"))?;
     files.push((
-        crate::layout::record_path(Path::new(LAYOUT)),
+        crate::layout::record_path(Path::new(layout_file)),
         record.into_bytes(),
     ));
     Ok(Unpacked {

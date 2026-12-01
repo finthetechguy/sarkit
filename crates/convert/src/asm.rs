@@ -8,7 +8,8 @@
 //!
 //! Directives:
 //! - `#define NAME expr` names a value;
-//! - `#version expr` sets the file version, 0x01000000 by default, with major version 1;
+//! - `#version expr` sets the file version, 0x01000000 by default, with major version 1 packed as on 3DS (0x01000000) or
+//!   Wii U (0x00010000), or major version 2 packed as on Wii U;
 //! - `#bytes expr, …` stores bytes as they are.
 
 use std::collections::HashMap;
@@ -60,6 +61,22 @@ impl Assembled {
     /// A 3DS sequence file holding the bytecode and labels, laid out as SoundMaker writes it:
     /// the data ends with one more `0xFF` and zeros up to a multiple of 0x20 bytes.
     pub fn to_sequence(&self) -> Sequence {
+        self.to_sequence_for(Flavor::Ctr)
+    }
+
+    /// The version packed for `flavor`; a version packed for the other family is packed again.
+    fn version_for(&self, flavor: Flavor) -> u32 {
+        let packed_for = if self.version >> 24 == 0 {
+            Flavor::Cafe
+        } else {
+            Flavor::Ctr
+        };
+        let (major, minor, revision) = packed_for.version_parts(self.version);
+        flavor.pack_version(major, minor, revision)
+    }
+
+    /// The sequence file of [`Assembled::to_sequence`] for the family `flavor`.
+    pub fn to_sequence_for(&self, flavor: Flavor) -> Sequence {
         let header_size = usize::from(HEADER_SIZE);
         let mut data = self.data.clone();
         data.push(0xff);
@@ -86,13 +103,13 @@ impl Assembled {
             SizedReference::new(type_id::SEQ_DATA_BLOCK, 0, 0),
             SizedReference::new(type_id::SEQ_LABEL_BLOCK, 0, 0),
         ];
-        let flavor = Flavor::Ctr;
+        let version = self.version_for(flavor);
         Sequence {
             header: FileHeader {
                 magic: FileKind::Sequence.magic(flavor),
                 endian: flavor.endian(),
                 header_size: HEADER_SIZE,
-                version: self.version,
+                version,
                 file_size: 0,
                 reserved: 0,
                 padding: vec![0; header_size - 0x14 - blocks.len() * 12],
@@ -651,8 +668,9 @@ impl Assembler {
             }
             "#version" => {
                 let v = self.ranged(rest.trim(), 0, 0xffff_ffff)? as u32;
-                // The reader takes only major version 1, kept in the top byte on the 3DS.
-                if v >> 24 != 1 {
+                // 3DS packs major version 1 in the top byte; Wii U packs major version 1 or 2 in the next one.
+                let wii_u = v >> 24 == 0 && matches!(v >> 16, 1 | 2);
+                if v >> 24 != 1 && !wii_u {
                     return Err(format!("version {v:#010x} is not 1.x.x"));
                 }
                 self.version = v;

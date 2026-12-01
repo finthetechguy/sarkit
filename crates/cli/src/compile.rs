@@ -32,9 +32,17 @@ pub(crate) fn run(file: &Path, out: &Path, options: &Options) -> Result<String, 
     for w in &compiled.warnings {
         eprintln!("warning: {w}");
     }
+    // A `.bfseq` output is a Wii U sequence.
+    let wii_u = out
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("bfseq"));
+    let flavor = match wii_u {
+        true => sarkit_format::Flavor::Cafe,
+        false => sarkit_format::Flavor::Ctr,
+    };
     let data = compiled
         .sequence
-        .to_sequence()
+        .to_sequence_for(flavor)
         .to_bytes()
         .map_err(|e| format!("{}: {e}", out.display()))?;
     std::fs::write(out, &data).map_err(|e| format!("{}: {e}", out.display()))?;

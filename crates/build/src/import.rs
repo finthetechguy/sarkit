@@ -10,8 +10,8 @@ use sarkit_convert::xml::{self, Node};
 use crate::compile::{BuildError, err};
 use crate::manifest::{
     ArchiveSettings, Bank, BiquadType, DecayCurve, Encoding, Filters, Group, GroupOutput, Limits,
-    PanCurve, PanMode, Player, Project, Sends, SequenceSet, SequenceSound, Sound3d, StreamSound,
-    StreamTrack, WaveArchive, WaveSound, WaveSoundSet,
+    PanCurve, PanMode, Platform, Player, Project, Sends, SequenceSet, SequenceSound, Sound3d,
+    StreamSound, StreamTrack, WaveArchive, WaveSound, WaveSoundSet,
 };
 
 /// The archive and stream file version that SoundMaker 2.0 writes.
@@ -544,13 +544,14 @@ pub fn import(cspj: &Path, manifest_dir: &Path) -> Result<Imported, BuildError> 
         timebase,
         project: Project {
             archive: ArchiveSettings {
+                platform: Platform::Ctr,
                 version: VERSION.into(),
                 string_table: text("ExcludeStringTable") != Some("True"),
                 stream_dir: text("ExternalFileDirectoryPath")
                     .filter(|t| !t.is_empty())
                     .unwrap_or("stream")
                     .replace('\\', "/"),
-                stream_version: VERSION.into(),
+                stream_version: Some(VERSION.into()),
                 layout: None,
                 // SoundMaker has no track limits, and sets them to the sound counts.
                 limits: Limits {

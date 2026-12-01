@@ -44,6 +44,24 @@ impl Flavor {
             Flavor::Cafe => Endian::Big,
         }
     }
+
+    /// Packs a version number the way this family stores it.
+    pub fn pack_version(self, major: u8, minor: u8, revision: u8) -> u32 {
+        let v = u32::from_be_bytes([major, minor, revision, 0]);
+        match self {
+            Flavor::Ctr => v,
+            Flavor::Cafe | Flavor::Nx => v >> 8,
+        }
+    }
+
+    /// Major, minor and revision numbers of a version stored by this family.
+    pub fn version_parts(self, version: u32) -> (u8, u8, u8) {
+        let b = version.to_be_bytes();
+        match self {
+            Flavor::Ctr => (b[0], b[1], b[2]),
+            Flavor::Cafe | Flavor::Nx => (b[1], b[2], b[3]),
+        }
+    }
 }
 
 /// Kind of file, from the last three magic bytes.
@@ -540,11 +558,7 @@ impl FileHeader {
 
     /// Major, minor and revision version numbers, which are packed differently per family.
     pub fn version_parts(&self) -> Option<(u8, u8, u8)> {
-        let b = self.version.to_be_bytes();
-        match self.flavor()? {
-            Flavor::Ctr => Some((b[0], b[1], b[2])),
-            Flavor::Cafe | Flavor::Nx => Some((b[1], b[2], b[3])),
-        }
+        Some(self.flavor()?.version_parts(self.version))
     }
 
     /// Major version number.

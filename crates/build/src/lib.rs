@@ -31,6 +31,7 @@
 pub mod cache;
 pub mod compile;
 pub mod decode;
+pub mod flavor;
 pub mod ids;
 pub mod import;
 pub mod layout;
