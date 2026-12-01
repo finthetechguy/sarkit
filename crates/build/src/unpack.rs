@@ -7,6 +7,7 @@ use sarkit_convert::audio::wav_bytes;
 use sarkit_convert::bank_toml;
 use sarkit_convert::midi::{self, MidiOptions};
 use sarkit_convert::mml::listing;
+use sarkit_convert::plan::ExportPlan;
 use sarkit_convert::sf2::{self, Sf2Meta};
 use sarkit_engine::bank::{BankSelection, ResolvedBank, sequence_banks};
 use sarkit_engine::seq::note_mask_from_track_mask;
@@ -802,58 +803,121 @@ fn stream_tracks(
     Ok((tracks, stream.codec(), stream.header.version))
 }
 
-/// Writes each sequence sound with banks as `daw/NAME.mid` and `daw/NAME.sf2`.
+/// Writes each sequence sound as `daw/NAME.mid`, its bank once as `daw/soundfonts/BANK.sf2` and the pairs in `daw/soundfonts.toml`.
 fn daw_forms(
     archive: &SoundArchive,
     n: &Names,
     files: &mut Vec<(PathBuf, Vec<u8>)>,
     warnings: &mut Vec<String>,
 ) {
-    for (i, name) in n.sounds.iter().enumerate() {
-        let Some(info) = archive.sound(i as u32) else {
-            continue;
-        };
+    let mut by_bank: BTreeMap<ItemId, Vec<usize>> = BTreeMap::new();
+    for i in 0..n.sounds.len() {
         let Some(seq_info) = archive.sequence(i as u32) else {
             continue;
         };
-        let ids = sequence_banks(seq_info, BankSelection::Primary);
-        if ids.is_empty() {
-            continue;
-        }
-        let result = (|| -> Result<(Vec<u8>, Vec<u8>), String> {
-            let bank = ResolvedBank::resolve(archive, &ids).map_err(|e| e.to_string())?;
-            let bytes = archive.file_data(info.file_id).map_err(|e| e.to_string())?;
-            let seq = Sequence::from_bytes(bytes).map_err(|e| e.to_string())?;
-            let mut options = MidiOptions::default();
-            options.note_mask = note_mask_from_track_mask(info.track_mask());
-            options.name = name.clone();
-            // Plain programs, so the MIDI file compiles back to programs the game's banks have.
-            options.variants = false;
-            let m = midi::export(
-                seq.data(),
-                seq.data_endian(),
-                &bank,
-                seq_info.start_offset(),
-                &options,
-            )
-            .map_err(|e| e.to_string())?;
-            let meta = Sf2Meta {
-                name: name.clone(),
-                software: "sarkit".into(),
-                comment: format!("Exported by sarkit ({name})"),
-            };
-            let s = sf2::write(&bank, &meta, Some(&m.plan)).map_err(|e| e.to_string())?;
-            Ok((m.bytes, s.bytes))
-        })();
-        match result {
-            Ok((mid, sf2)) => {
-                let base = format!("daw/{}", file_name(name));
-                files.push((format!("{base}.mid").into(), mid));
-                files.push((format!("{base}.sf2").into(), sf2));
-            }
-            Err(e) => warnings.push(format!("`{name}` has no MIDI and SoundFont form: {e}")),
+        if let Some(&id) = sequence_banks(seq_info, BankSelection::Primary).first() {
+            by_bank.entry(id).or_default().push(i);
         }
     }
+    let mut index = Table::new();
+    for (id, sounds) in by_bank {
+        let bank_name = n
+            .banks
+            .get(id.index() as usize)
+            .cloned()
+            .unwrap_or_else(|| format!("BANK_{}", id.index()));
+        let bank = match ResolvedBank::resolve(archive, &[id]) {
+            Ok(bank) => bank,
+            Err(e) => {
+                for &i in &sounds {
+                    let name = &n.sounds[i];
+                    warnings.push(format!("`{name}` has no MIDI and SoundFont form: {e}"));
+                }
+                continue;
+            }
+        };
+        let mut plan = ExportPlan::default();
+        let mut midis = Vec::new();
+        for i in sounds {
+            let name = &n.sounds[i];
+            match sequence_midi(archive, i as u32, name, &bank) {
+                Ok(m) => {
+                    for a in m.plan.aliases {
+                        let same_slot = plan
+                            .aliases
+                            .iter()
+                            .find(|b| (b.dst_bank, b.dst_preset) == (a.dst_bank, a.dst_preset));
+                        match same_slot {
+                            Some(b) if b != &a => warnings.push(format!(
+                                "`{name}`: drum preset {} uses the version other sequences of `{bank_name}` play",
+                                a.dst_preset
+                            )),
+                            Some(_) => {}
+                            None => plan.aliases.push(a),
+                        }
+                    }
+                    midis.push((name, m.bytes));
+                }
+                Err(e) => warnings.push(format!("`{name}` has no MIDI and SoundFont form: {e}")),
+            }
+        }
+        if midis.is_empty() {
+            continue;
+        }
+        let meta = Sf2Meta {
+            name: bank_name.clone(),
+            software: "sarkit".into(),
+            comment: format!("Exported by sarkit ({bank_name})"),
+        };
+        let sf2 = match sf2::write(&bank, &meta, Some(&plan)) {
+            Ok(s) => s,
+            Err(e) => {
+                for (name, _) in midis {
+                    warnings.push(format!("`{name}` has no MIDI and SoundFont form: {e}"));
+                }
+                continue;
+            }
+        };
+        let sf2_path = format!("soundfonts/{}.sf2", file_name(&bank_name));
+        for (name, mid) in midis {
+            files.push((format!("daw/{}.mid", file_name(name)).into(), mid));
+            index.insert(name.clone(), Value::from(sf2_path.as_str()));
+        }
+        files.push((format!("daw/{sf2_path}").into(), sf2.bytes));
+    }
+    if !index.is_empty() {
+        let text = format!(
+            "# The SoundFont that each MIDI file plays with.\n{}",
+            toml::to_string(&index).unwrap_or_default()
+        );
+        files.push(("daw/soundfonts.toml".into(), text.into_bytes()));
+    }
+}
+
+/// Exports sequence sound `i` as MIDI for `bank`.
+fn sequence_midi(
+    archive: &SoundArchive,
+    i: u32,
+    name: &str,
+    bank: &ResolvedBank,
+) -> Result<midi::MidiExport, String> {
+    let info = archive.sound(i).ok_or("no sound entry")?;
+    let seq_info = archive.sequence(i).ok_or("no sequence entry")?;
+    let bytes = archive.file_data(info.file_id).map_err(|e| e.to_string())?;
+    let seq = Sequence::from_bytes(bytes).map_err(|e| e.to_string())?;
+    let mut options = MidiOptions::default();
+    options.note_mask = note_mask_from_track_mask(info.track_mask());
+    options.name = name.to_string();
+    // Plain programs, so the MIDI file compiles back to programs the game's banks have.
+    options.variants = false;
+    midi::export(
+        seq.data(),
+        seq.data_endian(),
+        bank,
+        seq_info.start_offset(),
+        &options,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Gives every item an `id` when the manifest order of `lists` would not give each its index.

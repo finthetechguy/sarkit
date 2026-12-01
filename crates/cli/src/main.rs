@@ -109,7 +109,7 @@ enum Cmd {
     /// Turn an archive into a project that `build` turns back into it.
     ///
     /// Sequences are written as text MML, banks as bank TOML, and waves and streams as WAV files
-    /// next to the original files. Each sequence sound is also written as MIDI and a SoundFont.
+    /// next to the original files. Each sequence sound is also written as MIDI, with one SoundFont per bank.
     Unpack {
         /// The `.bcsar` or `.bfsar` file. Stream files are looked for next to it.
         archive: PathBuf,

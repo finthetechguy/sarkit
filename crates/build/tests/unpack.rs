@@ -141,9 +141,12 @@ fn example_archive_unpacks() {
     assert_eq!(unpacked.sequences[1].label.as_deref(), Some("arp"));
     assert_eq!(unpacked.wave_sounds[1].pan, 96);
     assert!(unpacked.wave_archives.iter().all(|w| w.anonymous));
+    let index: toml::Table =
+        toml::from_str(&std::fs::read_to_string(out.join("daw/soundfonts.toml")).unwrap()).unwrap();
     for name in names {
         assert!(out.join(format!("daw/{name}.mid")).is_file(), "{name}");
-        assert!(out.join(format!("daw/{name}.sf2")).is_file(), "{name}");
+        let sf2 = index[name].as_str().unwrap();
+        assert!(out.join("daw").join(sf2).is_file(), "{name}");
     }
 
     // A sound switched to its edited MIDI form builds and plays.
