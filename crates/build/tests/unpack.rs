@@ -212,7 +212,7 @@ fn corpus_archives_unpack() {
         return;
     };
     let mut count = 0;
-    let wii_u = sarkit_testkit::files_with_ext(&root, &["bfsar"]);
+    let wii_u = sarkit_testkit::wii_u_archives(&root);
     for path in sarkit_testkit::archives(&root).chain(wii_u) {
         let bytes = fs::read(&path).unwrap();
         let dir = scratch("corpus");

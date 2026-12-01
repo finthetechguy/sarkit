@@ -39,6 +39,19 @@ pub fn archives(root: &Path) -> impl Iterator<Item = PathBuf> {
     files_with_ext(root, &["bcsar"]).into_iter()
 }
 
+/// Every Wii U `.bfsar` sound archive under `root`, sorted by path; Switch archives have a little-endian mark.
+pub fn wii_u_archives(root: &Path) -> Vec<PathBuf> {
+    files_with_ext(root, &["bfsar"])
+        .into_iter()
+        .filter(|p| {
+            let mut mark = [0; 6];
+            fs::File::open(p)
+                .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut mark))
+                .is_ok_and(|()| mark[4..] == [0xFE, 0xFF])
+        })
+        .collect()
+}
+
 /// Every loose `.bcwav` file under `root`, sorted by path.
 pub fn loose_waves(root: &Path) -> impl Iterator<Item = PathBuf> {
     files_with_ext(root, &["bcwav"]).into_iter()

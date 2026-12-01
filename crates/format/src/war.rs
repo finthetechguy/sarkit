@@ -11,7 +11,7 @@ use crate::writer::Writer;
 
 /// The wave archive version retail files use.
 pub const VERSION: u32 = 0x0100_0000;
-/// Alignment of blocks and files, from the start of the archive.
+/// Alignment of blocks, from the start of the archive.
 const ALIGN: usize = 0x20;
 
 /// A wave archive.
@@ -69,6 +69,7 @@ impl WaveArchive {
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let endian = self.header.endian;
         let start = usize::from(self.header.header_size);
+        let file_align = self.header.flavor().map_or(ALIGN, Flavor::file_align);
         let mut info = Writer::new(endian);
         info.bytes(b"INFO");
         let size = info.reserve_u32();
@@ -79,7 +80,7 @@ impl WaveArchive {
         for wave in &self.waves {
             match wave {
                 Some(bytes) => {
-                    pos += (body + pos).next_multiple_of(ALIGN) - (body + pos);
+                    pos += (body + pos).next_multiple_of(file_align) - (body + pos);
                     SizedReference::new(type_id::SAMPLE_DATA, to_u32(pos)?, to_u32(bytes.len())?)
                         .write(&mut info);
                     pos += bytes.len();
@@ -97,7 +98,7 @@ impl WaveArchive {
         let mut file = Writer::new(endian);
         file.bytes(b"FILE");
         let size = file.reserve_u32();
-        let aligned = |pos: usize| (body + pos - 8).next_multiple_of(ALIGN) - body + 8;
+        let aligned = |pos: usize| (body + pos - 8).next_multiple_of(file_align) - body + 8;
         file.pad_to(aligned(file.pos()), 0)?;
         for bytes in self.waves.iter().flatten() {
             file.pad_to(aligned(file.pos()), 0)?;
@@ -189,6 +190,16 @@ mod tests {
         let mut hand = sample(Endian::Little);
         hand.waves = waves.into_iter().map(Some).collect();
         assert_eq!(built.to_bytes().unwrap(), hand.to_bytes().unwrap());
+    }
+
+    #[test]
+    fn nx_waves_sit_on_0x40() {
+        let war = WaveArchive::build(Flavor::Nx, vec![vec![1; 0x21], vec![2; 0x20]]);
+        let bytes = war.to_bytes().unwrap();
+        assert_eq!(WaveArchive::from_bytes(&bytes).unwrap(), war);
+        let first = bytes.windows(0x21).position(|w| w == [1; 0x21]).unwrap();
+        assert_eq!(first % 0x40, 0);
+        assert_eq!((bytes.len() - 0x20) % 0x40, 0);
     }
 
     #[test]

@@ -390,7 +390,7 @@ fn corpus_wii_u_wave_sound_gets_a_wii_u_wave() {
     let wav = dir.join("tone.wav");
     fs::write(&wav, tone(32000, 0.5)).unwrap();
     let mut count = 0;
-    for path in sarkit_testkit::files_with_ext(&root, &["bfsar"]) {
+    for path in sarkit_testkit::wii_u_archives(&root) {
         let bytes = fs::read(&path).unwrap();
         let before = items(&bytes);
         let Some(name) = before

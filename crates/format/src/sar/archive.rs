@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-use crate::common::{FileHeader, ItemId, OptionParams, item_type, type_id};
+use crate::common::{FileHeader, Flavor, ItemId, OptionParams, item_type, type_id};
 use crate::error::{Context, Error, ErrorKind, Result};
 use crate::reader::{Endian, Reader};
 use crate::sar::file::{FILE_ALIGN, FileBlock};
@@ -117,7 +117,9 @@ impl SoundArchive {
         let (info, _) =
             info.ok_or_else(|| Error::new(ErrorKind::Invalid("archive has no INFO block"), 0))?;
         let files = match file_block {
-            Some(r) => FileBlock::read(&r, &info.files).context("FILE")?,
+            Some(r) => {
+                FileBlock::read_aligned(&r, &info.files, file_align(&header)).context("FILE")?
+            }
             None => FileBlock {
                 slots: alloc::vec![None; info.files.len()],
                 ..Default::default()
@@ -162,6 +164,7 @@ impl SoundArchive {
         let mut info_size = Writer::new(endian);
         self.info.write(&mut info_size)?;
 
+        let align = file_align(&self.header);
         let mut header = self.header.clone();
         let mut pos = header.header_size as usize;
         let mut file_start = None;
@@ -172,9 +175,9 @@ impl SoundArchive {
                 _ => {
                     file_start = Some(pos);
                     let mut w = Writer::new(endian);
-                    w.fill(pos % FILE_ALIGN, 0);
+                    w.fill(pos % align, 0);
                     let skip = w.pos();
-                    self.files.write(&mut w)?;
+                    self.files.write_aligned(&mut w, align)?;
                     w.pos() - skip
                 }
             };
@@ -185,7 +188,7 @@ impl SoundArchive {
         header.file_size = to_u32(pos)?;
 
         let mut info = self.info.clone();
-        let layout = self.files.layout(file_start.unwrap_or(0));
+        let layout = self.files.layout_aligned(file_start.unwrap_or(0), align);
         for (f, slot) in info.files.iter_mut().zip(&self.files.slots) {
             if let (FileLocation::Internal(loc), Some(slot)) = (&mut f.location, slot) {
                 loc.reference.offset = to_u32(layout[slot.chunk] + slot.offset)?;
@@ -199,7 +202,7 @@ impl SoundArchive {
             match b.reference.type_id {
                 type_id::STRG_BLOCK => w.bytes(strg.as_slice()),
                 type_id::INFO_BLOCK => info.write(&mut w)?,
-                _ => self.files.write(&mut w)?,
+                _ => self.files.write_aligned(&mut w, align)?,
             }
         }
         Ok(w.into_inner())
@@ -352,6 +355,10 @@ impl SoundArchive {
                 .map(|(_, d)| d)
         })
     }
+}
+
+fn file_align(header: &FileHeader) -> usize {
+    header.flavor().map_or(FILE_ALIGN, Flavor::file_align)
 }
 
 fn to_u32(v: usize) -> Result<u32> {
