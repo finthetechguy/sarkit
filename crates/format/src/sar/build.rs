@@ -1,6 +1,7 @@
 //! Sound archives built from their items, with names, item IDs, the file table and the FILE
 //! block all worked out here rather than copied.
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -12,8 +13,8 @@ use crate::grp::{Dependency, Group, GroupEntry};
 use crate::sar::archive::SoundArchive;
 use crate::sar::file::{FileBlock, FileSlot};
 use crate::sar::info::{
-    BankInfo, FileInfo, FileLocation, GroupInfo, Info, PlayerInfo, SoundGroupInfo, SoundInfo,
-    WaveArchiveInfo, option_bit,
+    BankInfo, FileInfo, FileLocation, GroupInfo, Info, PlayerInfo, SoundDetail, SoundGroupInfo,
+    SoundInfo, WaveArchiveInfo, option_bit,
 };
 use crate::sar::strg::Strg;
 
@@ -23,6 +24,15 @@ const HEADER_SIZE: u16 = 0x40;
 const BLOCK_ALIGN: usize = 0x20;
 /// Size of the sound archive player settings.
 const PLAYER_SETTINGS_SIZE: usize = 0x14;
+/// Reference type of the table of groups that load a file, at the end of a Wii U file entry.
+const FILE_GROUPS: u16 = 0x0100;
+/// Offset of that table from the start of the file's location.
+const FILE_GROUPS_OFFSET: u32 = 0x14;
+/// Load flags of a group dependency.
+const LOAD_SEQUENCE: u32 = 1;
+const LOAD_WAVE_SOUND_SET: u32 = 2;
+const LOAD_BANK: u32 = 4;
+
 /// Version of the group files SoundMaker writes with a dependency table.
 pub const GROUP_VERSION: u32 = 0x0101_0000;
 
@@ -227,13 +237,21 @@ impl ArchiveItems {
         let player_settings = PlayerSettings::from_bytes(&info.archive_player, header.endian)
             .ok_or_else(|| invalid("sound archive player settings are not in the standard form"))?;
 
+        let cafe = flavor == Flavor::Cafe;
         let mut files = Vec::with_capacity(info.files.len());
         for (i, f) in info.files.iter().enumerate() {
-            if !f.tail.is_empty() || f.options.flags != 0 || f.location_reserved != 0 {
+            // Wii U entries end with the groups that load the file, which are checked once the items are known.
+            let tail_ok =
+                f.tail.is_empty() || (cafe && !matches!(f.location, FileLocation::External(_)));
+            if !tail_ok || f.options.flags != 0 || f.location_reserved != 0 {
                 return Err(invalid("file entry has extra data"));
             }
             files.push(match &f.location {
                 FileLocation::None { type_id: 0 } => ArchiveFile::None,
+                // A Wii U file kept only in groups has an internal location with no offset or size.
+                FileLocation::Internal(s) if cafe && s.reference.offset == u32::MAX => {
+                    ArchiveFile::None
+                }
                 FileLocation::None { .. } => return Err(invalid("file entry has an unusual type")),
                 FileLocation::External(_) => ArchiveFile::External(
                     String::from_utf8_lossy(f.location.external_path().unwrap_or(&[])).into(),
@@ -305,7 +323,133 @@ impl ArchiveItems {
             files,
             player_settings,
         };
+        if cafe {
+            let groups = items.file_groups();
+            for (i, f) in info.files.iter().enumerate() {
+                if matches!(items.files[i], ArchiveFile::None)
+                    && matches!(f.location, FileLocation::Internal(_))
+                {
+                    return Err(invalid("file entry has no data"));
+                }
+                if f.tail != items.file_entry_tail(&f.location, &groups[i]) {
+                    return Err(invalid(
+                        "file entry's group table does not match the groups",
+                    ));
+                }
+            }
+        }
         Ok(items)
+    }
+
+    /// For Wii U file entries: the groups that load each file, with a sequence counted once per sound and a wave archive only if the group holds a copy.
+    fn file_groups(&self) -> Vec<Vec<u32>> {
+        let mut uses: Vec<(u32, u32, u32)> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for (gi, g) in self.groups.iter().enumerate() {
+            let gi = gi as u32;
+            let Some(ArchiveFile::Group(spec)) = self.files.get(g.item.fields[0] as usize) else {
+                continue;
+            };
+            // Each use is the item that orders it, the file and whether it counts once.
+            let mut found: Vec<(u32, u32, bool)> = Vec::new();
+            for d in spec.dependencies.iter().flatten() {
+                let (kind, index) = (d.item.kind(), d.item.index());
+                match kind {
+                    item_type::SOUND => self.sound_uses(index, d.load_flags, &mut found),
+                    item_type::SOUND_GROUP => {
+                        let Some(sg) = self.sound_groups.get(index as usize) else {
+                            continue;
+                        };
+                        let sg = &sg.item;
+                        if sg.wave_sound_group.is_some() && d.load_flags & LOAD_WAVE_SOUND_SET != 0
+                        {
+                            for &f in sg.file_ids.iter().flatten() {
+                                found.push((d.item.0, f, true));
+                            }
+                        }
+                        if !sg.start_id.is_none() && !sg.end_id.is_none() {
+                            for si in sg.start_id.index()..=sg.end_id.index() {
+                                self.sound_uses(si, d.load_flags, &mut found);
+                            }
+                        }
+                    }
+                    item_type::BANK => self.bank_uses(d.item, d.load_flags, &mut found),
+                    _ => {}
+                }
+            }
+            let embedded = |file: u32| spec.files.iter().any(|f| f.file_id == file && f.embedded);
+            for (wi, w) in self.wave_archives.iter().enumerate() {
+                if embedded(w.item.fields[0]) {
+                    let id = ItemId::new(item_type::WAVE_ARCHIVE, wi as u32);
+                    found.push((id.0, w.item.fields[0], true));
+                }
+            }
+            for (key, file, once) in found {
+                let counted = if ItemId(key).kind() == item_type::WAVE_ARCHIVE {
+                    embedded(file)
+                } else {
+                    spec.files.iter().any(|f| f.file_id == file)
+                };
+                if counted && (!once || seen.insert((gi, file))) {
+                    uses.push((key, gi, file));
+                }
+            }
+        }
+        uses.sort_by_key(|&(key, gi, _)| (key, gi));
+        let mut out = alloc::vec![Vec::new(); self.files.len()];
+        for (_, gi, file) in uses {
+            if let Some(list) = out.get_mut(file as usize) {
+                list.push(gi);
+            }
+        }
+        out
+    }
+
+    fn sound_uses(&self, index: u32, flags: u32, out: &mut Vec<(u32, u32, bool)>) {
+        let Some(s) = self.sounds.get(index as usize) else {
+            return;
+        };
+        let key = ItemId::new(item_type::SOUND, index).0;
+        match &s.item.detail {
+            SoundDetail::Sequence(q) => {
+                if flags & LOAD_SEQUENCE != 0 {
+                    out.push((key, s.item.file_id, false));
+                }
+                for &b in q.banks.iter().filter(|b| !b.is_none()) {
+                    self.bank_uses(b, flags, out);
+                }
+            }
+            SoundDetail::Wave(_) => {
+                if flags & LOAD_WAVE_SOUND_SET != 0 {
+                    out.push((key, s.item.file_id, true));
+                }
+            }
+            _ => out.push((key, s.item.file_id, false)),
+        }
+    }
+
+    fn bank_uses(&self, bank: ItemId, flags: u32, out: &mut Vec<(u32, u32, bool)>) {
+        if flags & LOAD_BANK != 0 {
+            if let Some(b) = self.banks.get(bank.index() as usize) {
+                out.push((bank.0, b.item.file_id, true));
+            }
+        }
+    }
+
+    /// The bytes after a file entry's location: on Wii U, the table of `groups` for a file with an internal location.
+    fn file_entry_tail(&self, location: &FileLocation, groups: &[u32]) -> Vec<u8> {
+        if self.flavor != Flavor::Cafe || !matches!(location, FileLocation::Internal(_)) {
+            return Vec::new();
+        }
+        let mut w = crate::Writer::new(self.flavor.endian());
+        w.u16(FILE_GROUPS);
+        w.u16(0);
+        w.u32(FILE_GROUPS_OFFSET);
+        w.u32(groups.len() as u32);
+        for &g in groups {
+            ItemId::new(item_type::GROUP, g).write(&mut w);
+        }
+        w.into_inner()
     }
 
     /// Names in string index order, with their item IDs: sounds, sound groups, banks, wave
@@ -495,7 +639,9 @@ impl ArchiveItems {
             }
         }
 
-        for f in &self.files {
+        let cafe = self.flavor == Flavor::Cafe;
+        let file_groups = if cafe { self.file_groups() } else { Vec::new() };
+        for (i, f) in self.files.iter().enumerate() {
             let location = match f {
                 ArchiveFile::Internal(_) => {
                     FileLocation::Internal(SizedReference::new(type_id::SAMPLE_DATA, 0, 0))
@@ -507,13 +653,18 @@ impl ArchiveItems {
                     raw.resize(raw.len().next_multiple_of(4), 0);
                     FileLocation::External(raw)
                 }
+                ArchiveFile::GroupOnly(_) if cafe => {
+                    FileLocation::Internal(SizedReference::new(0, u32::MAX, u32::MAX))
+                }
                 ArchiveFile::GroupOnly(_) | ArchiveFile::None => FileLocation::None { type_id: 0 },
             };
+            let groups = file_groups.get(i).map_or(&[][..], Vec::as_slice);
+            let tail = self.file_entry_tail(&location, groups);
             info.files.push(FileInfo {
                 location,
                 location_reserved: 0,
                 options: OptionParams::default(),
-                tail: Vec::new(),
+                tail,
             });
         }
 
