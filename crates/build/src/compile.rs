@@ -998,6 +998,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
             files,
             dependencies: cafe.then(Vec::new),
             unpadded_end: false,
+            copies: Default::default(),
         });
         items.groups.push(Named::new(
             &g.name,

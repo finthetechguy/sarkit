@@ -1,7 +1,7 @@
 //! Sound archives built from their items, with names, item IDs, the file table and the FILE
 //! block all worked out here rather than copied.
 
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -75,6 +75,8 @@ pub struct GroupSpec {
     pub dependencies: Option<Vec<Dependency>>,
     /// True to end the group file without its last padding, as some Wii U groups are stored.
     pub unpadded_end: bool,
+    /// The group's own copies of embedded files that differ from the archive's file, by file ID.
+    pub copies: BTreeMap<u32, Vec<u8>>,
 }
 
 /// One entry of the file table, with its data.
@@ -274,6 +276,7 @@ impl ArchiveItems {
                 continue;
             }
             let group = Group::from_bytes(a.file_data(gi as u32)?)?;
+            let mut copies = BTreeMap::new();
             for e in &group.entries {
                 let (Some(data), Some(slot)) = (&e.data, files.get_mut(e.file_id as usize)) else {
                     continue;
@@ -281,10 +284,13 @@ impl ArchiveItems {
                 match slot {
                     ArchiveFile::None => *slot = ArchiveFile::GroupOnly(data.clone()),
                     ArchiveFile::GroupOnly(d) | ArchiveFile::Internal(d) if d != data => {
-                        return Err(invalid("group holds a different copy of a file"));
+                        copies.insert(e.file_id, data.clone());
                     }
                     _ => {}
                 }
+            }
+            if let ArchiveFile::Group(spec) = &mut files[gi] {
+                spec.copies = copies;
             }
         }
 
@@ -488,6 +494,9 @@ impl ArchiveItems {
         for f in &spec.files {
             let data = match (f.embedded, self.files.get(f.file_id as usize)) {
                 (false, _) => None,
+                (true, _) if spec.copies.contains_key(&f.file_id) => {
+                    spec.copies.get(&f.file_id).cloned()
+                }
                 (true, Some(ArchiveFile::Internal(d) | ArchiveFile::GroupOnly(d))) => {
                     Some(d.clone())
                 }
@@ -583,7 +592,7 @@ impl ArchiveItems {
             info.players.push(item);
         }
 
-        // The first group that embeds each file holds the archive's copy.
+        // The first group that embeds each file, with no copy of its own, holds the archive's copy.
         let mut holder: Vec<Option<usize>> = alloc::vec![None; self.files.len()];
         let mut groups: Vec<Option<(Group, Vec<u8>)>> = Vec::with_capacity(self.files.len());
         for (i, f) in self.files.iter().enumerate() {
@@ -591,7 +600,11 @@ impl ArchiveItems {
                 groups.push(None);
                 continue;
             };
-            for g in spec.files.iter().filter(|g| g.embedded) {
+            let shared = spec
+                .files
+                .iter()
+                .filter(|g| g.embedded && !spec.copies.contains_key(&g.file_id));
+            for g in shared {
                 let slot = holder
                     .get_mut(g.file_id as usize)
                     .ok_or_else(|| invalid("group names a file that does not exist"))?;
@@ -714,6 +727,7 @@ impl GroupSpec {
                 .collect(),
             dependencies: g.dependencies,
             unpadded_end: g.unpadded_end,
+            copies: BTreeMap::new(),
         })
     }
 }
@@ -815,6 +829,7 @@ mod tests {
                     load_flags: u32::MAX,
                 }]),
                 unpadded_end: false,
+                copies: BTreeMap::new(),
             }),
             ArchiveFile::External("stream/STRM_A.bcstm".into()),
             ArchiveFile::None,
@@ -862,6 +877,22 @@ mod tests {
     }
 
     #[test]
+    fn a_group_keeps_its_own_copy() {
+        let mut items = sample(true);
+        if let ArchiveFile::Group(g) = &mut items.files[4] {
+            g.copies.insert(1, b"CSEQ-group-copy".to_vec());
+        }
+        let bytes = items.build().unwrap().to_bytes().unwrap();
+        let back = SoundArchive::from_bytes(&bytes).unwrap();
+        assert_eq!(back.file_data(1).unwrap(), b"CSEQ-second-file");
+        let group = Group::from_bytes(back.file_data(4).unwrap()).unwrap();
+        assert_eq!(group.file(1), Some(&b"CSEQ-group-copy"[..]));
+        let again = ArchiveItems::from_archive(&back).unwrap();
+        assert_eq!(again.files, items.files);
+        assert_eq!(again.build().unwrap().to_bytes().unwrap(), bytes);
+    }
+
+    #[test]
     fn rejects_bad_groups() {
         let mut items = sample(true);
         items.files[6] = ArchiveFile::Group(GroupSpec {
@@ -872,6 +903,7 @@ mod tests {
             }],
             dependencies: None,
             unpadded_end: false,
+            copies: BTreeMap::new(),
         });
         assert!(items.build().is_err());
         if let ArchiveFile::Group(g) = &mut items.files[6] {
