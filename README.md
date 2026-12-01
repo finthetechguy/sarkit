@@ -14,11 +14,11 @@ A toolkit for NintendoWare-format sound archives. It can read, play, convert and
 
 | Console | Files | Read and write | Play | Build, unpack and patch |
 |---|---|---|---|---|
-| 3DS | `.bcsar`, `.bcseq`, `.bcbnk`, `.bcwar`, `.bcwav`, `.bcstm` … | yes | yes, with the 3DS DSP's timing and filters | yes |
-| Wii U | `.bfsar`, `.bfseq`, `.bfbnk`, `.bfwar`, `.bfwav`, `.bfstm` … | yes | yes, with the Wii U mixer's timing and filters | yes, with `platform = "wiiu"` in the manifest |
-| Switch | `.bfsar` (little-endian) | recognised, but untested: no Switch files were checked | no | no |
+| 3DS | `.bcsar`, `.bcseq`, `.bcbnk`, `.bcwar`, `.bcwav`, `.bcstm` … | yes | yes | yes |
+| Wii U | `.bfsar`, `.bfseq`, `.bfbnk`, `.bfwar`, `.bfwav`, `.bfstm` … | yes | yes | yes |
+| Switch | `.bfsar` | no | no | no |
 
-Wii U playback is picked from the archive, or set with `--platform`. AAC stream sounds, which a few Wii U archives name, are not played.
+_Switch support is planned._
 
 ## Install
 
@@ -122,6 +122,8 @@ engine.stop(handle, 500);
 ## Notes
 
 sarkit is not affiliated with or endorsed by Nintendo. Nintendo, NintendoWare, Nintendo 3DS and Wii U are trademarks of Nintendo.
+
+No Nintendo assets or audio is provived with sarkit, you must dump audio archives from your own games and applications.
 
 ## Licence
 
