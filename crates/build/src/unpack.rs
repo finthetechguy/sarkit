@@ -155,14 +155,14 @@ fn int(v: impl Into<i64>) -> Value {
 
 const PAN_CURVES: [&str; 9] = [
     "sqrt",
-    "sqrt-0-db",
-    "sqrt-0-db-clamp",
+    "sqrt0-db",
+    "sqrt0-db-clamp",
     "sincos",
-    "sincos-0-db",
-    "sincos-0-db-clamp",
+    "sincos0-db",
+    "sincos0-db-clamp",
     "linear",
-    "linear-0-db",
-    "linear-0-db-clamp",
+    "linear0-db",
+    "linear0-db-clamp",
 ];
 
 /// The settings every sound has, leaving out the defaults.
@@ -873,6 +873,20 @@ fn fix_ids(lists: &mut [&mut Vec<Value>], index: &BTreeMap<&str, u32>) {
             if let (Some(&id), Value::Table(t)) = (index.get(n.as_str()), v) {
                 t.insert("id".into(), int(id));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::PanCurve;
+
+    #[test]
+    fn pan_curve_names_match_the_manifest() {
+        for (i, name) in PAN_CURVES.iter().enumerate() {
+            let curve: PanCurve = Value::from(*name).try_into().unwrap();
+            assert_eq!(curve as usize, i, "{name}");
         }
     }
 }
