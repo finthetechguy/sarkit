@@ -322,6 +322,65 @@ fn pad(pos: usize) -> usize {
 }
 
 /// Reads the reference table at the start of a block body and returns the target of each entry.
+/// The files embedded in group `bytes`, by archive file ID, without copying them or checking the rest of the layout.
+///
+/// The padding after the last block may be missing, as it is when the group is stored in an archive.
+pub fn embedded_files(bytes: &[u8]) -> Result<Vec<(u32, &[u8])>> {
+    let header = FileHeader::read(&mut Reader::new(bytes, Endian::Little)).context("header")?;
+    if &header.magic[1..] != b"GRP" {
+        return Err(Error::new(
+            ErrorKind::BadMagic {
+                expected: *b"CGRP",
+                found: header.magic,
+            },
+            0,
+        ));
+    }
+    let file = Reader::new(bytes, header.endian);
+    let find = |kind: u16| {
+        header
+            .blocks
+            .iter()
+            .find(|b| b.reference.type_id == kind)
+            .map(|b| (b.reference.offset as usize, b.size as usize))
+    };
+    let (Some((info_at, info_len)), Some((files_at, _))) = (
+        find(type_id::GROUP_INFO_BLOCK),
+        find(type_id::GROUP_FILE_BLOCK),
+    ) else {
+        return Err(Error::new(
+            ErrorKind::Invalid("expected INFO and FILE blocks"),
+            0,
+        ));
+    };
+    let info =
+        block_body(&file.sub(info_at, info_len).context("INFO")?, *b"INFO").context("INFO")?;
+    // The FILE block may end before its stated size, so only its magic is checked.
+    file.at(files_at)?.expect_magic(*b"FILE").context("FILE")?;
+    let body_at = files_at.checked_add(8).filter(|&at| at <= bytes.len());
+    let body_at = body_at
+        .ok_or_else(|| file.error_at(files_at, ErrorKind::Invalid("FILE block cut short")))?;
+    let files = file.sub(body_at, bytes.len() - body_at)?;
+    let mut out = Vec::new();
+    for (i, at) in read_table(&info, FILE_ENTRY)
+        .context("INFO")?
+        .into_iter()
+        .enumerate()
+    {
+        let mut c = info.at(at)?;
+        let file_id = c.u32()?;
+        let loc = SizedReference::read(&mut c).context(("entry", i))?;
+        if !loc.reference.is_null() {
+            let data = files
+                .slice(loc.reference.offset as usize, loc.size as usize)
+                .context(("entry", i))
+                .context("FILE")?;
+            out.push((file_id, data));
+        }
+    }
+    Ok(out)
+}
+
 fn read_table(body: &Reader<'_>, expected: u16) -> Result<Vec<usize>> {
     let mut c = body.at(0)?;
     let count = c.u32()? as usize;
@@ -393,6 +452,18 @@ mod tests {
                 }]
             }),
             trailing_padding,
+        }
+    }
+
+    #[test]
+    fn embedded_files_borrow_the_stored_bytes() {
+        for endian in [Endian::Little, Endian::Big] {
+            for (infx, trailing) in [(false, false), (false, true), (true, false), (true, true)] {
+                let bytes = sample(endian, infx, trailing).to_bytes().unwrap();
+                let files = embedded_files(&bytes).unwrap();
+                let want: [(u32, &[u8]); 2] = [(4, &[1; 0x23]), (5, &[2; 0x10])];
+                assert_eq!(files, want, "{endian:?} infx {infx} trailing {trailing}");
+            }
         }
     }
 

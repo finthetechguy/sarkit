@@ -162,10 +162,14 @@ pub fn load_file<'a>(
     file_id: u32,
 ) -> Result<Cow<'a, [u8]>, LoadError> {
     let Some(path) = external_path(archive, file_id) else {
-        return archive
-            .file_data(file_id)
-            .map(Cow::Borrowed)
-            .map_err(LoadError::Format);
+        // A file with no data of its own may be stored inside one of the archive's groups.
+        return match archive.file_data(file_id) {
+            Ok(data) => Ok(Cow::Borrowed(data)),
+            Err(e) => archive
+                .embedded_file(file_id)
+                .map(Cow::Borrowed)
+                .ok_or(LoadError::Format(e)),
+        };
     };
     let Some(files) = files else {
         let error = FileError::Missing;

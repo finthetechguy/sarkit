@@ -340,6 +340,18 @@ impl SoundArchive {
             .data(file_id as usize)
             .ok_or_else(|| missing("no data"))
     }
+
+    /// Bytes of a file stored only inside one of the archive's groups, when the group itself is stored in the archive.
+    pub fn embedded_file(&self, file_id: u32) -> Option<&[u8]> {
+        self.info.groups.iter().find_map(|g| {
+            let bytes = self.file_data(g.fields[0]).ok()?;
+            let files = crate::grp::embedded_files(bytes).ok()?;
+            files
+                .into_iter()
+                .find(|(id, _)| *id == file_id)
+                .map(|(_, d)| d)
+        })
+    }
 }
 
 fn to_u32(v: usize) -> Result<u32> {
