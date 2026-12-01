@@ -246,8 +246,9 @@ type Head = (
     Vec<SeekEntry>,
 );
 
-/// Reads the INFO and SEEK block bodies, given the size of the DATA block body.
-fn read_head(info: &Reader<'_>, seek: &Reader<'_>, data_len: usize) -> Result<Head> {
+/// Reads the INFO and SEEK block bodies, given the size of the DATA block body; `extra` reads
+/// the seek entries of one more block, as some encoders write.
+fn read_head(info: &Reader<'_>, seek: &Reader<'_>, data_len: usize, extra: bool) -> Result<Head> {
     let body = block_body(info, *b"INFO").context("INFO")?;
     let mut r = body.at(0)?;
     let info_ref = Reference::read(&mut r)?;
@@ -303,7 +304,8 @@ fn read_head(info: &Reader<'_>, seek: &Reader<'_>, data_len: usize) -> Result<He
     }
     let seek_body = block_body(seek, *b"SEEK").context("SEEK")?;
     let mut s = seek_body.at(0)?;
-    let entries = info.seek_blocks(data_len) * usize::from(info.channel_count);
+    let entries =
+        (info.seek_blocks(data_len) + usize::from(extra)) * usize::from(info.channel_count);
     s.check_count(entries, 4).context("SEEK")?;
     let seek = (0..entries)
         .map(|_| {
@@ -430,8 +432,8 @@ impl Stream {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let (header, blocks) = open_file(bytes, b"STM", *b"CSTM")?;
         let [
-            (type_id::STREAM_INFO_BLOCK, info),
-            (type_id::STREAM_SEEK_BLOCK, seek),
+            (type_id::STREAM_INFO_BLOCK, info_block),
+            (type_id::STREAM_SEEK_BLOCK, seek_block),
             (type_id::STREAM_DATA_BLOCK, data),
         ] = blocks.as_slice()
         else {
@@ -441,8 +443,8 @@ impl Stream {
             ));
         };
         let data = block_body(data, *b"DATA").context("DATA")?.data().to_vec();
-        let (info, tracks, channels, seek) = read_head(info, seek, data.len())?;
-        let stream = Stream {
+        let (info, tracks, channels, seek) = read_head(info_block, seek_block, data.len(), false)?;
+        let mut stream = Stream {
             header,
             info,
             tracks,
@@ -450,13 +452,19 @@ impl Stream {
             seek,
             data,
         };
-        if stream.to_bytes()? != bytes {
-            return Err(Error::new(
-                ErrorKind::Invalid("stream is not in the standard layout"),
-                0,
-            ));
+        if stream.to_bytes()? == bytes {
+            return Ok(stream);
         }
-        Ok(stream)
+        if let Ok((.., seek)) = read_head(info_block, seek_block, stream.data.len(), true) {
+            stream.seek = seek;
+            if stream.to_bytes()? == bytes {
+                return Ok(stream);
+            }
+        }
+        Err(Error::new(
+            ErrorKind::Invalid("stream is not in the standard layout"),
+            0,
+        ))
     }
 
     /// Writes the file in the standard layout.
@@ -667,20 +675,23 @@ impl StreamHeader {
             return Err(d.error_at(4, ErrorKind::Invalid("block size does not match")))
                 .context("DATA");
         }
-        let (stream_info, tracks, channels, seek_entries) =
-            read_head(&info_block, &seek_block, data.size as usize - 8)?;
-        let (w, s) = write_head(
-            &header,
-            &stream_info,
-            tracks.as_deref(),
-            &channels,
-            &seek_entries,
-        )?;
-        if w.as_slice() != info_block.data() || s.as_slice() != seek_block.data() {
-            return Err(Error::new(
-                ErrorKind::Invalid("stream is not in the standard layout"),
-                0,
-            ));
+        let data_len = data.size as usize - 8;
+        let (stream_info, tracks, channels, mut seek_entries) =
+            read_head(&info_block, &seek_block, data_len, false)?;
+        let standard = |seek: &[SeekEntry]| -> Result<bool> {
+            let (w, s) = write_head(&header, &stream_info, tracks.as_deref(), &channels, seek)?;
+            Ok(w.as_slice() == info_block.data() && s.as_slice() == seek_block.data())
+        };
+        if !standard(&seek_entries)? {
+            match read_head(&info_block, &seek_block, data_len, true) {
+                Ok((.., seek)) if standard(&seek)? => seek_entries = seek,
+                _ => {
+                    return Err(Error::new(
+                        ErrorKind::Invalid("stream is not in the standard layout"),
+                        0,
+                    ));
+                }
+            }
         }
         Ok(StreamHeader {
             data_offset: to_u32(data_at + 8)?,
@@ -865,6 +876,29 @@ mod tests {
         assert!(s.block(0, 2).is_none());
         assert_eq!(s.seek_entry(2, 1).unwrap().history1, 5);
         assert!(s.seek_entry(3, 0).is_none());
+    }
+
+    #[test]
+    fn seek_entry_past_the_last_block() {
+        for endian in [Endian::Little, Endian::Big] {
+            let mut stream = sample(endian, true);
+            stream.seek.extend([
+                SeekEntry {
+                    history1: 7,
+                    history2: -7,
+                },
+                SeekEntry {
+                    history1: 8,
+                    history2: -8,
+                },
+            ]);
+            let bytes = stream.to_bytes().unwrap();
+            let back = Stream::from_bytes(&bytes).unwrap();
+            assert_eq!(back.seek, stream.seek);
+            assert_eq!(back.to_bytes().unwrap(), bytes);
+            let h = read_prefix(&bytes).unwrap();
+            assert_eq!(h.seek, stream.seek);
+        }
     }
 
     /// Reads a prefix the way a host would: asking [`StreamHeader::prefix_len`] until it settles.
