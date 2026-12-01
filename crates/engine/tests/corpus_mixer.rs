@@ -133,7 +133,7 @@ fn scenario(bank: &ResolvedBank, number: u32) -> u64 {
         speed,
         target: LfoTarget::from(kind),
         range,
-        delay_ms: 0,
+        ..Lfo::default()
     };
     let on = |mixer: &mut Mixer, track, key: i32, controls: Controls, tie, glide: (f32, i32)| {
         let Some((region, _)) = bank.find(2, key as u8) else {

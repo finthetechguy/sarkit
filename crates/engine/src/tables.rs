@@ -13,6 +13,7 @@
 //!   `128 × 2^(i / 16)` Hz, both two-pole. Band-pass rows are a first-order prototype between a bottom edge
 //!   (`32 × 2^(i / 32)`, `16 × 2^(i / 16)` and `32 × 2^(i / 16)` Hz for the 512, 1024 and 2048 tables) and a top edge
 //!   `8192 × 2^(−(i + 2) / 32)` Hz, doubled for 2048. Three band-pass values sit on a rounding tie and are fixed by hand.
+//! - `BIQUAD_*_48K`: the same designs at 48,000 Hz, the second set on Switch, with each value plus 0.5 cut to an integer.
 
 include!(concat!(env!("OUT_DIR"), "/tables.rs"));
 

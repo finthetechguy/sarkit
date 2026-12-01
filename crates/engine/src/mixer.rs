@@ -75,6 +75,8 @@ pub struct Mixer {
     serial: u64,
     allocation: Allocation,
     platform: PlatformProfile,
+    /// Seeds each voice's random state for the Switch LFO's random curve.
+    lfo_rng: u32,
 }
 
 impl Mixer {
@@ -93,6 +95,7 @@ impl Mixer {
             serial: 0,
             allocation: Allocation::default(),
             platform: PlatformProfile::default(),
+            lfo_rng: crate::seq::DEFAULT_SEED,
         }
     }
 
@@ -252,6 +255,11 @@ impl Mixer {
         voice.owner = self.owner;
         voice.serial = self.tick_order();
         voice.priority_order = voice.serial;
+        self.lfo_rng = self
+            .lfo_rng
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
+        voice.lfo_rng = self.lfo_rng;
         self.voices[slot] = Some(voice);
         if region.key_group != 0 {
             // A note in a key group cuts off the track's other notes in the same group.

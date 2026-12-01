@@ -39,12 +39,14 @@ pub(crate) struct Engine {
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub(crate) enum Platform {
-    /// From the archive: Wii U for `.bfsar`, 3DS otherwise.
+    /// From the archive: Wii U for big-endian `.bfsar`, Switch for little-endian `.bfsar`, 3DS otherwise.
     Auto,
     /// 3DS.
     Ctr,
     /// Wii U.
     Cafe,
+    /// Switch.
+    Nx,
 }
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -189,6 +191,7 @@ impl Engine {
             Platform::Auto => PlatformProfile::of(archive),
             Platform::Ctr => PlatformProfile::Ctr,
             Platform::Cafe => PlatformProfile::Cafe,
+            Platform::Nx => PlatformProfile::Nx,
         };
         options.platform = Some(platform);
         options.master_gain = self.gain;

@@ -11,6 +11,7 @@ use sarkit_format::seq::event::{self, Arg, Command};
 use crate::bank::ResolvedBank;
 use crate::math;
 use crate::mixer::Mixer;
+use crate::platform::PlatformProfile;
 use crate::voice::{Controls, EnvelopeOverrides, Lfo, LfoTarget, Note, Portamento};
 
 /// Number of tracks.
@@ -104,6 +105,12 @@ pub enum Kind {
     MainVolume,
     /// LFO delay (`0xE0`).
     ModDelay,
+    /// LFO start phase on Switch (`0xBD`).
+    ModPhase,
+    /// LFO wave shape on Switch (`0xBE`).
+    ModCurve,
+    /// LFO period on Switch (`0xE4`).
+    ModPeriod,
     /// Low-pass cutoff (`0xD8`).
     LowpassCutoff,
     /// Sweep pitch (`0xE3`).
@@ -190,6 +197,8 @@ fn control_kind(op: u8) -> Kind {
         0xb2 => Kind::Monophonic,
         0xb3 => Kind::VelocityRange,
         0xb6 => Kind::BankSelect,
+        0xbd => Kind::ModPhase,
+        0xbe => Kind::ModCurve,
         0xb4 => Kind::BiquadType,
         0xb5 => Kind::BiquadValue,
         0xc0 => Kind::Pan,
@@ -293,6 +302,7 @@ impl SeqEvent {
                     0xe0 => Kind::ModDelay,
                     0xe1 => Kind::Tempo,
                     0xe3 => Kind::SweepPitch,
+                    0xe4 => Kind::ModPeriod,
                     _ => Kind::Other,
                 };
                 ev.op = op;
@@ -428,6 +438,8 @@ pub struct Track {
     mod_range: i32,
     /// LFO delay in milliseconds.
     mod_delay: i32,
+    mod_curve: u8,
+    mod_phase: u8,
     /// Envelope hold override; values above 127 leave the region's hold.
     hold: i64,
     monophonic: bool,
@@ -478,6 +490,8 @@ impl Track {
             mod_type: 0,
             mod_range: 1,
             mod_delay: 0,
+            mod_curve: 0,
+            mod_phase: 0,
             hold: 255,
             monophonic: false,
             velocity_range: 127,
@@ -524,6 +538,8 @@ impl Track {
             target: LfoTarget::from(self.mod_type),
             range: self.mod_range,
             delay_ms: self.mod_delay,
+            curve: self.mod_curve,
+            phase: self.mod_phase,
         }
     }
 
@@ -1137,6 +1153,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
         observer: &mut Option<&mut dyn Observer>,
     ) -> bool {
         let observed = observer.is_some();
+        let switch = mixer.platform() == PlatformProfile::Nx;
         let t = &mut self.tracks[i];
         let next = ev.next_pc;
         t.pc = next;
@@ -1240,6 +1257,17 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
             Kind::MainVolume => self.main_volume = ev.value as u8,
             // 5 ms per unit.
             Kind::ModDelay => t.mod_delay = (ev.value as i32).wrapping_mul(5),
+            Kind::ModPhase if switch => t.mod_phase = ev.value as u8,
+            Kind::ModCurve if switch => t.mod_curve = ev.value as u8,
+            Kind::ModPeriod if switch => {
+                // The period is in units of 10 ms, and 0 holds the LFO still.
+                let period = ev.value as i16;
+                t.mod_speed = if period == 0 {
+                    0.0
+                } else {
+                    100.0 / f32::from(period)
+                };
+            }
             Kind::SweepPitch => t.sweep_pitch = ev.value as i16 as f32 / 64.0,
             Kind::EnvHold => t.hold = i64::from(ev.value as i16),
             Kind::EnvReset => {
@@ -1351,7 +1379,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
                 t.stop();
                 return true;
             }
-            Kind::AllocTrack | Kind::Other => {}
+            Kind::AllocTrack | Kind::ModPhase | Kind::ModCurve | Kind::ModPeriod | Kind::Other => {}
         }
         false
     }

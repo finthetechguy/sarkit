@@ -11,13 +11,16 @@ pub enum PlatformProfile {
     Ctr,
     /// Wii U: 96-sample frames at 32000 Hz, exactly 3 ms, and 96 voices.
     Cafe,
+    /// Switch: 240-sample frames at 48000 Hz, exactly 5 ms, and 96 voices.
+    Nx,
 }
 
 impl PlatformProfile {
-    /// The profile for the archive's file family; anything other than Wii U plays as 3DS.
+    /// The profile for the archive's file family; an unknown family plays as 3DS.
     pub fn of(archive: &SoundArchive) -> Self {
         match archive.header().flavor() {
             Some(Flavor::Cafe) => Self::Cafe,
+            Some(Flavor::Nx) => Self::Nx,
             _ => Self::Ctr,
         }
     }
@@ -26,7 +29,7 @@ impl PlatformProfile {
     pub fn hardware_voices(self) -> usize {
         match self {
             Self::Ctr => 24,
-            Self::Cafe => 96,
+            Self::Cafe | Self::Nx => 96,
         }
     }
 
@@ -35,13 +38,14 @@ impl PlatformProfile {
         match self {
             Self::Ctr => 32_728.5,
             Self::Cafe => 32_000.0,
+            Self::Nx => 48_000.0,
         }
     }
 
     /// Milliseconds each sound frame counts as for envelopes, LFOs and glides.
     pub fn frame_ms(self) -> i64 {
         match self {
-            Self::Ctr => 5,
+            Self::Ctr | Self::Nx => 5,
             Self::Cafe => 3,
         }
     }
@@ -51,6 +55,7 @@ impl PlatformProfile {
         match self {
             Self::Ctr => 160_000.0 / 32_728.5,
             Self::Cafe => 3.0,
+            Self::Nx => 5.0,
         }
     }
 
@@ -60,6 +65,7 @@ impl PlatformProfile {
         match self {
             Self::Ctr => (k * 320 / 65457) as u64,
             Self::Cafe => (k * 3 / 1000) as u64,
+            Self::Nx => (k / 200) as u64,
         }
     }
 }
@@ -72,7 +78,12 @@ mod tests {
     fn frames_line_up_with_the_mixer() {
         assert_eq!(PlatformProfile::Cafe.frame_start(1000, 48000), 144_000);
         assert_eq!(PlatformProfile::Ctr.frame_start(65457, 48000), 48000 * 320);
-        for p in [PlatformProfile::Ctr, PlatformProfile::Cafe] {
+        assert_eq!(PlatformProfile::Nx.frame_start(1, 48000), 240);
+        for p in [
+            PlatformProfile::Ctr,
+            PlatformProfile::Cafe,
+            PlatformProfile::Nx,
+        ] {
             let ms = p.frame_ms_real();
             let real = p.frame_start(1_000_000, 32000) as f64 / 32.0;
             assert!((real / 1_000_000.0 - ms).abs() < 1e-6, "{p:?}");
