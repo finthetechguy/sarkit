@@ -245,6 +245,7 @@ fn group(bank: Vec<u8>, warc: Vec<u8>) -> Result<Vec<u8>, String> {
         ],
         dependencies: None,
         trailing_padding: true,
+        unpadded_end: false,
     }
     .to_bytes()
     .map_err(err)

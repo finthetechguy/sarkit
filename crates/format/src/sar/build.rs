@@ -73,6 +73,8 @@ pub struct GroupSpec {
     pub files: Vec<GroupFile>,
     /// Items whose files the group loads, or `None` for no dependency table.
     pub dependencies: Option<Vec<Dependency>>,
+    /// True to end the group file without its last padding, as some Wii U groups are stored.
+    pub unpadded_end: bool,
 }
 
 /// One entry of the file table, with its data.
@@ -510,6 +512,7 @@ impl ArchiveItems {
             entries,
             dependencies: spec.dependencies.clone(),
             trailing_padding: false,
+            unpadded_end: spec.unpadded_end,
         })
     }
 
@@ -710,6 +713,7 @@ impl GroupSpec {
                 })
                 .collect(),
             dependencies: g.dependencies,
+            unpadded_end: g.unpadded_end,
         })
     }
 }
@@ -810,6 +814,7 @@ mod tests {
                     item: ItemId::new(item_type::SOUND, 1),
                     load_flags: u32::MAX,
                 }]),
+                unpadded_end: false,
             }),
             ArchiveFile::External("stream/STRM_A.bcstm".into()),
             ArchiveFile::None,
@@ -866,6 +871,7 @@ mod tests {
                 embedded: true,
             }],
             dependencies: None,
+            unpadded_end: false,
         });
         assert!(items.build().is_err());
         if let ArchiveFile::Group(g) = &mut items.files[6] {

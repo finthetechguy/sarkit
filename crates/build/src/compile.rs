@@ -997,6 +997,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
             version: if cafe { 0x0001_0000 } else { GROUP_VERSION },
             files,
             dependencies: cafe.then(Vec::new),
+            unpadded_end: false,
         });
         items.groups.push(Named::new(
             &g.name,

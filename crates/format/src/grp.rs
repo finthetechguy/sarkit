@@ -43,6 +43,8 @@ pub struct Group {
     pub dependencies: Option<Vec<Dependency>>,
     /// True if the padding after the last block's content is stored; archives usually leave it out.
     pub trailing_padding: bool,
+    /// True if the last block's size and the file size count only its content, as in some Wii U groups.
+    pub unpadded_end: bool,
 }
 
 /// One written block: its bytes up to the padded end, and the length of its content.
@@ -147,11 +149,13 @@ impl Group {
             }
             None => None,
         };
+        let unpadded_end = header.file_size as usize % ALIGN != 0;
         let group = Group {
             header,
             entries,
             dependencies,
             trailing_padding: bytes.len() == full_len,
+            unpadded_end,
         };
         let written = group.to_bytes()?;
         if written != bytes {
@@ -170,13 +174,12 @@ impl Group {
 
     /// Writes the file in the standard layout.
     ///
-    /// If the stored `header.file_size` is not a multiple of 0x20, the file uses the unpadded variant: the last
-    /// block's size and the file size count only its content, and no padding follows it. Some Wii U groups are
-    /// stored this way. Otherwise the last block is padded and [`Group::trailing_padding`] decides whether that
+    /// With [`Group::unpadded_end`], the last block's size and the file size count only its content, and no
+    /// padding follows it. Otherwise the last block is padded and [`Group::trailing_padding`] decides whether that
     /// padding is written.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         let endian = self.header.endian;
-        let unpadded_end = self.header.file_size as usize % ALIGN != 0;
+        let unpadded_end = self.unpadded_end;
         let mut header = self.header.clone();
         let mut pos = usize::from(header.header_size);
         let mut blocks = Vec::with_capacity(header.blocks.len());
@@ -452,6 +455,7 @@ mod tests {
                 }]
             }),
             trailing_padding,
+            unpadded_end: false,
         }
     }
 
@@ -496,7 +500,7 @@ mod tests {
         // Some Wii U groups end with an INFX block whose size, and the file size, leave out the padding.
         let mut group = sample(Endian::Big, true, false);
         let padded = group.to_bytes().unwrap();
-        group.header.file_size = 1;
+        group.unpadded_end = true;
         let bytes = group.to_bytes().unwrap();
         let infx = 12 + 16;
         assert_eq!(bytes.len(), padded.len() - (ALIGN - infx));
