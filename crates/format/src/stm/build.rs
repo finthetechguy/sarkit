@@ -294,6 +294,7 @@ impl Stream {
                         .or(spec.loop_points)
                         .unwrap_or((0, len as u32))
                 }),
+                extra: None,
                 no_tracks_type: 0,
             },
             tracks: spec.tracks.clone(),

@@ -62,6 +62,8 @@ pub struct StreamInfo {
     /// Loop start and end before the loop was moved to a block boundary, which version 2.3 files
     /// add after the region settings.
     pub original_loop: Option<(u32, u32)>,
+    /// A value of unknown use that version 5.0 files add after the original loop points.
+    pub extra: Option<u32>,
     /// Type of the track table reference when there is no track table, kept as read.
     pub no_tracks_type: u16,
 }
@@ -81,6 +83,8 @@ pub struct RegionInfo {
 const REGION_INFO_SIZE: usize = 12;
 /// Size of the original loop points when written.
 const ORIGINAL_LOOP_SIZE: usize = 8;
+/// Size of the extra value when written.
+const EXTRA_SIZE: usize = 4;
 
 /// A track: a group of channels played together.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -141,6 +145,7 @@ fn read_stream_info(r: &mut Reader<'_>) -> Result<StreamInfo> {
         sample_offset: 0,
         region: None,
         original_loop: None,
+        extra: None,
         no_tracks_type: 0,
     };
     let sample = Reference::read(r)?;
@@ -180,6 +185,9 @@ fn write_stream_info(i: &StreamInfo, w: &mut Writer) {
     if let Some((start, end)) = i.original_loop {
         w.u32(start);
         w.u32(end);
+    }
+    if let Some(extra) = i.extra {
+        w.u32(extra);
     }
 }
 
@@ -267,6 +275,9 @@ fn read_head(info: &Reader<'_>, seek: &Reader<'_>, data_len: usize, extra: bool)
             if room(REGION_INFO_SIZE + ORIGINAL_LOOP_SIZE) {
                 info.original_loop = Some((r.u32()?, r.u32()?));
             }
+            if room(REGION_INFO_SIZE + ORIGINAL_LOOP_SIZE + EXTRA_SIZE) {
+                info.extra = Some(r.u32()?);
+            }
             info
         }
         _ => {
@@ -336,13 +347,20 @@ fn write_head(
 
     let has_tracks = tracks.is_some();
     let tracks = tracks.unwrap_or(&[]);
-    let region = match (info.region, info.original_loop) {
-        (None, None) => 0,
-        (Some(_), None) => REGION_INFO_SIZE,
-        (Some(_), Some(_)) => REGION_INFO_SIZE + ORIGINAL_LOOP_SIZE,
-        (None, Some(_)) => {
+    let region = match (info.region, info.original_loop, info.extra) {
+        (None, None, None) => 0,
+        (Some(_), None, None) => REGION_INFO_SIZE,
+        (Some(_), Some(_), None) => REGION_INFO_SIZE + ORIGINAL_LOOP_SIZE,
+        (Some(_), Some(_), Some(_)) => REGION_INFO_SIZE + ORIGINAL_LOOP_SIZE + EXTRA_SIZE,
+        (None, Some(_), _) => {
             return Err(Error::new(
                 ErrorKind::Invalid("original loop points need region settings"),
+                0,
+            ));
+        }
+        (_, None, Some(_)) => {
+            return Err(Error::new(
+                ErrorKind::Invalid("extra value needs original loop points"),
                 0,
             ));
         }
@@ -788,6 +806,7 @@ mod tests {
                 sample_offset: 0x18,
                 region: None,
                 original_loop: None,
+                extra: None,
                 no_tracks_type: if tracks { 0 } else { type_id::REFERENCE_TABLE },
             },
             tracks: tracks.then(|| {
@@ -859,9 +878,19 @@ mod tests {
             assert_eq!(back.info, stream.info);
             assert_eq!(back.tracks, stream.tracks);
             assert_eq!(back.to_bytes().unwrap(), bytes);
+
+            stream.info.extra = Some(0x970D_DAD8);
+            let bytes = stream.to_bytes().unwrap();
+            let back = Stream::from_bytes(&bytes).unwrap();
+            assert_eq!(back.info, stream.info);
+            assert_eq!(back.tracks, stream.tracks);
+            assert_eq!(back.to_bytes().unwrap(), bytes);
         }
         let mut stream = sample(Endian::Little, false);
         stream.info.original_loop = Some((0, 140));
+        assert!(stream.to_bytes().is_err());
+        stream.info.original_loop = None;
+        stream.info.extra = Some(1);
         assert!(stream.to_bytes().is_err());
     }
 
