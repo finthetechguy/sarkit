@@ -267,7 +267,7 @@ impl Stream {
                 encoding: spec.codec as u8,
                 loop_flag: u8::from(loop_points.is_some()),
                 channel_count,
-                reserved: 0,
+                region_count: 0,
                 sample_rate: spec.sample_rate,
                 loop_start,
                 loop_end,
@@ -300,6 +300,7 @@ impl Stream {
             tracks: spec.tracks.clone(),
             channels: adpcm,
             seek,
+            regions: None,
             data,
         })
     }

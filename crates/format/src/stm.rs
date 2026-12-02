@@ -6,7 +6,7 @@ use core::ops::Range;
 use crate::common::{FileHeader, Reference, block_body, open_file, type_id, write_file};
 use crate::error::{Context, Error, ErrorKind, Result};
 use crate::reader::{Endian, Reader};
-use crate::wav::{AdpcmInfo, Codec};
+use crate::wav::{AdpcmInfo, Codec, DspContext, read_dsp_context};
 use crate::writer::Writer;
 
 mod build;
@@ -31,8 +31,8 @@ pub struct StreamInfo {
     pub loop_flag: u8,
     /// Number of channels.
     pub channel_count: u8,
-    /// Padding, kept as read.
-    pub reserved: u8,
+    /// Number of regions, which is zero when there is no REGN block.
+    pub region_count: u8,
     /// Sample rate in Hz.
     pub sample_rate: u32,
     /// Loop start in samples.
@@ -75,8 +75,19 @@ pub struct RegionInfo {
     pub size: u16,
     /// Padding, kept as read.
     pub reserved: u16,
-    /// Reference to the region table, which is null in every known file.
+    /// Reference to the region table in the REGN block body, or null when there is none.
     pub reference: Reference,
+}
+
+/// A named sample range of a stream, with the ADPCM history of each channel at its start.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Region {
+    /// First sample.
+    pub start: u32,
+    /// Sample after the last one.
+    pub end: u32,
+    /// DSP-ADPCM state of each channel at `start`.
+    pub contexts: Vec<DspContext>,
 }
 
 /// Size of the region settings when written.
@@ -121,6 +132,8 @@ pub struct Stream {
     pub channels: Vec<AdpcmInfo>,
     /// Seek entries, block by block and channel by channel inside each block.
     pub seek: Vec<SeekEntry>,
+    /// Regions, or `None` if the file has no REGN block.
+    pub regions: Option<Vec<Region>>,
     /// The DATA block body.
     pub data: Vec<u8>,
 }
@@ -130,7 +143,7 @@ fn read_stream_info(r: &mut Reader<'_>) -> Result<StreamInfo> {
         encoding: r.u8()?,
         loop_flag: r.u8()?,
         channel_count: r.u8()?,
-        reserved: r.u8()?,
+        region_count: r.u8()?,
         sample_rate: r.u32()?,
         loop_start: r.u32()?,
         loop_end: r.u32()?,
@@ -160,7 +173,7 @@ fn write_stream_info(i: &StreamInfo, w: &mut Writer) {
     w.u8(i.encoding);
     w.u8(i.loop_flag);
     w.u8(i.channel_count);
-    w.u8(i.reserved);
+    w.u8(i.region_count);
     for v in [
         i.sample_rate,
         i.loop_start,
@@ -445,29 +458,111 @@ fn write_head(
     Ok((w, s))
 }
 
+/// Where the region table starts in the REGN block body and the size of one entry.
+fn region_layout(info: &StreamInfo) -> Result<(usize, usize)> {
+    let bad = |what| Error::new(ErrorKind::Invalid(what), 0);
+    let region = info
+        .region
+        .ok_or_else(|| bad("regions need region settings"))?;
+    let at = region
+        .reference
+        .target(0)
+        .ok_or_else(|| bad("null region reference"))?;
+    let size = usize::from(region.size);
+    if size < 8 + 6 * usize::from(info.channel_count) {
+        return Err(bad("region entry too small"));
+    }
+    Ok((at, size))
+}
+
+/// Reads the REGN block.
+fn read_regions(block: &Reader<'_>, info: &StreamInfo) -> Result<Vec<Region>> {
+    let body = block_body(block, *b"REGN")?;
+    let (at, size) = region_layout(info)?;
+    let count = usize::from(info.region_count);
+    (0..count)
+        .map(|i| {
+            let mut r = body.at(at + i * size)?;
+            Ok(Region {
+                start: r.u32()?,
+                end: r.u32()?,
+                contexts: (0..info.channel_count)
+                    .map(|_| read_dsp_context(&mut r))
+                    .collect::<Result<_>>()?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()
+        .context("REGN")
+}
+
+/// The REGN block in the standard layout.
+fn write_regions(header: &FileHeader, info: &StreamInfo, regions: &[Region]) -> Result<Writer> {
+    let (at, size) = region_layout(info)?;
+    let bad = |what| Error::new(ErrorKind::Invalid(what), 0);
+    if regions.len() != usize::from(info.region_count) {
+        return Err(bad("region count does not match"));
+    }
+    let mut w = Writer::new(header.endian);
+    w.bytes(b"REGN");
+    let block_size = w.reserve_u32();
+    w.pad_to(8 + at, 0)?;
+    for region in regions {
+        if region.contexts.len() != usize::from(info.channel_count) {
+            return Err(bad("region context count does not match"));
+        }
+        let entry = w.pos();
+        w.u32(region.start);
+        w.u32(region.end);
+        for c in &region.contexts {
+            w.u16(c.predictor_scale);
+            w.i16(c.history1);
+            w.i16(c.history2);
+        }
+        w.pad_to(entry + size, 0)?;
+    }
+    w.pad_to(w.pos().next_multiple_of(ALIGN), 0)?;
+    w.patch_offset(block_size, 0)?;
+    Ok(w)
+}
+
+/// Splits the blocks of a stream into INFO, SEEK, REGN if present, and DATA.
+fn stream_blocks<T: Copy>(blocks: &[(u16, T)]) -> Result<(T, T, Option<T>, T)> {
+    use type_id::{STREAM_DATA_BLOCK, STREAM_INFO_BLOCK, STREAM_REGION_BLOCK, STREAM_SEEK_BLOCK};
+    match blocks {
+        [
+            (STREAM_INFO_BLOCK, info),
+            (STREAM_SEEK_BLOCK, seek),
+            (STREAM_DATA_BLOCK, data),
+        ] => Ok((*info, *seek, None, *data)),
+        [
+            (STREAM_INFO_BLOCK, info),
+            (STREAM_SEEK_BLOCK, seek),
+            (STREAM_REGION_BLOCK, regn),
+            (STREAM_DATA_BLOCK, data),
+        ] => Ok((*info, *seek, Some(*regn), *data)),
+        _ => Err(Error::new(
+            ErrorKind::Invalid("expected INFO, SEEK, an optional REGN and DATA blocks"),
+            0,
+        )),
+    }
+}
+
 impl Stream {
     /// Parses a stream file; only files in the standard layout are accepted.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let (header, blocks) = open_file(bytes, b"STM", *b"CSTM")?;
-        let [
-            (type_id::STREAM_INFO_BLOCK, info_block),
-            (type_id::STREAM_SEEK_BLOCK, seek_block),
-            (type_id::STREAM_DATA_BLOCK, data),
-        ] = blocks.as_slice()
-        else {
-            return Err(Error::new(
-                ErrorKind::Invalid("expected INFO, SEEK and DATA blocks"),
-                0,
-            ));
-        };
+        let refs: Vec<_> = blocks.iter().map(|(t, b)| (*t, b)).collect();
+        let (info_block, seek_block, regn_block, data) = stream_blocks(&refs)?;
         let data = block_body(data, *b"DATA").context("DATA")?.data().to_vec();
         let (info, tracks, channels, seek) = read_head(info_block, seek_block, data.len(), false)?;
+        let regions = regn_block.map(|b| read_regions(b, &info)).transpose()?;
         let mut stream = Stream {
             header,
             info,
             tracks,
             channels,
             seek,
+            regions,
             data,
         };
         if stream.to_bytes()? == bytes {
@@ -498,7 +593,16 @@ impl Stream {
         d.bytes(b"DATA");
         d.u32(to_u32(8 + self.data.len())?);
         d.bytes(&self.data);
-        write_file(&self.header, &[w.as_slice(), s.as_slice(), d.as_slice()])
+        match &self.regions {
+            Some(regions) => {
+                let r = write_regions(&self.header, &self.info, regions)?;
+                write_file(
+                    &self.header,
+                    &[w.as_slice(), s.as_slice(), r.as_slice(), d.as_slice()],
+                )
+            }
+            None => write_file(&self.header, &[w.as_slice(), s.as_slice(), d.as_slice()]),
+        }
     }
 
     /// The codec, if the encoding is known.
@@ -603,6 +707,8 @@ pub struct StreamHeader {
     pub channels: Vec<AdpcmInfo>,
     /// Seek entries, block by block and channel by channel inside each block.
     pub seek: Vec<SeekEntry>,
+    /// Regions, or `None` if the file has no REGN block.
+    pub regions: Option<Vec<Region>>,
     /// Offset of the DATA block body from the start of the file.
     pub data_offset: u32,
     /// Size of the DATA block body in bytes.
@@ -633,7 +739,7 @@ impl StreamHeader {
         Ok(data.reference.offset as usize + 8)
     }
 
-    /// Parses the header, INFO and SEEK blocks from the first [`StreamHeader::prefix_len`]
+    /// Parses the header, INFO, SEEK and REGN blocks from the first [`StreamHeader::prefix_len`]
     /// bytes of a stream file; the file must be in the standard layout.
     pub fn from_prefix(bytes: &[u8]) -> Result<Self> {
         let header = FileHeader::read(&mut Reader::new(bytes, Endian::Little)).context("header")?;
@@ -646,27 +752,14 @@ impl StreamHeader {
                 0,
             ));
         }
-        let [info, seek, data] = header.blocks.as_slice() else {
-            return Err(Error::new(
-                ErrorKind::Invalid("expected INFO, SEEK and DATA blocks"),
-                0,
-            ));
-        };
-        let types = [info, seek, data].map(|b| b.reference.type_id);
-        if types
-            != [
-                type_id::STREAM_INFO_BLOCK,
-                type_id::STREAM_SEEK_BLOCK,
-                type_id::STREAM_DATA_BLOCK,
-            ]
-        {
-            return Err(Error::new(
-                ErrorKind::Invalid("expected INFO, SEEK and DATA blocks"),
-                0,
-            ));
-        }
+        let refs: Vec<_> = header
+            .blocks
+            .iter()
+            .map(|b| (b.reference.type_id, b))
+            .collect();
+        let (info, seek, regn, data) = stream_blocks(&refs)?;
         let mut pos = usize::from(header.header_size);
-        for (i, b) in [info, seek, data].into_iter().enumerate() {
+        for (i, b) in header.blocks.iter().enumerate() {
             let at = b.reference.offset as usize;
             if at != pos || (b.size as usize) < 8 {
                 return Err(Error::new(
@@ -686,6 +779,9 @@ impl StreamHeader {
         let file = Reader::new(bytes, header.endian);
         let info_block = file.sub(info.reference.offset as usize, info.size as usize)?;
         let seek_block = file.sub(seek.reference.offset as usize, seek.size as usize)?;
+        let regn_block = regn
+            .map(|b| file.sub(b.reference.offset as usize, b.size as usize))
+            .transpose()?;
         let data_at = data.reference.offset as usize;
         let mut d = file.sub(data_at, 8).context("DATA")?;
         d.expect_magic(*b"DATA").context("DATA")?;
@@ -696,6 +792,19 @@ impl StreamHeader {
         let data_len = data.size as usize - 8;
         let (stream_info, tracks, channels, mut seek_entries) =
             read_head(&info_block, &seek_block, data_len, false)?;
+        let regions = match &regn_block {
+            Some(b) => {
+                let regions = read_regions(b, &stream_info)?;
+                if write_regions(&header, &stream_info, &regions)?.as_slice() != b.data() {
+                    return Err(Error::new(
+                        ErrorKind::Invalid("stream is not in the standard layout"),
+                        0,
+                    ));
+                }
+                Some(regions)
+            }
+            None => None,
+        };
         let standard = |seek: &[SeekEntry]| -> Result<bool> {
             let (w, s) = write_head(&header, &stream_info, tracks.as_deref(), &channels, seek)?;
             Ok(w.as_slice() == info_block.data() && s.as_slice() == seek_block.data())
@@ -719,6 +828,7 @@ impl StreamHeader {
             tracks,
             channels,
             seek: seek_entries,
+            regions,
         })
     }
 
@@ -791,7 +901,7 @@ mod tests {
                 encoding: 2,
                 loop_flag: 1,
                 channel_count: 2,
-                reserved: 0,
+                region_count: 0,
                 sample_rate: 32000,
                 loop_start: 14,
                 loop_end: 140,
@@ -824,6 +934,7 @@ mod tests {
                     history2: -i,
                 })
                 .collect(),
+            regions: None,
             data: (0..data_len).map(|i| i as u8).collect(),
         }
     }
@@ -891,6 +1002,66 @@ mod tests {
         assert!(stream.to_bytes().is_err());
         stream.info.original_loop = None;
         stream.info.extra = Some(1);
+        assert!(stream.to_bytes().is_err());
+    }
+
+    fn with_regions(endian: Endian) -> Stream {
+        let mut stream = sample(endian, true);
+        stream.header.version = 0x0005_0000;
+        stream.header.header_size = 0x60;
+        stream.header.padding = vec![0; 0x1c];
+        stream
+            .header
+            .blocks
+            .insert(2, SizedReference::new(type_id::STREAM_REGION_BLOCK, 0, 0));
+        stream.info.region = Some(RegionInfo {
+            size: 0x100,
+            reserved: 0,
+            reference: Reference::new(0, 0x18),
+        });
+        stream.info.original_loop = Some((14, 140));
+        stream.info.extra = Some(7);
+        stream.info.region_count = 2;
+        let context = |n: i16| DspContext {
+            predictor_scale: 0x40 + n as u16,
+            history1: n,
+            history2: -n,
+        };
+        stream.regions = Some(vec![
+            Region {
+                start: 0,
+                end: 56,
+                contexts: vec![context(0), context(0)],
+            },
+            Region {
+                start: 56,
+                end: 140,
+                contexts: vec![context(3), context(4)],
+            },
+        ]);
+        stream
+    }
+
+    #[test]
+    fn regions_round_trip() {
+        for endian in [Endian::Little, Endian::Big] {
+            let stream = with_regions(endian);
+            let bytes = stream.to_bytes().unwrap();
+            let back = Stream::from_bytes(&bytes).unwrap();
+            assert_eq!(back.regions, stream.regions);
+            assert_eq!(back.to_bytes().unwrap(), bytes);
+            let regn = back.header.blocks[2];
+            assert_eq!(regn.reference.offset % 0x20, 0);
+            assert_eq!(regn.size, 8 + 0x18 + 2 * 0x100);
+            let h = read_prefix(&bytes).unwrap();
+            assert_eq!(h.regions, stream.regions);
+            assert_eq!(&bytes[h.data_offset as usize..], &stream.data[..]);
+        }
+        let mut stream = with_regions(Endian::Little);
+        stream.info.region_count = 3;
+        assert!(stream.to_bytes().is_err());
+        let mut stream = with_regions(Endian::Little);
+        stream.regions.as_mut().unwrap()[1].contexts.pop();
         assert!(stream.to_bytes().is_err());
     }
 
