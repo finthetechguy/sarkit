@@ -170,6 +170,37 @@ pub(crate) fn variable_name(sub: u8) -> Option<&'static str> {
     })
 }
 
+/// Names of the Switch LFO 2–4 settings, `0xF0 0xA0`–`0xB1` and `0xF0 0xE1`–`0xE6`.
+pub(crate) fn extra_lfo_name(sub: u8) -> Option<&'static str> {
+    Some(match sub {
+        0xa0 => "mod2_curve",
+        0xa1 => "mod2_phase",
+        0xa2 => "mod2_depth",
+        0xa3 => "mod2_speed",
+        0xa4 => "mod2_type",
+        0xa5 => "mod2_range",
+        0xa6 => "mod3_curve",
+        0xa7 => "mod3_phase",
+        0xa8 => "mod3_depth",
+        0xa9 => "mod3_speed",
+        0xaa => "mod3_type",
+        0xab => "mod3_range",
+        0xac => "mod4_curve",
+        0xad => "mod4_phase",
+        0xae => "mod4_depth",
+        0xaf => "mod4_speed",
+        0xb0 => "mod4_type",
+        0xb1 => "mod4_range",
+        0xe1 => "mod2_delay",
+        0xe2 => "mod2_period",
+        0xe3 => "mod3_delay",
+        0xe4 => "mod3_period",
+        0xe5 => "mod4_delay",
+        0xe6 => "mod4_period",
+        _ => return None,
+    })
+}
+
 /// A key for the kind of command: the command byte, `0x00` for every note, or
 /// `0xF0nn` for an `0xF0` sub-command. Prefixes are not part of the key.
 pub fn command_code(command: &Command) -> u16 {
@@ -183,9 +214,10 @@ pub fn command_code(command: &Command) -> u16 {
         Command::Control { op, .. } | Command::Control16 { op, .. } | Command::Other(op) => {
             u16::from(op)
         }
-        Command::Variable { sub, .. } | Command::UserCall { sub, .. } | Command::Extended(sub) => {
-            0xf000 | u16::from(sub)
-        }
+        Command::Variable { sub, .. }
+        | Command::UserCall { sub, .. }
+        | Command::Extended(sub)
+        | Command::ExtendedArg { sub, .. } => 0xf000 | u16::from(sub),
         Command::AllocTrack(_) => 0xfe,
         Command::LoopEnd => 0xfc,
         Command::Ret => 0xfd,
@@ -336,6 +368,13 @@ fn format_event(ev: &Event, labels: &BTreeMap<u32, String>) -> String {
             }
         }
         Command::Extended(sub) => format!("cmd_0xf0_0x{sub:02x}"),
+        Command::ExtendedArg { sub, value } => {
+            args.push(match (sub, value) {
+                (0xa4 | 0xaa | 0xb0, Arg::U8(v)) => mod_type(v),
+                (_, a) => arg_text(a, false),
+            });
+            extra_lfo_name(sub).map_or_else(|| format!("cmd_0xf0_0x{sub:02x}"), str::to_string)
+        }
         Command::AllocTrack(mask) => {
             args.push(track_mask(mask));
             "alloctrack".into()

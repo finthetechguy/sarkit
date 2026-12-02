@@ -131,6 +131,13 @@ pub enum Command {
     },
     /// Any other `0xF0` sub-command, which has no arguments.
     Extended(u8),
+    /// A Switch `0xF0` sub-command with one argument: a byte for `0xA0`–`0xB1`, a 16-bit value for `0xE1`–`0xE6`.
+    ExtendedArg {
+        /// The sub-command byte.
+        sub: u8,
+        /// The value.
+        value: Arg,
+    },
     /// Sets which tracks the sequence uses (`0xFE`).
     AllocTrack(u16),
     /// Ends a loop (`0xFC`).
@@ -266,7 +273,16 @@ pub fn decode(data: &[u8], pc: usize, endian: Endian) -> Result<(Event, usize)> 
         },
         0xf0 => {
             let sub = r.u8()?;
+            let switch = endian == Endian::Little;
             match sub & 0xf0 {
+                _ if switch && (0xa0..=0xb1).contains(&sub) => Command::ExtendedArg {
+                    sub,
+                    value: read_arg(r, Kind::U8, arg_mode)?,
+                },
+                _ if switch && (0xe1..=0xe6).contains(&sub) => Command::ExtendedArg {
+                    sub,
+                    value: read_arg(r, Kind::S16, arg_mode)?,
+                },
                 0x80 | 0x90 => Command::Variable {
                     sub,
                     var: r.u8()?,
@@ -404,6 +420,11 @@ pub fn encode(event: &Event, w: &mut Writer) -> Result<()> {
         Command::Extended(sub) => {
             w.u8(0xf0);
             w.u8(sub);
+        }
+        Command::ExtendedArg { sub, value } => {
+            w.u8(0xf0);
+            w.u8(sub);
+            write_arg(w, value)?;
         }
         Command::AllocTrack(mask) => {
             w.u8(0xfe);
@@ -559,6 +580,48 @@ mod tests {
         );
         round_trip(&[0xf0, 0xe0, 0x00, 0x01], Endian::Big);
         round_trip(&[0xf0, 0x10], Endian::Big);
+    }
+
+    #[test]
+    fn switch_lfo_settings_take_an_argument() {
+        let ev = round_trip(&[0xf0, 0xa2, 0x40], Endian::Little);
+        assert_eq!(
+            ev.command,
+            Command::ExtendedArg {
+                sub: 0xa2,
+                value: Arg::U8(0x40)
+            }
+        );
+        let ev = round_trip(&[0xf0, 0xe2, 0x2c, 0x01], Endian::Little);
+        assert_eq!(
+            ev.command,
+            Command::ExtendedArg {
+                sub: 0xe2,
+                value: Arg::S16(300)
+            }
+        );
+        let ev = round_trip(&[0xa1, 0xf0, 0xb1, 0x03], Endian::Little);
+        assert_eq!(
+            ev.command,
+            Command::ExtendedArg {
+                sub: 0xb1,
+                value: Arg::Variable(3)
+            }
+        );
+        round_trip(&[0xa0, 0xf0, 0xa8, 0x01, 0x00, 0x05, 0x00], Endian::Little);
+        // Big-endian data keeps them as plain sub-commands and user calls.
+        assert_eq!(
+            round_trip(&[0xf0, 0xa2], Endian::Big).command,
+            Command::Extended(0xa2)
+        );
+        assert!(matches!(
+            round_trip(&[0xf0, 0xe2, 0x01, 0x2c], Endian::Big).command,
+            Command::UserCall { sub: 0xe2, .. }
+        ));
+        assert_eq!(
+            round_trip(&[0xf0, 0xb2], Endian::Little).command,
+            Command::Extended(0xb2)
+        );
     }
 
     #[test]

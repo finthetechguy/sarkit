@@ -14,6 +14,48 @@ use crate::mixer::Mixer;
 use crate::platform::PlatformProfile;
 use crate::voice::{Controls, EnvelopeOverrides, Lfo, LfoTarget, Note, Portamento};
 
+/// An LFO with no depth and the default speed and range.
+const IDLE_LFO: Lfo = Lfo {
+    depth: 0.0,
+    speed: 6.25,
+    target: LfoTarget::Pitch,
+    range: 1,
+    delay_ms: 0,
+    curve: 0,
+    phase: 0,
+};
+
+/// Sets one field of LFO 2, 3 or 4 from a Switch `0xF0` sub-command and its value.
+fn set_extra_lfo(lfos: &mut [Lfo; 3], sub: u8, value: i64) {
+    // Each LFO has six byte settings from `0xA0` and two 16-bit ones from `0xE1`.
+    let (k, field) = match sub {
+        0xa0..=0xb1 => ((sub - 0xa0) / 6, (sub - 0xa0) % 6),
+        0xe1..=0xe6 => ((sub - 0xe1) / 2, 6 + (sub - 0xe1) % 2),
+        _ => return,
+    };
+    let lfo = &mut lfos[usize::from(k)];
+    let byte = value as u8;
+    match field {
+        0 => lfo.curve = byte,
+        1 => lfo.phase = byte,
+        2 => lfo.depth = f32::from(byte) / 128.0,
+        3 => lfo.speed = f32::from(byte) * 0.390_625,
+        4 => lfo.target = LfoTarget::from(i32::from(byte)),
+        5 => lfo.range = i32::from(byte),
+        // 5 ms per unit.
+        6 => lfo.delay_ms = i32::from(value as i16).wrapping_mul(5),
+        _ => {
+            // The period is in units of 10 ms, and 0 holds the LFO still.
+            let period = value as i16;
+            lfo.speed = if period == 0 {
+                0.0
+            } else {
+                100.0 / f32::from(period)
+            };
+        }
+    }
+}
+
 /// Number of tracks.
 pub const TRACKS: usize = 16;
 
@@ -111,6 +153,8 @@ pub enum Kind {
     ModCurve,
     /// LFO period on Switch (`0xE4`).
     ModPeriod,
+    /// A setting of LFO 2, 3 or 4 on Switch (`0xF0 0xA0`–`0xB1`, `0xF0 0xE1`–`0xE6`).
+    ExtraLfo,
     /// Low-pass cutoff (`0xD8`).
     LowpassCutoff,
     /// Sweep pitch (`0xE3`).
@@ -323,6 +367,12 @@ impl SeqEvent {
                 ev.op = 0xf0;
                 ev.sub = sub;
             }
+            Command::ExtendedArg { sub, value } => {
+                ev.kind = Kind::ExtraLfo;
+                ev.op = 0xf0;
+                ev.sub = sub;
+                (ev.value, ev.source) = split(value);
+            }
             Command::AllocTrack(mask) => {
                 ev.kind = Kind::AllocTrack;
                 ev.op = 0xfe;
@@ -440,6 +490,8 @@ pub struct Track {
     mod_delay: i32,
     mod_curve: u8,
     mod_phase: u8,
+    /// LFOs 2 to 4, set only on Switch.
+    extra_lfos: [Lfo; 3],
     /// Envelope hold override; values above 127 leave the region's hold.
     hold: i64,
     monophonic: bool,
@@ -492,6 +544,7 @@ impl Track {
             mod_delay: 0,
             mod_curve: 0,
             mod_phase: 0,
+            extra_lfos: [IDLE_LFO; 3],
             hold: 255,
             monophonic: false,
             velocity_range: 127,
@@ -572,6 +625,7 @@ impl Track {
             pan: self.pan_value(),
             bend: self.bend_semitones(),
             lfo: self.lfo(),
+            extra_lfos: self.extra_lfos,
             filter_kind: self.filter_kind,
             filter_value: self.filter_value,
             lowpass: self.lowpass + 1.0,
@@ -1268,6 +1322,7 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
                     100.0 / f32::from(period)
                 };
             }
+            Kind::ExtraLfo if switch => set_extra_lfo(&mut t.extra_lfos, ev.sub, ev.value),
             Kind::SweepPitch => t.sweep_pitch = ev.value as i16 as f32 / 64.0,
             Kind::EnvHold => t.hold = i64::from(ev.value as i16),
             Kind::EnvReset => {
@@ -1379,7 +1434,12 @@ impl<D: AsRef<[u8]>, B: Borrow<ResolvedBank>> Sequencer<D, B> {
                 t.stop();
                 return true;
             }
-            Kind::AllocTrack | Kind::ModPhase | Kind::ModCurve | Kind::ModPeriod | Kind::Other => {}
+            Kind::AllocTrack
+            | Kind::ModPhase
+            | Kind::ModCurve
+            | Kind::ModPeriod
+            | Kind::ExtraLfo
+            | Kind::Other => {}
         }
         false
     }
@@ -1481,6 +1541,37 @@ mod tests {
         let bank = empty_bank();
         let player = run(&[0xe0, 0, 20, 0xff], &bank);
         assert_eq!(player.tracks[0].lfo().delay_ms, 100);
+    }
+
+    #[test]
+    fn switch_sets_lfos_two_to_four() {
+        let bank = empty_bank();
+        let code = [
+            0xf0, 0xa8, 64, // mod3_depth
+            0xf0, 0xa9, 16, // mod3_speed
+            0xf0, 0xb0, 2, // mod4_type
+            0xf0, 0xb1, 3, // mod4_range
+            0xf0, 0xac, 1, // mod4_curve
+            0xf0, 0xad, 10, // mod4_phase
+            0xf0, 0xe5, 4, 0, // mod4_delay
+            0xf0, 0xe2, 50, 0, // mod2_period
+            0xff,
+        ];
+        let mut player = Sequencer::new(&code[..], Endian::Little, &bank);
+        let mut mixer = Mixer::new(48000, 4);
+        mixer.set_platform(PlatformProfile::Nx);
+        player.start(0);
+        player.tick(&mut mixer);
+        let l = player.tracks[0].extra_lfos;
+        assert_eq!((l[0].speed, l[0].depth), (2.0, 0.0));
+        assert_eq!((l[1].depth, l[1].speed), (0.5, 6.25));
+        assert_eq!((l[2].target, l[2].range), (LfoTarget::Pan, 3));
+        assert_eq!((l[2].curve, l[2].phase, l[2].delay_ms), (1, 10, 20));
+        // Other consoles leave them alone.
+        let mut player = Sequencer::new(&code[..], Endian::Little, &bank);
+        player.start(0);
+        player.tick(&mut Mixer::new(48000, 4));
+        assert_eq!(player.tracks[0].extra_lfos, [IDLE_LFO; 3]);
     }
 
     #[test]

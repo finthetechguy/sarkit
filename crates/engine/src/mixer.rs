@@ -259,7 +259,7 @@ impl Mixer {
             .lfo_rng
             .wrapping_mul(1_664_525)
             .wrapping_add(1_013_904_223);
-        voice.lfo_rng = self.lfo_rng;
+        voice.seed_lfos(self.lfo_rng);
         self.voices[slot] = Some(voice);
         if region.key_group != 0 {
             // A note in a key group cuts off the track's other notes in the same group.
