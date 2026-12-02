@@ -701,10 +701,8 @@ fn encode_stream(
             )
         }
         None => {
-            let version = match flavor {
-                Flavor::Ctr => 0x0202_0000,
-                _ => crate::flavor::cafe_version(FileKind::Stream),
-            };
+            let version =
+                crate::flavor::file_version(flavor, FileKind::Stream).unwrap_or(0x0202_0000);
             let (x, y, z) = flavor.version_parts(version);
             warnings.push(format!(
                 "stream `{name}`: `{path}` was not found, so it is encoded as DSP ADPCM version {x}.{y}.{z} with one track"

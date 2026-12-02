@@ -17,7 +17,7 @@ use sarkit_format::seq::event::{Command, decode};
 use sarkit_format::stm::{StreamSpec, Track};
 use sarkit_format::wav::{Codec, WaveSpec};
 use sarkit_format::wsd::{self, NoteEvent, NoteInfo, Sends, WaveSound, WaveSoundSet};
-use sarkit_format::{Sequence, Stream, Wave, WaveArchive as WarFile};
+use sarkit_format::{Endian, Sequence, Stream, Wave, WaveArchive as WarFile};
 
 use crate::cache::Cache;
 use crate::manifest::{
@@ -197,8 +197,12 @@ pub(crate) fn compile_sequence_file(
                 options.timebase = timebase;
                 let compiled =
                     smf::compile(&source, &options).map_err(|e| err(format!("{what}: {e}")))?;
-                compiled
-                    .sequence
+                let sequence = match flavor.sequence_data_endian() {
+                    Endian::Big => compiled.sequence,
+                    endian => asm::assemble_for(&compiled.text, endian)
+                        .map_err(|e| err(format!("{what}: {e}")))?,
+                };
+                sequence
                     .to_sequence_for(flavor)
                     .to_bytes()
                     .map_err(|e| err(format!("{what}: {e}")))
@@ -216,7 +220,8 @@ pub(crate) fn compile_sequence_file(
             };
             let bytes = cache.get_or(&key, &[&source], || {
                 let text = asm::decode_text(&source);
-                let assembled = asm::assemble(&text).map_err(|e| err(format!("{what}: {e}")))?;
+                let assembled = asm::assemble_for(&text, flavor.sequence_data_endian())
+                    .map_err(|e| err(format!("{what}: {e}")))?;
                 assembled
                     .to_sequence_for(flavor)
                     .to_bytes()
@@ -328,6 +333,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
         waves: l.wave_sounds,
         wave_tracks: l.wave_sound_tracks,
         stream_buffer_times: l.stream_buffer_times,
+        extra: 0,
     };
 
     // Table indices.
@@ -1005,12 +1011,12 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
                 });
             }
         }
-        // Wii U groups are version 1.0.0 and always have a dependency table.
-        let cafe = flavor == Flavor::Cafe;
+        // Wii U and Switch groups are version 1.0.0 and always have a dependency table.
+        let f_file = flavor != Flavor::Ctr;
         items.files[group_slot + i] = ArchiveFile::Group(GroupSpec {
-            version: if cafe { 0x0001_0000 } else { GROUP_VERSION },
+            version: if f_file { 0x0001_0000 } else { GROUP_VERSION },
             files,
-            dependencies: cafe.then(Vec::new),
+            dependencies: f_file.then(Vec::new),
             unpadded_end: false,
             copies: Default::default(),
         });

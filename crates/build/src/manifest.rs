@@ -84,6 +84,9 @@ pub enum Platform {
     /// Wii U: big-endian `.bfsar` files.
     #[serde(rename = "wiiu")]
     Cafe,
+    /// Switch: little-endian `.bfsar` files.
+    #[serde(rename = "switch")]
+    Nx,
 }
 
 impl Platform {
@@ -92,15 +95,35 @@ impl Platform {
         match self {
             Platform::Ctr => Flavor::Ctr,
             Platform::Cafe => Flavor::Cafe,
+            Platform::Nx => Flavor::Nx,
         }
     }
 
-    /// The platform of a file family; Switch files have no platform yet.
+    /// The platform of a file family.
     pub fn of(flavor: Flavor) -> Option<Self> {
         match flavor {
             Flavor::Ctr => Some(Platform::Ctr),
             Flavor::Cafe => Some(Platform::Cafe),
+            Flavor::Nx => Some(Platform::Nx),
             _ => None,
+        }
+    }
+
+    /// The name of the platform in a manifest.
+    pub fn name(self) -> &'static str {
+        match self {
+            Platform::Ctr => "3ds",
+            Platform::Cafe => "wiiu",
+            Platform::Nx => "switch",
+        }
+    }
+
+    /// True if streams of `version` can be encoded for the platform.
+    pub fn encodes_stream_version(self, (major, minor, micro): (u8, u8, u8)) -> bool {
+        match self {
+            Platform::Ctr => matches!((major, minor, micro), (2, 0 | 2 | 3, 0)),
+            Platform::Cafe => (major, minor, micro) == (3, 0, 0),
+            Platform::Nx => (major, minor, micro) == (4, 0, 0),
         }
     }
 
@@ -109,6 +132,7 @@ impl Platform {
         match self {
             Platform::Ctr => "2.2.0",
             Platform::Cafe => "3.0.0",
+            Platform::Nx => "4.0.0",
         }
     }
 
@@ -850,13 +874,13 @@ impl Project {
                 self.archive.version
             ));
         }
-        let stream = version_parts(self.stream_version_text());
-        let (known, list) = match self.archive.platform {
-            Platform::Ctr => (
-                matches!(stream, Some((2, 0 | 2 | 3, 0))),
-                "\"2.0.0\", \"2.2.0\" or \"2.3.0\"",
-            ),
-            Platform::Cafe => (stream == Some((3, 0, 0)), "\"3.0.0\""),
+        let platform = self.archive.platform;
+        let known = version_parts(self.stream_version_text())
+            .is_some_and(|v| platform.encodes_stream_version(v));
+        let list = match platform {
+            Platform::Ctr => "\"2.0.0\", \"2.2.0\" or \"2.3.0\"",
+            Platform::Cafe => "\"3.0.0\"",
+            Platform::Nx => "\"4.0.0\"",
         };
         if !known {
             problems.push(format!(

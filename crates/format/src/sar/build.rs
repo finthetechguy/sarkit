@@ -113,6 +113,8 @@ pub struct PlayerSettings {
     pub wave_tracks: u16,
     /// Stream buffer length, in units of the default; 0 when unset.
     pub stream_buffer_times: u16,
+    /// The value after the counts, kept as read; 0 except on some Switch archives.
+    pub extra: u32,
 }
 
 impl PlayerSettings {
@@ -130,7 +132,7 @@ impl PlayerSettings {
         ] {
             w.u16(v);
         }
-        w.u32(0);
+        w.u32(self.extra);
         w.into_inner()
     }
 
@@ -141,7 +143,7 @@ impl PlayerSettings {
         for x in &mut v {
             *x = r.u16().ok()?;
         }
-        (r.u32().ok()? == 0).then_some(PlayerSettings {
+        Some(PlayerSettings {
             sequences: v[0],
             sequence_tracks: v[1],
             streams: v[2],
@@ -150,6 +152,7 @@ impl PlayerSettings {
             waves: v[5],
             wave_tracks: v[6],
             stream_buffer_times: v[7],
+            extra: r.u32().ok()?,
         })
     }
 }
@@ -241,19 +244,19 @@ impl ArchiveItems {
         let player_settings = PlayerSettings::from_bytes(&info.archive_player, header.endian)
             .ok_or_else(|| invalid("sound archive player settings are not in the standard form"))?;
 
-        let cafe = flavor == Flavor::Cafe;
+        let f_family = flavor != Flavor::Ctr;
         let mut files = Vec::with_capacity(info.files.len());
         for (i, f) in info.files.iter().enumerate() {
-            // Wii U entries end with the groups that load the file, which are checked once the items are known.
+            // Wii U and Switch entries end with the groups that load the file, which are checked once the items are known.
             let tail_ok =
-                f.tail.is_empty() || (cafe && !matches!(f.location, FileLocation::External(_)));
+                f.tail.is_empty() || (f_family && !matches!(f.location, FileLocation::External(_)));
             if !tail_ok || f.options.flags != 0 || f.location_reserved != 0 {
                 return Err(invalid("file entry has extra data"));
             }
             files.push(match &f.location {
                 FileLocation::None { type_id: 0 } => ArchiveFile::None,
-                // A Wii U file kept only in groups has an internal location with no offset or size.
-                FileLocation::Internal(s) if cafe && s.reference.offset == u32::MAX => {
+                // A Wii U or Switch file kept only in groups has an internal location with no offset or size.
+                FileLocation::Internal(s) if f_family && s.reference.offset == u32::MAX => {
                     ArchiveFile::None
                 }
                 FileLocation::None { .. } => return Err(invalid("file entry has an unusual type")),
@@ -331,7 +334,7 @@ impl ArchiveItems {
             files,
             player_settings,
         };
-        if cafe {
+        if f_family {
             let groups = items.file_groups();
             for (i, f) in info.files.iter().enumerate() {
                 if matches!(items.files[i], ArchiveFile::None)
@@ -360,7 +363,12 @@ impl ArchiveItems {
             };
             // Each use is the item that orders it, the file and whether it counts once.
             let mut found: Vec<(u32, u32, bool)> = Vec::new();
-            for d in spec.dependencies.iter().flatten() {
+            let deps = spec.dependencies.as_deref().unwrap_or(&[]);
+            for (k, d) in deps.iter().enumerate() {
+                // A repeated dependency adds no more uses.
+                if deps[..k].contains(d) {
+                    continue;
+                }
                 let (kind, index) = (d.item.kind(), d.item.index());
                 match kind {
                     item_type::SOUND => self.sound_uses(index, d.load_flags, &mut found),
@@ -444,9 +452,10 @@ impl ArchiveItems {
         }
     }
 
-    /// The bytes after a file entry's location: on Wii U, the table of `groups` for a file with an internal location.
+    /// The bytes after a file entry's location: on Wii U and Switch, the table of `groups` for a file with an internal
+    /// location.
     fn file_entry_tail(&self, location: &FileLocation, groups: &[u32]) -> Vec<u8> {
-        if self.flavor != Flavor::Cafe || !matches!(location, FileLocation::Internal(_)) {
+        if self.flavor == Flavor::Ctr || !matches!(location, FileLocation::Internal(_)) {
             return Vec::new();
         }
         let mut w = crate::Writer::new(self.flavor.endian());
@@ -655,8 +664,12 @@ impl ArchiveItems {
             }
         }
 
-        let cafe = self.flavor == Flavor::Cafe;
-        let file_groups = if cafe { self.file_groups() } else { Vec::new() };
+        let f_family = self.flavor != Flavor::Ctr;
+        let file_groups = if f_family {
+            self.file_groups()
+        } else {
+            Vec::new()
+        };
         for (i, f) in self.files.iter().enumerate() {
             let location = match f {
                 ArchiveFile::Internal(_) => {
@@ -669,7 +682,7 @@ impl ArchiveItems {
                     raw.resize(raw.len().next_multiple_of(4), 0);
                     FileLocation::External(raw)
                 }
-                ArchiveFile::GroupOnly(_) if cafe => {
+                ArchiveFile::GroupOnly(_) if f_family => {
                     FileLocation::Internal(SizedReference::new(0, u32::MAX, u32::MAX))
                 }
                 ArchiveFile::GroupOnly(_) | ArchiveFile::None => FileLocation::None { type_id: 0 },

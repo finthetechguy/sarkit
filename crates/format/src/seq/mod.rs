@@ -188,10 +188,9 @@ impl Sequence {
 
     /// Byte order of the bytecode.
     pub fn data_endian(&self) -> Endian {
-        match self.header.flavor() {
-            Some(Flavor::Nx) => Endian::Little,
-            _ => Endian::Big,
-        }
+        self.header
+            .flavor()
+            .map_or(Endian::Big, Flavor::sequence_data_endian)
     }
 
     /// Finds a label by name.
