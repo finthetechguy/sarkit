@@ -29,7 +29,7 @@ const NX_VERSIONS: &[(FileKind, &[u32])] = &[
     (FileKind::Wave, &[0x0001_0200]),
     (FileKind::WaveSound, &[0x0001_0100]),
     (FileKind::Group, &[0x0001_0000]),
-    (FileKind::Stream, &[0x0004_0000]),
+    (FileKind::Stream, &[0x0004_0000, 0x0005_0000]),
 ];
 
 fn known_versions(flavor: Flavor) -> &'static [(FileKind, &'static [u32])] {
