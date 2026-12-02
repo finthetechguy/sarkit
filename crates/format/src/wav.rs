@@ -152,7 +152,7 @@ pub struct Wave {
     pub data: Vec<u8>,
 }
 
-fn read_dsp_context(r: &mut Reader<'_>) -> Result<DspContext> {
+pub(crate) fn read_dsp_context(r: &mut Reader<'_>) -> Result<DspContext> {
     Ok(DspContext {
         predictor_scale: r.u16()?,
         history1: r.i16()?,

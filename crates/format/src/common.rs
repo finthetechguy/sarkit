@@ -202,6 +202,8 @@ pub mod type_id {
     pub const STREAM_SEEK_BLOCK: u16 = 0x4001;
     /// Stream DATA block.
     pub const STREAM_DATA_BLOCK: u16 = 0x4002;
+    /// Stream REGN block.
+    pub const STREAM_REGION_BLOCK: u16 = 0x4003;
 
     /// Sequence DATA block.
     pub const SEQ_DATA_BLOCK: u16 = 0x5000;
