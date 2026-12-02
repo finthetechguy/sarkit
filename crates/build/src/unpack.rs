@@ -24,7 +24,7 @@ use crate::manifest::{Platform, Project};
 
 /// Name of the layout file in an unpacked 3DS project.
 pub const LAYOUT: &str = "layout.bcsar";
-/// Name of the layout file in an unpacked Wii U project.
+/// Name of the layout file in an unpacked Wii U or Switch project.
 pub const LAYOUT_CAFE: &str = "layout.bfsar";
 
 /// Name of the layout file in an unpacked project of `flavor`.
@@ -257,7 +257,7 @@ fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String
     let mut doc = Table::new();
     let flavor = items.flavor;
     let layout_file = layout_name(flavor);
-    // File extensions start `bc` on 3DS and `bf` on Wii U.
+    // File extensions start `bc` on 3DS and `bf` on Wii U and Switch.
     let x = match flavor {
         Flavor::Ctr => "bc",
         _ => "bf",
@@ -614,8 +614,9 @@ fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String
 
     // The archive settings.
     let mut a = Table::new();
-    if let Some(Platform::Cafe) = Platform::of(flavor) {
-        a.insert("platform".into(), "wiiu".into());
+    let platform = Platform::of(flavor).unwrap_or_default();
+    if platform != Platform::Ctr {
+        a.insert("platform".into(), platform.name().into());
     }
     let (major, minor, micro) = flavor.version_parts(items.version);
     a.insert("version".into(), format!("{major}.{minor}.{micro}").into());
@@ -625,11 +626,15 @@ fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String
     if let Some(d) = stream_dir.filter(|d| d != "stream") {
         a.insert("stream_dir".into(), d.into());
     }
-    let platform = Platform::of(flavor).unwrap_or_default();
     if let Some(v) = stream_version {
         let (x, y, z) = flavor.version_parts(v);
         let text = format!("{x}.{y}.{z}");
-        if text != platform.default_stream_version() {
+        if !platform.encodes_stream_version((x, y, z)) {
+            warnings.push(format!(
+                "streams of version {text} can't be encoded, so edited streams use version {}",
+                platform.default_stream_version()
+            ));
+        } else if text != platform.default_stream_version() {
             a.insert("stream_version".into(), text.into());
         }
     }

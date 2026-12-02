@@ -250,8 +250,12 @@ impl Stream {
 
         let (major, minor, _) = spec.flavor.version_parts(spec.version);
         let has_region = (major, minor) >= (2, 2);
-        // Only 3DS streams store the original loop points.
-        let has_original_loop = spec.flavor == Flavor::Ctr && (major, minor) >= (2, 3);
+        // Wii U streams never store the original loop points.
+        let has_original_loop = match spec.flavor {
+            Flavor::Ctr => (major, minor) >= (2, 3),
+            Flavor::Cafe => false,
+            Flavor::Nx => major >= 4,
+        };
         Ok(Stream {
             header: header(
                 spec.flavor,
@@ -376,6 +380,22 @@ mod tests {
                 .original_loop,
             None
         );
+    }
+
+    #[test]
+    fn switch_version_4_stores_the_original_loop() {
+        let samples = tone(40_000, 0);
+        let mut spec = StreamSpec::new(vec![&samples], Codec::DspAdpcm, 48000).looped(1000, 30_000);
+        spec.flavor = Flavor::Nx;
+        spec.version = 0x0004_0000;
+        let s = Stream::build(&spec).unwrap();
+        assert!(s.info.region.is_some());
+        assert_eq!(s.info.original_loop, Some((1000, 30_000)));
+        let bytes = s.to_bytes().unwrap();
+        assert_eq!(&bytes[..6], b"FSTM\xff\xfe");
+        let back = Stream::from_bytes(&bytes).unwrap();
+        assert_eq!(back.info, s.info);
+        assert_eq!(back.header.version_parts(), Some((4, 0, 0)));
     }
 
     #[test]

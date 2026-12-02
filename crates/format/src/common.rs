@@ -45,6 +45,14 @@ impl Flavor {
         }
     }
 
+    /// The byte order of operands in sequence bytecode.
+    pub fn sequence_data_endian(self) -> Endian {
+        match self {
+            Flavor::Nx => Endian::Little,
+            Flavor::Ctr | Flavor::Cafe => Endian::Big,
+        }
+    }
+
     /// Packs a version number the way this family stores it.
     pub fn pack_version(self, major: u8, minor: u8, revision: u8) -> u32 {
         let v = u32::from_be_bytes([major, minor, revision, 0]);

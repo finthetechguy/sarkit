@@ -380,17 +380,17 @@ fn corpus_waves_streams_banks_and_new_sounds() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A new wave in a Wii U archive is a Wii U wave.
+/// A new wave in a Wii U or Switch archive is a wave of the same family.
 #[test]
-fn corpus_wii_u_wave_sound_gets_a_wii_u_wave() {
+fn corpus_f_wave_sound_gets_an_f_wave() {
     let Some(root) = sarkit_testkit::corpus_dir() else {
         return;
     };
-    let dir = scratch("wiiu-wave");
+    let dir = scratch("f-wave");
     let wav = dir.join("tone.wav");
     fs::write(&wav, tone(32000, 0.5)).unwrap();
     let mut count = 0;
-    for path in sarkit_testkit::wii_u_archives(&root) {
+    for path in sarkit_testkit::f_archives(&root) {
         let bytes = fs::read(&path).unwrap();
         let before = items(&bytes);
         let Some(name) = before
@@ -413,11 +413,12 @@ fn corpus_wii_u_wave_sound_gets_a_wii_u_wave() {
             };
             for w in war.waves.iter().flatten() {
                 assert_eq!(&w[..4], b"FWAV", "{}: {name}", path.display());
+                assert_eq!(w[4..6], bytes[4..6], "{}: {name}", path.display());
             }
         }
         count += 1;
     }
-    eprintln!("{count} Wii U archives patched");
+    eprintln!("{count} Wii U and Switch archives patched");
     let _ = fs::remove_dir_all(&dir);
 }
 
