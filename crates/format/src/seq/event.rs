@@ -295,7 +295,11 @@ pub fn decode(data: &[u8], pc: usize, endian: Endian) -> Result<(Event, usize)> 
                 _ => Command::Extended(sub),
             }
         }
-        0xfe => Command::AllocTrack(r.u16()?),
+        // The mask is big-endian even in little-endian sequence data.
+        0xfe => {
+            let b = r.bytes(2)?;
+            Command::AllocTrack(u16::from_be_bytes([b[0], b[1]]))
+        }
         0xfc => Command::LoopEnd,
         0xfd => Command::Ret,
         0xff => Command::Fin,
@@ -428,7 +432,7 @@ pub fn encode(event: &Event, w: &mut Writer) -> Result<()> {
         }
         Command::AllocTrack(mask) => {
             w.u8(0xfe);
-            w.u16(mask);
+            w.bytes(&mask.to_be_bytes());
         }
         Command::LoopEnd => w.u8(0xfc),
         Command::Ret => w.u8(0xfd),
@@ -501,6 +505,14 @@ mod tests {
         assert_eq!(
             round_trip(&[0xfe, 0xff, 0xff], Endian::Big).command,
             Command::AllocTrack(0xffff)
+        );
+        assert_eq!(
+            round_trip(&[0xfe, 0x00, 0x03], Endian::Big).command,
+            Command::AllocTrack(0x0003)
+        );
+        assert_eq!(
+            round_trip(&[0xfe, 0x00, 0x03], Endian::Little).command,
+            Command::AllocTrack(0x0003)
         );
         assert_eq!(round_trip(&[0xff], Endian::Big).command, Command::Fin);
         assert_eq!(round_trip(&[0xfd], Endian::Big).command, Command::Ret);
