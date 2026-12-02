@@ -69,6 +69,8 @@ pub struct Controls {
     pub bend: f32,
     /// LFO settings.
     pub lfo: Lfo,
+    /// LFOs 2 to 4, which only Switch has.
+    pub extra_lfos: [Lfo; 3],
     /// Biquad filter kind.
     pub filter_kind: u8,
     /// Biquad filter value from 0 to 1, where 0 turns the filter off.
@@ -84,6 +86,7 @@ impl Default for Controls {
             pan: 64,
             bend: 0.0,
             lfo: Lfo::default(),
+            extra_lfos: [Lfo::default(); 3],
             filter_kind: 0,
             filter_value: 0.0,
             lowpass: 1.0,
@@ -222,17 +225,10 @@ pub struct Voice {
     cur_gain: [f32; 2],
     gain_step: [f32; 2],
     frame_left: i32,
-    lfo: Lfo,
-    lfo_phase: f32,
-    /// Seconds since the note started, counted up to the LFO delay.
-    lfo_waited: f32,
+    lfos: [Lfo; 4],
+    lfo_state: [LfoState; 4],
     lfo_step_mul: f32,
     lfo_gain_mul: f32,
-    /// The LFO has started moving, which on Switch sets its start phase.
-    lfo_moving: bool,
-    /// The random curve's value, which changes each time the phase wraps.
-    lfo_random: f32,
-    pub(crate) lfo_rng: u32,
     filter: Biquad,
     lowpass: Lowpass,
     porta: Portamento,
@@ -245,6 +241,31 @@ pub struct Voice {
     /// Mixer speed that picks the DSP filter, once it is fixed at the voice's start.
     dsp_speed: Option<f64>,
     pub(crate) controls: Controls,
+}
+
+/// Where one LFO of a voice is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LfoState {
+    phase: f32,
+    /// Seconds since the note started, counted up to the LFO delay.
+    waited: f32,
+    /// The LFO has started moving, which on Switch sets its start phase.
+    moving: bool,
+    /// The random curve's value, which changes each time the phase wraps.
+    random: f32,
+    rng: u32,
+}
+
+impl Default for LfoState {
+    fn default() -> Self {
+        Self {
+            phase: 0.0,
+            waited: 0.0,
+            moving: false,
+            random: 1.0,
+            rng: 0,
+        }
+    }
 }
 
 /// Resampling step for `key` on a wave rooted at `base_note`, scaled by the region's frequency ratio `ratio`.
@@ -394,14 +415,10 @@ impl Voice {
             cur_gain: [0.0; 2],
             gain_step: [0.0; 2],
             frame_left: 0,
-            lfo: Lfo::default(),
-            lfo_phase: 0.0,
-            lfo_waited: 0.0,
+            lfos: [Lfo::default(); 4],
+            lfo_state: [LfoState::default(); 4],
             lfo_step_mul: 1.0,
             lfo_gain_mul: 1.0,
-            lfo_moving: false,
-            lfo_random: 1.0,
-            lfo_rng: 0,
             filter: Biquad::on(
                 platform,
                 note.controls.filter_kind,
@@ -468,64 +485,90 @@ impl Voice {
         self.live_pan = (self.region_pan + (c.pan - 64) + mix.pan).clamp(0, 127);
         self.pan_curve = mix.pan_curve;
         (self.amp_l, self.amp_r) = pan_gains(self.live_amp, self.live_pan as f32, self.pan_curve);
-        self.lfo = c.lfo;
+        self.lfos = [c.lfo, c.extra_lfos[0], c.extra_lfos[1], c.extra_lfos[2]];
         self.filter.set(c.filter_kind, c.filter_value);
         self.lowpass.set(c.lowpass);
     }
 
-    /// Advances the LFO and the glide by one frame, which counts as the platform's frame length whatever its real length.
+    /// Seeds the random curve of each LFO; the first LFO takes `seed` as it is.
+    pub(crate) fn seed_lfos(&mut self, seed: u32) {
+        for (k, state) in self.lfo_state.iter_mut().enumerate() {
+            state.rng = seed.wrapping_add((k as u32).wrapping_mul(0x9e37_79b9));
+        }
+    }
+
+    /// Advances the LFOs and the glide by one frame, which counts as the platform's frame length whatever its real length.
     fn modulate(&mut self) {
         self.lfo_step_mul = 1.0;
         self.lfo_gain_mul = 1.0;
-        let lfo = self.lfo;
+        let count = if self.platform == PlatformProfile::Nx {
+            4
+        } else {
+            1
+        };
+        let mut pitch: Option<f32> = None;
+        let mut pan: Option<f32> = None;
+        for k in 0..count {
+            let Some(value) = self.lfo_value(k) else {
+                continue;
+            };
+            match self.lfos[k].target {
+                LfoTarget::Pitch => pitch = Some(pitch.map_or(value, |p| p + value)),
+                LfoTarget::Volume => self.lfo_gain_mul *= volume_ratio(value * 6.0),
+                LfoTarget::Pan => pan = Some(pan.map_or(value, |p| p + value)),
+                LfoTarget::Other(_) => {}
+            }
+        }
+        if let Some(value) = pitch {
+            self.lfo_step_mul = math::powf(2.0, value / 12.0);
+        }
+        if let Some(value) = pan {
+            // The value is on the -1 to 1 pan scale, where the track's pan is divided by 63.
+            let pan = (self.live_pan as f32 + value * 63.0).clamp(0.0, 127.0);
+            (self.amp_l, self.amp_r) = pan_gains(self.live_amp, pan, self.pan_curve);
+        }
+        self.glide();
+    }
+
+    /// Advances LFO `k` by one frame and returns its output, or `None` while it waits or has no depth.
+    fn lfo_value(&mut self, k: usize) -> Option<f32> {
+        let lfo = self.lfos[k];
+        let s = &mut self.lfo_state[k];
         let mut dt = self.platform.frame_ms() as f32 / 1000.0;
         let delay = lfo.delay_ms as f32 / 1000.0;
-        if self.lfo_waited < delay {
+        if s.waited < delay {
             // The delay counts from the note's start; what is left of the frame after it moves the LFO.
-            let wait = (delay - self.lfo_waited).min(dt);
-            self.lfo_waited += wait;
+            let wait = (delay - s.waited).min(dt);
+            s.waited += wait;
             dt -= wait;
-            if self.lfo_waited < delay {
-                return self.glide();
+            if s.waited < delay {
+                return None;
             }
         }
         let nx = self.platform == PlatformProfile::Nx;
         if nx {
-            if !self.lfo_moving {
-                self.lfo_moving = true;
-                self.lfo_phase = f32::from(lfo.phase) / 127.0;
+            if !s.moving {
+                s.moving = true;
+                s.phase = f32::from(lfo.phase) / 127.0;
             }
-            self.lfo_phase += lfo.speed * dt;
-            if !(0.0..1.0).contains(&self.lfo_phase) {
-                self.lfo_phase -= math::floorf(self.lfo_phase);
-                self.lfo_rng = self
-                    .lfo_rng
-                    .wrapping_mul(1_664_525)
-                    .wrapping_add(1_013_904_223);
-                self.lfo_random = ((self.lfo_rng >> 16) & 0xffff) as f32 / 65535.0;
+            s.phase += lfo.speed * dt;
+            if !(0.0..1.0).contains(&s.phase) {
+                s.phase -= math::floorf(s.phase);
+                s.rng = s.rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                s.random = ((s.rng >> 16) & 0xffff) as f32 / 65535.0;
             }
         }
-        if lfo.depth != 0.0 && lfo.range != 0 {
-            let shape = if nx {
-                lfo_curve(lfo.curve, self.lfo_phase, self.lfo_random)
-            } else {
-                self.lfo_phase += lfo.speed * dt;
-                self.lfo_phase -= math::floorf(self.lfo_phase);
-                lfo_sine(self.lfo_phase)
-            };
-            let value = lfo.depth * shape * lfo.range as f32;
-            match lfo.target {
-                LfoTarget::Pitch => self.lfo_step_mul = math::powf(2.0, value / 12.0),
-                LfoTarget::Volume => self.lfo_gain_mul = volume_ratio(value * 6.0),
-                LfoTarget::Pan => {
-                    // The value is on the -1 to 1 pan scale, where the track's pan is divided by 63.
-                    let pan = (self.live_pan as f32 + value * 63.0).clamp(0.0, 127.0);
-                    (self.amp_l, self.amp_r) = pan_gains(self.live_amp, pan, self.pan_curve);
-                }
-                LfoTarget::Other(_) => {}
-            }
+        if lfo.depth == 0.0 || lfo.range == 0 {
+            return None;
         }
-        self.glide();
+        let shape = if nx {
+            lfo_curve(lfo.curve, s.phase, s.random)
+        } else {
+            s.phase += lfo.speed * dt;
+            s.phase -= math::floorf(s.phase);
+            lfo_sine(s.phase)
+        };
+        Some(lfo.depth * shape * lfo.range as f32)
     }
 
     /// Applies the glide for this frame, and advances a glide counted in frames.

@@ -145,6 +145,7 @@ enum Base {
     Variable(u8),
     UserCall(u8),
     Extended(u8),
+    ExtendedArg(u8),
     AllocTrack,
     LoopEnd,
     Ret,
@@ -243,6 +244,9 @@ fn base(name: &str) -> Option<Base> {
                         return Some(Base::Switch(op, 1));
                     }
                 }
+            }
+            if let Some(sub) = (0xa0..=0xe6u8).find(|&s| mml::extra_lfo_name(s) == Some(name)) {
+                return Some(Base::ExtendedArg(sub));
             }
             let sub = (0x80..=0x9fu8).find(|&s| mml::variable_name(s) == Some(name))?;
             Base::Variable(sub)
@@ -622,6 +626,14 @@ impl Assembler {
                 arg: self.arg(&mut it, arg_mode, s16_arg)?,
             },
             Base::Extended(sub) => Command::Extended(sub),
+            Base::ExtendedArg(sub) => Command::ExtendedArg {
+                sub,
+                value: if sub < 0xe0 {
+                    self.arg(&mut it, arg_mode, u8_arg)?
+                } else {
+                    self.arg(&mut it, arg_mode, s16_arg)?
+                },
+            },
             Base::AllocTrack => {
                 Command::AllocTrack(
                     self.ranged(it.next().ok_or("too few arguments")?, 0, 0xffff)? as u16,
@@ -713,10 +725,15 @@ impl Assembler {
     }
 }
 
-/// Assembles text MML.
+/// Assembles text MML into big-endian bytecode, as 3DS and Wii U sequences store it.
 pub fn assemble(text: &str) -> Result<Assembled, AsmError> {
+    assemble_for(text, Endian::Big)
+}
+
+/// Assembles text MML into bytecode of byte order `endian`; Switch sequences are little-endian.
+pub fn assemble_for(text: &str, endian: Endian) -> Result<Assembled, AsmError> {
     let mut a = Assembler {
-        w: Writer::new(Endian::Big),
+        w: Writer::new(endian),
         labels: Vec::new(),
         fixups: Vec::new(),
         defines: HashMap::new(),
@@ -740,7 +757,11 @@ pub fn assemble(text: &str) -> Result<Assembled, AsmError> {
                 line: f.line,
                 message: format!("unknown label `{}`", f.label),
             })?;
-        data[f.at..f.at + 3].copy_from_slice(&offset.to_be_bytes()[1..]);
+        let bytes = match endian {
+            Endian::Big => &offset.to_be_bytes()[1..],
+            Endian::Little => &offset.to_le_bytes()[..3],
+        };
+        data[f.at..f.at + 3].copy_from_slice(bytes);
     }
     if data.len() > 0x00ff_ffff {
         return Err(AsmError {
