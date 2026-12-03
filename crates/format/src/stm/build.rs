@@ -256,7 +256,8 @@ impl Stream {
             Flavor::Cafe => false,
             Flavor::Nx => major >= 4,
         };
-        Ok(Stream {
+        let has_checksum = spec.flavor == Flavor::Nx && major >= 5;
+        let mut stream = Stream {
             header: header(
                 spec.flavor,
                 *b"STM",
@@ -298,7 +299,7 @@ impl Stream {
                         .or(spec.loop_points)
                         .unwrap_or((0, len as u32))
                 }),
-                extra: None,
+                extra: has_checksum.then_some(0),
                 no_tracks_type: 0,
             },
             tracks: spec.tracks.clone(),
@@ -306,7 +307,9 @@ impl Stream {
             seek,
             regions: None,
             data,
-        })
+        };
+        stream.info.extra = stream.checksum()?;
+        Ok(stream)
     }
 }
 
@@ -396,6 +399,30 @@ mod tests {
         let back = Stream::from_bytes(&bytes).unwrap();
         assert_eq!(back.info, s.info);
         assert_eq!(back.header.version_parts(), Some((4, 0, 0)));
+    }
+
+    #[test]
+    fn switch_version_5_stores_a_checksum() {
+        let samples = tone(40_000, 0);
+        let mut spec = StreamSpec::new(vec![&samples], Codec::DspAdpcm, 48000).looped(1000, 30_000);
+        spec.flavor = Flavor::Nx;
+        spec.version = 0x0005_0000;
+        let s = Stream::build(&spec).unwrap();
+        let bytes = s.to_bytes().unwrap();
+        let back = Stream::from_bytes(&bytes).unwrap();
+        assert_eq!(back.info, s.info);
+        assert_eq!(back.header.version_parts(), Some((5, 0, 0)));
+        assert_eq!(back.checksum().unwrap(), s.info.extra);
+
+        let info = back.header.block(type_id::STREAM_INFO_BLOCK).unwrap();
+        let pos = info.reference.offset as usize + 8 + 0x18 + 0x38 + 12 + 8;
+        assert_eq!(bytes[pos - 8..pos], [0xE8, 0x03, 0, 0, 0x30, 0x75, 0, 0]);
+        let mut zeroed = bytes.clone();
+        zeroed[pos..pos + 4].fill(0);
+        assert_eq!(
+            bytes[pos..pos + 4],
+            crate::common::crc32(&zeroed).to_be_bytes()
+        );
     }
 
     #[test]

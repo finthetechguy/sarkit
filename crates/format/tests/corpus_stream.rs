@@ -5,7 +5,7 @@ use sarkit_codec::{ByteOrder, DspDecoder, DspHistory, pcm};
 use sarkit_format::Stream;
 use sarkit_format::stm::StreamSpec;
 use sarkit_format::wav::{AdpcmInfo, Codec};
-use sarkit_testkit::{loose_streams, require_corpus};
+use sarkit_testkit::{files_with_ext, loose_streams, require_corpus};
 
 #[test]
 fn corpus_streams_round_trip() {
@@ -124,6 +124,62 @@ fn corpus_streams_rebuild_with_the_same_layout() {
         }
     }
     eprintln!("{same} streams rebuild with the same layout");
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn corpus_checksums_match_and_rebuild() {
+    let dir = require_corpus!();
+    let mut failures = Vec::new();
+    let mut count = 0;
+    for path in files_with_ext(&dir, &["bfstm"]) {
+        let what = path.display().to_string();
+        let Ok(s) = Stream::from_bytes(&std::fs::read(&path).unwrap()) else {
+            continue;
+        };
+        if s.info.extra.is_none() {
+            continue;
+        }
+        count += 1;
+        if s.checksum().unwrap() != s.info.extra {
+            failures.push(format!("{what}: checksum differs"));
+            continue;
+        }
+        let (Some(codec), Some(channels)) = (
+            s.codec(),
+            (0..s.info.channel_count)
+                .map(|c| decode(&s, c))
+                .collect::<Option<Vec<_>>>(),
+        ) else {
+            failures.push(format!("{what}: does not decode"));
+            continue;
+        };
+        let mut spec = StreamSpec::new(
+            channels.iter().map(Vec::as_slice).collect(),
+            codec,
+            s.info.sample_rate,
+        );
+        if s.looped() {
+            spec = spec.looped(s.info.loop_start, s.info.loop_end);
+        }
+        spec.flavor = s.header.flavor().unwrap();
+        spec.version = s.header.version;
+        spec.original_loop = s.info.original_loop;
+        spec.tracks = s.tracks.clone();
+        spec.block_bytes = s.info.block_size;
+        spec.align_loop = false;
+        let built = Stream::build(&spec).unwrap();
+        let back = Stream::from_bytes(&built.to_bytes().unwrap()).unwrap();
+        if back.info.extra.is_none() || back.checksum().unwrap() != back.info.extra {
+            failures.push(format!("{what}: rebuilt checksum is wrong"));
+        }
+    }
+    eprintln!("{count} streams with a checksum");
     assert!(
         failures.is_empty(),
         "{} failures:\n{}",
