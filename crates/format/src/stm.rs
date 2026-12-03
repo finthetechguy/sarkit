@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use crate::common::{FileHeader, Reference, block_body, open_file, type_id, write_file};
+use crate::common::{FileHeader, Reference, block_body, crc32, open_file, type_id, write_file};
 use crate::error::{Context, Error, ErrorKind, Result};
 use crate::reader::{Endian, Reader};
 use crate::wav::{AdpcmInfo, Codec, DspContext, read_dsp_context};
@@ -62,7 +62,8 @@ pub struct StreamInfo {
     /// Loop start and end before the loop was moved to a block boundary, which version 2.3 files
     /// add after the region settings.
     pub original_loop: Option<(u32, u32)>,
-    /// A value of unknown use that version 5.0 files add after the original loop points.
+    /// Checksum that version 5.0 files add after the original loop points; see
+    /// [`Stream::checksum`].
     pub extra: Option<u32>,
     /// Type of the track table reference when there is no track table, kept as read.
     pub no_tracks_type: u16,
@@ -603,6 +604,32 @@ impl Stream {
             }
             None => write_file(&self.header, &[w.as_slice(), s.as_slice(), d.as_slice()]),
         }
+    }
+
+    /// The checksum that version 5.0 files store in [`StreamInfo::extra`], or `None` if the
+    /// stream has no such field: the CRC-32 of the whole file with the field set to zero, stored
+    /// big-endian.
+    pub fn checksum(&self) -> Result<Option<u32>> {
+        if self.info.extra.is_none() {
+            return Ok(None);
+        }
+        let mut bytes = self.to_bytes()?;
+        let header = FileHeader::read(&mut Reader::new(&bytes, Endian::Little))?;
+        let info = header
+            .block(type_id::STREAM_INFO_BLOCK)
+            .ok_or_else(|| Error::new(ErrorKind::Invalid("no INFO block"), 0))?;
+        let at = info.reference.offset as usize
+            + 8
+            + 0x18
+            + STREAM_INFO_SIZE
+            + REGION_INFO_SIZE
+            + ORIGINAL_LOOP_SIZE;
+        bytes[at..at + EXTRA_SIZE].fill(0);
+        let crc = crc32(&bytes).to_be_bytes();
+        Ok(Some(match header.endian {
+            Endian::Little => u32::from_le_bytes(crc),
+            Endian::Big => u32::from_be_bytes(crc),
+        }))
     }
 
     /// The codec, if the encoding is known.

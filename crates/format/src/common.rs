@@ -667,6 +667,34 @@ pub(crate) fn block_body<'a>(block: &Reader<'a>, magic: [u8; 4]) -> Result<Reade
     block.sub(8, block.len() - 8)
 }
 
+/// CRC-32 lookup table for the reflected polynomial 0xEDB88320.
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+            k += 1;
+        }
+        table[i] = c;
+        i += 1;
+    }
+    table
+};
+
+/// The CRC-32 of `bytes`, as zlib computes it.
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
+    !bytes.iter().fold(!0u32, |c, &b| {
+        CRC32_TABLE[usize::from((c as u8) ^ b)] ^ (c >> 8)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,6 +827,12 @@ mod tests {
         }
         let hostile = [0xff, 0xff, 0xff, 0x7f, 0, 0, 0, 0];
         assert!(ReferenceTable::read(&mut Reader::new(&hostile, Endian::Little)).is_err());
+    }
+
+    #[test]
+    fn crc32_values() {
+        assert_eq!(crc32(b""), 0);
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
     }
 
     #[test]

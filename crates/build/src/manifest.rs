@@ -123,7 +123,7 @@ impl Platform {
         match self {
             Platform::Ctr => matches!((major, minor, micro), (2, 0 | 2 | 3, 0)),
             Platform::Cafe => (major, minor, micro) == (3, 0, 0),
-            Platform::Nx => (major, minor, micro) == (4, 0, 0),
+            Platform::Nx => matches!((major, minor, micro), (4 | 5, 0, 0)),
         }
     }
 
@@ -880,7 +880,7 @@ impl Project {
         let list = match platform {
             Platform::Ctr => "\"2.0.0\", \"2.2.0\" or \"2.3.0\"",
             Platform::Cafe => "\"3.0.0\"",
-            Platform::Nx => "\"4.0.0\"",
+            Platform::Nx => "\"4.0.0\" or \"5.0.0\"",
         };
         if !known {
             problems.push(format!(
