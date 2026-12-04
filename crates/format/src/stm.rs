@@ -131,7 +131,8 @@ pub struct Stream {
     pub tracks: Option<Vec<Track>>,
     /// ADPCM settings of each channel.
     pub channels: Vec<AdpcmInfo>,
-    /// Seek entries, block by block and channel by channel inside each block.
+    /// Seek entries, block by block and channel by channel inside each block; empty when the
+    /// header lists no SEEK block.
     pub seek: Vec<SeekEntry>,
     /// Regions, or `None` if the file has no REGN block.
     pub regions: Option<Vec<Region>>,
@@ -270,7 +271,12 @@ type Head = (
 
 /// Reads the INFO and SEEK block bodies, given the size of the DATA block body; `extra` reads
 /// the seek entries of one more block, as some encoders write.
-fn read_head(info: &Reader<'_>, seek: &Reader<'_>, data_len: usize, extra: bool) -> Result<Head> {
+fn read_head(
+    info: &Reader<'_>,
+    seek: Option<&Reader<'_>>,
+    data_len: usize,
+    extra: bool,
+) -> Result<Head> {
     let body = block_body(info, *b"INFO").context("INFO")?;
     let mut r = body.at(0)?;
     let info_ref = Reference::read(&mut r)?;
@@ -327,6 +333,9 @@ fn read_head(info: &Reader<'_>, seek: &Reader<'_>, data_len: usize, extra: bool)
             );
         }
     }
+    let Some(seek) = seek else {
+        return Ok((info, tracks, channels, Vec::new()));
+    };
     let seek_body = block_body(seek, *b"SEEK").context("SEEK")?;
     let mut s = seek_body.at(0)?;
     let entries =
@@ -344,14 +353,15 @@ fn read_head(info: &Reader<'_>, seek: &Reader<'_>, data_len: usize, extra: bool)
     Ok((info, tracks, channels, seek))
 }
 
-/// The INFO and SEEK blocks of a stream in the standard layout.
+/// The INFO and SEEK blocks of a stream in the standard layout, with no SEEK block when the
+/// header lists none.
 fn write_head(
     header: &FileHeader,
     info: &StreamInfo,
     tracks: Option<&[Track]>,
     channels: &[AdpcmInfo],
     seek: &[SeekEntry],
-) -> Result<(Writer, Writer)> {
+) -> Result<(Writer, Option<Writer>)> {
     let endian = header.endian;
     let start = usize::from(header.header_size);
     let mut w = Writer::new(endian);
@@ -443,6 +453,15 @@ fn write_head(
     w.pad_to((start + w.pos()).next_multiple_of(ALIGN) - start, 0)?;
     w.patch_offset(size, 0)?;
 
+    if header.block(type_id::STREAM_SEEK_BLOCK).is_none() {
+        if !seek.is_empty() {
+            return Err(Error::new(
+                ErrorKind::Invalid("seek entries need a SEEK block"),
+                0,
+            ));
+        }
+        return Ok((w, None));
+    }
     let seek_start = start + w.pos();
     let mut s = Writer::new(endian);
     s.bytes(b"SEEK");
@@ -456,7 +475,7 @@ fn write_head(
         0,
     )?;
     s.patch_offset(seek_size, 0)?;
-    Ok((w, s))
+    Ok((w, Some(s)))
 }
 
 /// Where the region table starts in the REGN block body and the size of one entry.
@@ -526,23 +545,28 @@ fn write_regions(header: &FileHeader, info: &StreamInfo, regions: &[Region]) -> 
     Ok(w)
 }
 
-/// Splits the blocks of a stream into INFO, SEEK, REGN if present, and DATA.
-fn stream_blocks<T: Copy>(blocks: &[(u16, T)]) -> Result<(T, T, Option<T>, T)> {
+/// The blocks of a stream: INFO, SEEK and REGN if present, and DATA.
+type Blocks<T> = (T, Option<T>, Option<T>, T);
+
+/// Splits the blocks of a stream into INFO, SEEK if present, REGN if present, and DATA.
+fn stream_blocks<T: Copy>(blocks: &[(u16, T)]) -> Result<Blocks<T>> {
     use type_id::{STREAM_DATA_BLOCK, STREAM_INFO_BLOCK, STREAM_REGION_BLOCK, STREAM_SEEK_BLOCK};
     match blocks {
+        // PCM streams may have no SEEK block, as they need no ADPCM history.
+        [(STREAM_INFO_BLOCK, info), (STREAM_DATA_BLOCK, data)] => Ok((*info, None, None, *data)),
         [
             (STREAM_INFO_BLOCK, info),
             (STREAM_SEEK_BLOCK, seek),
             (STREAM_DATA_BLOCK, data),
-        ] => Ok((*info, *seek, None, *data)),
+        ] => Ok((*info, Some(*seek), None, *data)),
         [
             (STREAM_INFO_BLOCK, info),
             (STREAM_SEEK_BLOCK, seek),
             (STREAM_REGION_BLOCK, regn),
             (STREAM_DATA_BLOCK, data),
-        ] => Ok((*info, *seek, Some(*regn), *data)),
+        ] => Ok((*info, Some(*seek), Some(*regn), *data)),
         _ => Err(Error::new(
-            ErrorKind::Invalid("expected INFO, SEEK, an optional REGN and DATA blocks"),
+            ErrorKind::Invalid("expected INFO, an optional SEEK, an optional REGN and DATA blocks"),
             0,
         )),
     }
@@ -569,7 +593,8 @@ impl Stream {
         if stream.to_bytes()? == bytes {
             return Ok(stream);
         }
-        if let Ok((.., seek)) = read_head(info_block, seek_block, stream.data.len(), true) {
+        let extra = seek_block.map(|b| read_head(info_block, Some(b), stream.data.len(), true));
+        if let Some(Ok((.., seek))) = extra {
             stream.seek = seek;
             if stream.to_bytes()? == bytes {
                 return Ok(stream);
@@ -594,16 +619,17 @@ impl Stream {
         d.bytes(b"DATA");
         d.u32(to_u32(8 + self.data.len())?);
         d.bytes(&self.data);
-        match &self.regions {
-            Some(regions) => {
-                let r = write_regions(&self.header, &self.info, regions)?;
-                write_file(
-                    &self.header,
-                    &[w.as_slice(), s.as_slice(), r.as_slice(), d.as_slice()],
-                )
-            }
-            None => write_file(&self.header, &[w.as_slice(), s.as_slice(), d.as_slice()]),
-        }
+        let r = self
+            .regions
+            .as_ref()
+            .map(|regions| write_regions(&self.header, &self.info, regions))
+            .transpose()?;
+        let blocks: Vec<&[u8]> = [Some(&w), s.as_ref(), r.as_ref(), Some(&d)]
+            .into_iter()
+            .flatten()
+            .map(Writer::as_slice)
+            .collect();
+        write_file(&self.header, &blocks)
     }
 
     /// The checksum that version 5.0 files store in [`StreamInfo::extra`], or `None` if the
@@ -805,7 +831,9 @@ impl StreamHeader {
         }
         let file = Reader::new(bytes, header.endian);
         let info_block = file.sub(info.reference.offset as usize, info.size as usize)?;
-        let seek_block = file.sub(seek.reference.offset as usize, seek.size as usize)?;
+        let seek_block = seek
+            .map(|b| file.sub(b.reference.offset as usize, b.size as usize))
+            .transpose()?;
         let regn_block = regn
             .map(|b| file.sub(b.reference.offset as usize, b.size as usize))
             .transpose()?;
@@ -818,7 +846,7 @@ impl StreamHeader {
         }
         let data_len = data.size as usize - 8;
         let (stream_info, tracks, channels, mut seek_entries) =
-            read_head(&info_block, &seek_block, data_len, false)?;
+            read_head(&info_block, seek_block.as_ref(), data_len, false)?;
         let regions = match &regn_block {
             Some(b) => {
                 let regions = read_regions(b, &stream_info)?;
@@ -834,10 +862,11 @@ impl StreamHeader {
         };
         let standard = |seek: &[SeekEntry]| -> Result<bool> {
             let (w, s) = write_head(&header, &stream_info, tracks.as_deref(), &channels, seek)?;
-            Ok(w.as_slice() == info_block.data() && s.as_slice() == seek_block.data())
+            Ok(w.as_slice() == info_block.data()
+                && s.as_ref().map(Writer::as_slice) == seek_block.as_ref().map(Reader::data))
         };
         if !standard(&seek_entries)? {
-            match read_head(&info_block, &seek_block, data_len, true) {
+            match read_head(&info_block, seek_block.as_ref(), data_len, true) {
                 Ok((.., seek)) if standard(&seek)? => seek_entries = seek,
                 _ => {
                     return Err(Error::new(
@@ -1125,6 +1154,28 @@ mod tests {
             assert_eq!(back.to_bytes().unwrap(), bytes);
             let h = read_prefix(&bytes).unwrap();
             assert_eq!(h.seek, stream.seek);
+        }
+    }
+
+    #[test]
+    fn no_seek_block_round_trips() {
+        for endian in [Endian::Little, Endian::Big] {
+            let mut stream = sample(endian, false);
+            stream.header.blocks.remove(1);
+            stream.header.padding.extend([0; 12]);
+            stream.info.encoding = Codec::Pcm16 as u8;
+            stream.seek.clear();
+            let bytes = stream.to_bytes().unwrap();
+            let back = Stream::from_bytes(&bytes).unwrap();
+            assert_eq!(back, stream);
+            assert_eq!(back.to_bytes().unwrap(), bytes);
+            let h = read_prefix(&bytes).unwrap();
+            assert_eq!(h.header, stream.header);
+            assert!(h.seek.is_empty());
+            assert_eq!(&bytes[h.data_offset as usize..], &stream.data[..]);
+
+            stream.seek.push(SeekEntry::default());
+            assert!(stream.to_bytes().is_err());
         }
     }
 
