@@ -704,6 +704,16 @@ impl ArchiveItems {
         let pad = w.pos().next_multiple_of(BLOCK_ALIGN) - w.pos();
         info.archive_player.resize(PLAYER_SETTINGS_SIZE + pad, 0);
 
+        // An empty FILE block is padded up to where the first file would start.
+        if block.chunks.is_empty() {
+            let mut s = crate::Writer::new(endian);
+            if let Some(strg) = &strg {
+                strg.write(&mut s)?;
+            }
+            let body = usize::from(HEADER_SIZE) + s.pos() + w.pos() + pad + 8;
+            block.tail = alloc::vec![0; body.next_multiple_of(self.flavor.file_align()) - body];
+        }
+
         let mut blocks = Vec::with_capacity(3);
         if strg.is_some() {
             blocks.push(SizedReference::new(type_id::STRG_BLOCK, 0, 0));

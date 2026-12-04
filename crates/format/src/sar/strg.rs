@@ -146,9 +146,6 @@ impl Tree {
                 Some((p, false)) => tree.nodes[p].left = branch_index,
             }
         }
-        if tree.nodes.is_empty() {
-            tree.root = 0;
-        }
         Ok(tree)
     }
 
@@ -562,6 +559,7 @@ mod tests {
         assert!(Tree::build(&[(b"A", ItemId(1)), (b"A\0", ItemId(2))]).is_err());
         let empty = Strg::new(&[]).unwrap();
         assert!(empty.is_empty());
+        assert_eq!(empty.tree.root, u32::MAX);
         assert_eq!(empty.find(b""), None);
     }
 }
