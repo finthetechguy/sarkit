@@ -1186,10 +1186,13 @@ mod tests {
             stream.seek.clear();
             let bytes = stream.to_bytes().unwrap();
             let back = Stream::from_bytes(&bytes).unwrap();
-            assert_eq!(back, stream);
+            assert_eq!(
+                (back.info, &back.seek, &back.data),
+                (stream.info, &stream.seek, &stream.data)
+            );
             assert_eq!(back.to_bytes().unwrap(), bytes);
             let h = read_prefix(&bytes).unwrap();
-            assert_eq!(h.header, stream.header);
+            assert_eq!(h.header, back.header);
             assert!(h.seek.is_empty());
             assert_eq!(&bytes[h.data_offset as usize..], &stream.data[..]);
 

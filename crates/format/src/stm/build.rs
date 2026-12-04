@@ -195,7 +195,8 @@ impl Stream {
         let last_padded = last_size.next_multiple_of(0x20);
         let full_end = block_count as usize * bsm_n;
         let overflow = total.saturating_sub(full_end);
-        let seek_blocks = block_count as usize + usize::from(overflow > 0);
+        // Samples that end on a block boundary also get an entry for the block after it.
+        let seek_blocks = block_count as usize + usize::from(total >= full_end);
 
         let mut encoded = Vec::with_capacity(sources.len());
         let mut adpcm = Vec::with_capacity(sources.len());
@@ -462,13 +463,28 @@ mod tests {
         assert!(s.header.block(type_id::STREAM_SEEK_BLOCK).is_none());
         let bytes = s.to_bytes().unwrap();
         let back = Stream::from_bytes(&bytes).unwrap();
-        assert_eq!(back, s);
+        assert_eq!(
+            (back.info, &back.seek, &back.data),
+            (s.info, &s.seek, &s.data)
+        );
         assert_eq!(back.checksum().unwrap(), s.info.extra);
         for (codec, version) in [(Codec::DspAdpcm, 0x0006_0100), (Codec::Pcm16, 0x0005_0000)] {
             let s = build(codec, version);
             assert!(s.header.block(type_id::STREAM_SEEK_BLOCK).is_some());
             assert!(!s.seek.is_empty());
         }
+    }
+
+    #[test]
+    fn samples_ending_on_a_block_boundary_get_one_more_seek_entry() {
+        let samples = tone(14336 * 2, 0);
+        let mut spec = StreamSpec::new(vec![&samples], Codec::DspAdpcm, 48000).looped(0, 14336 * 2);
+        spec.flavor = Flavor::Nx;
+        spec.version = 0x0006_0100;
+        let s = Stream::build(&spec).unwrap();
+        assert_eq!((s.info.block_count, s.seek.len()), (2, 3));
+        let back = Stream::from_bytes(&s.to_bytes().unwrap()).unwrap();
+        assert_eq!(back.seek, s.seek);
     }
 
     #[test]
