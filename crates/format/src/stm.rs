@@ -89,7 +89,12 @@ pub struct Region {
     pub end: u32,
     /// DSP-ADPCM state of each channel at `start`.
     pub contexts: Vec<DspContext>,
+    /// Value after the 16 context slots, kept as read; 0 when the entry is too small to hold it.
+    pub flags: u32,
 }
+
+/// Where `Region::flags` sits in a region entry: after start, end and 16 context slots.
+const REGION_FLAGS_AT: usize = 8 + 16 * 6;
 
 /// Size of the region settings when written.
 const REGION_INFO_SIZE: usize = 12;
@@ -502,13 +507,19 @@ fn read_regions(block: &Reader<'_>, info: &StreamInfo) -> Result<Vec<Region>> {
     let count = usize::from(info.region_count);
     (0..count)
         .map(|i| {
-            let mut r = body.at(at + i * size)?;
+            let entry = at + i * size;
+            let mut r = body.at(entry)?;
             Ok(Region {
                 start: r.u32()?,
                 end: r.u32()?,
                 contexts: (0..info.channel_count)
                     .map(|_| read_dsp_context(&mut r))
                     .collect::<Result<_>>()?,
+                flags: if size >= REGION_FLAGS_AT + 4 {
+                    body.at(entry + REGION_FLAGS_AT)?.u32()?
+                } else {
+                    0
+                },
             })
         })
         .collect::<Result<Vec<_>>>()
@@ -537,6 +548,12 @@ fn write_regions(header: &FileHeader, info: &StreamInfo, regions: &[Region]) -> 
             w.u16(c.predictor_scale);
             w.i16(c.history1);
             w.i16(c.history2);
+        }
+        if size >= REGION_FLAGS_AT + 4 {
+            w.pad_to(entry + REGION_FLAGS_AT, 0)?;
+            w.u32(region.flags);
+        } else if region.flags != 0 {
+            return Err(bad("region entry too small for flags"));
         }
         w.pad_to(entry + size, 0)?;
     }
@@ -1088,11 +1105,13 @@ mod tests {
                 start: 0,
                 end: 56,
                 contexts: vec![context(0), context(0)],
+                flags: 1,
             },
             Region {
                 start: 56,
                 end: 140,
                 contexts: vec![context(3), context(4)],
+                flags: 0,
             },
         ]);
         stream
