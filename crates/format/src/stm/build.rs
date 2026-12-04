@@ -244,11 +244,26 @@ impl Stream {
                 pad(&mut data, &ch[start..end], size.next_multiple_of(0x20));
             }
         }
-        let seek = (0..seek_blocks)
-            .flat_map(|k| histories.iter().map(move |h| h[k]))
-            .collect();
-
         let (major, minor, _) = spec.flavor.version_parts(spec.version);
+        // Switch streams from version 6.1 store no seek table for PCM16.
+        let has_seek =
+            !(spec.flavor == Flavor::Nx && (major, minor) >= (6, 1) && spec.codec == Codec::Pcm16);
+        let seek = if has_seek {
+            (0..seek_blocks)
+                .flat_map(|k| histories.iter().map(move |h| h[k]))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let blocks: &[u16] = if has_seek {
+            &[
+                type_id::STREAM_INFO_BLOCK,
+                type_id::STREAM_SEEK_BLOCK,
+                type_id::STREAM_DATA_BLOCK,
+            ]
+        } else {
+            &[type_id::STREAM_INFO_BLOCK, type_id::STREAM_DATA_BLOCK]
+        };
         let has_region = (major, minor) >= (2, 2);
         // Wii U streams never store the original loop points.
         let has_original_loop = match spec.flavor {
@@ -258,16 +273,7 @@ impl Stream {
         };
         let has_checksum = spec.flavor == Flavor::Nx && major >= 5;
         let mut stream = Stream {
-            header: header(
-                spec.flavor,
-                *b"STM",
-                spec.version,
-                &[
-                    type_id::STREAM_INFO_BLOCK,
-                    type_id::STREAM_SEEK_BLOCK,
-                    type_id::STREAM_DATA_BLOCK,
-                ],
-            ),
+            header: header(spec.flavor, *b"STM", spec.version, blocks),
             info: StreamInfo {
                 encoding: spec.codec as u8,
                 loop_flag: u8::from(loop_points.is_some()),
@@ -423,6 +429,29 @@ mod tests {
             bytes[pos..pos + 4],
             crate::common::crc32(&zeroed).to_be_bytes()
         );
+    }
+
+    #[test]
+    fn switch_version_6_1_pcm16_has_no_seek_block() {
+        let samples = tone(40_000, 0);
+        let build = |codec, version| {
+            let mut spec = StreamSpec::new(vec![&samples], codec, 48000).looped(1000, 30_000);
+            spec.flavor = Flavor::Nx;
+            spec.version = version;
+            Stream::build(&spec).unwrap()
+        };
+        let s = build(Codec::Pcm16, 0x0006_0100);
+        assert!(s.seek.is_empty());
+        assert!(s.header.block(type_id::STREAM_SEEK_BLOCK).is_none());
+        let bytes = s.to_bytes().unwrap();
+        let back = Stream::from_bytes(&bytes).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.checksum().unwrap(), s.info.extra);
+        for (codec, version) in [(Codec::DspAdpcm, 0x0006_0100), (Codec::Pcm16, 0x0005_0000)] {
+            let s = build(codec, version);
+            assert!(s.header.block(type_id::STREAM_SEEK_BLOCK).is_some());
+            assert!(!s.seek.is_empty());
+        }
     }
 
     #[test]

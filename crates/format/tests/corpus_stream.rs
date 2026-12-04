@@ -178,6 +178,17 @@ fn corpus_checksums_match_and_rebuild() {
         if back.info.extra.is_none() || back.checksum().unwrap() != back.info.extra {
             failures.push(format!("{what}: rebuilt checksum is wrong"));
         }
+        let kinds = |x: &Stream| {
+            x.header
+                .blocks
+                .iter()
+                .map(|b| b.reference.type_id)
+                .collect::<Vec<_>>()
+        };
+        // REGN blocks are not built, so streams with regions are skipped.
+        if s.regions.is_none() && kinds(&back) != kinds(&s) {
+            failures.push(format!("{what}: rebuilt blocks differ"));
+        }
     }
     eprintln!("{count} streams with a checksum");
     assert!(
