@@ -24,7 +24,7 @@ const CAFE_VERSIONS: &[(FileKind, &[u32])] = &[
 const NX_VERSIONS: &[(FileKind, &[u32])] = &[
     (
         FileKind::SoundArchive,
-        &[0x0002_0400, 0x0002_0500, 0x0002_0600],
+        &[0x0002_0200, 0x0002_0400, 0x0002_0500, 0x0002_0600],
     ),
     (FileKind::Sequence, &[0x0002_0000]),
     (FileKind::Bank, &[0x0001_0000]),

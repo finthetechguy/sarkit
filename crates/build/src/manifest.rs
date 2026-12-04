@@ -442,7 +442,7 @@ macro_rules! sound {
             /// Fixed index in the sound table.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub id: Option<u32>,
-            /// Player; may be left out when the project has one player.
+            /// Player; may be left out when the project has one player or none.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             pub player: Option<String>,
             /// Volume, 0 to 255.
@@ -910,7 +910,7 @@ impl Project {
                     "{user} names `{name}` as its {what}, but there is no such item"
                 )),
             };
-        let one_player = self.players.len() == 1;
+        let one_player = self.players.len() <= 1;
         let sounds = self
             .streams
             .iter()
@@ -922,7 +922,7 @@ impl Project {
             match player {
                 Some(p) => check(p, &[ItemKind::Player], &format!("sound `{name}`"), "player"),
                 None if !one_player => lone.push(format!(
-                    "sound `{name}` has no `player`, which is needed unless the project has exactly one player"
+                    "sound `{name}` has no `player`, which is needed when the project has more than one player"
                 )),
                 None => {}
             }
