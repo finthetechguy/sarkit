@@ -75,6 +75,8 @@ pub struct GroupSpec {
     pub dependencies: Option<Vec<Dependency>>,
     /// True to end the group file without its last padding, as some Wii U groups are stored.
     pub unpadded_end: bool,
+    /// True to write the padding after the last block; only groups kept outside the archive store it.
+    pub trailing_padding: bool,
     /// The group's own copies of embedded files that differ from the archive's file, by file ID.
     pub copies: BTreeMap<u32, Vec<u8>>,
 }
@@ -86,6 +88,8 @@ pub enum ArchiveFile {
     Internal(Vec<u8>),
     /// Stored only inside the groups that embed it; the file table has no data for it.
     GroupOnly(Vec<u8>),
+    /// On Wii U and Switch, an entry with no offset or size whose data is in none of the groups.
+    Empty,
     /// A group file.
     Group(GroupSpec),
     /// A separate file next to the archive, by path.
@@ -183,6 +187,8 @@ pub struct ArchiveItems {
     pub players: Vec<Named<PlayerInfo>>,
     /// Files, by file ID.
     pub files: Vec<ArchiveFile>,
+    /// Groups kept in their own files outside the archive, by group index.
+    pub outside_groups: BTreeMap<u32, GroupSpec>,
     /// Player settings.
     pub player_settings: PlayerSettings,
 }
@@ -230,6 +236,7 @@ impl ArchiveItems {
             groups: Vec::new(),
             players: Vec::new(),
             files: Vec::new(),
+            outside_groups: BTreeMap::new(),
             player_settings: PlayerSettings::default(),
         }
     }
@@ -279,21 +286,22 @@ impl ArchiveItems {
                 continue;
             }
             let group = Group::from_bytes(a.file_data(gi as u32)?)?;
-            let mut copies = BTreeMap::new();
-            for e in &group.entries {
-                let (Some(data), Some(slot)) = (&e.data, files.get_mut(e.file_id as usize)) else {
-                    continue;
-                };
-                match slot {
-                    ArchiveFile::None => *slot = ArchiveFile::GroupOnly(data.clone()),
-                    ArchiveFile::GroupOnly(d) | ArchiveFile::Internal(d) if d != data => {
-                        copies.insert(e.file_id, data.clone());
-                    }
-                    _ => {}
-                }
-            }
+            let copies = take_group_files(&group, &mut files);
             if let ArchiveFile::Group(spec) = &mut files[gi] {
                 spec.copies = copies;
+            }
+        }
+        let mut outside_groups = BTreeMap::new();
+        for (&gi, group) in a.added_groups() {
+            let mut spec = GroupSpec::from_group(group);
+            spec.trailing_padding = group.trailing_padding;
+            spec.copies = take_group_files(group, &mut files);
+            outside_groups.insert(gi, spec);
+        }
+        for (slot, f) in files.iter_mut().zip(&info.files) {
+            if matches!(slot, ArchiveFile::None) && matches!(f.location, FileLocation::Internal(_))
+            {
+                *slot = ArchiveFile::Empty;
             }
         }
 
@@ -332,16 +340,12 @@ impl ArchiveItems {
                 .map(|x| take_name(x, |x| &mut x.options, a))
                 .collect(),
             files,
+            outside_groups,
             player_settings,
         };
         if f_family {
             let groups = items.file_groups();
             for (i, f) in info.files.iter().enumerate() {
-                if matches!(items.files[i], ArchiveFile::None)
-                    && matches!(f.location, FileLocation::Internal(_))
-                {
-                    return Err(invalid("file entry has no data"));
-                }
                 if f.tail != items.file_entry_tail(&f.location, &groups[i]) {
                     return Err(invalid(
                         "file entry's group table does not match the groups",
@@ -358,8 +362,12 @@ impl ArchiveItems {
         let mut seen = BTreeSet::new();
         for (gi, g) in self.groups.iter().enumerate() {
             let gi = gi as u32;
-            let Some(ArchiveFile::Group(spec)) = self.files.get(g.item.fields[0] as usize) else {
-                continue;
+            let spec = match self.files.get(g.item.fields[0] as usize) {
+                Some(ArchiveFile::Group(spec)) => spec,
+                _ => match self.outside_groups.get(&gi) {
+                    Some(spec) => spec,
+                    None => continue,
+                },
             };
             // Each use is the item that orders it, the file and whether it counts once.
             let mut found: Vec<(u32, u32, bool)> = Vec::new();
@@ -440,7 +448,12 @@ impl ArchiveItems {
                     out.push((key, s.item.file_id, true));
                 }
             }
-            _ => out.push((key, s.item.file_id, false)),
+            SoundDetail::Stream(_) => {
+                out.push((key, s.item.file_id, false));
+                if let Some(f) = s.item.stream_prefetch_file(self.flavor.endian()) {
+                    out.push((key, f, false));
+                }
+            }
         }
     }
 
@@ -529,7 +542,7 @@ impl ArchiveItems {
             },
             entries,
             dependencies: spec.dependencies.clone(),
-            trailing_padding: false,
+            trailing_padding: spec.trailing_padding,
             unpadded_end: spec.unpadded_end,
         })
     }
@@ -682,10 +695,12 @@ impl ArchiveItems {
                     raw.resize(raw.len().next_multiple_of(4), 0);
                     FileLocation::External(raw)
                 }
-                ArchiveFile::GroupOnly(_) if f_family => {
+                ArchiveFile::GroupOnly(_) | ArchiveFile::Empty if f_family => {
                     FileLocation::Internal(SizedReference::new(0, u32::MAX, u32::MAX))
                 }
-                ArchiveFile::GroupOnly(_) | ArchiveFile::None => FileLocation::None { type_id: 0 },
+                ArchiveFile::GroupOnly(_) | ArchiveFile::Empty | ArchiveFile::None => {
+                    FileLocation::None { type_id: 0 }
+                }
             };
             let groups = file_groups.get(i).map_or(&[][..], Vec::as_slice);
             let tail = self.file_entry_tail(&location, groups);
@@ -730,15 +745,43 @@ impl ArchiveItems {
             padding: alloc::vec![0; usize::from(HEADER_SIZE) - 0x14 - blocks.len() * 12],
             blocks,
         };
-        SoundArchive::from_parts(header, strg, info, block)
+        let mut archive = SoundArchive::from_parts(header, strg, info, block)?;
+        for (&gi, spec) in &self.outside_groups {
+            let bytes = self.group(spec)?.to_bytes()?;
+            archive.add_group(gi, &bytes)?;
+        }
+        Ok(archive)
     }
+}
+
+/// Gives each file with no data of its own the copy in `group`, and returns the group's copies that differ from the
+/// file's data.
+fn take_group_files(group: &Group, files: &mut [ArchiveFile]) -> BTreeMap<u32, Vec<u8>> {
+    let mut copies = BTreeMap::new();
+    for e in &group.entries {
+        let (Some(data), Some(slot)) = (&e.data, files.get_mut(e.file_id as usize)) else {
+            continue;
+        };
+        match slot {
+            ArchiveFile::None => *slot = ArchiveFile::GroupOnly(data.clone()),
+            ArchiveFile::GroupOnly(d) | ArchiveFile::Internal(d) if d != data => {
+                copies.insert(e.file_id, data.clone());
+            }
+            _ => {}
+        }
+    }
+    copies
 }
 
 impl GroupSpec {
     /// The spec of a group file, without the copies of its files.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let g = Group::from_bytes(bytes)?;
-        Ok(GroupSpec {
+        Ok(Self::from_group(&Group::from_bytes(bytes)?))
+    }
+
+    /// The spec of a parsed group file, without the copies of its files.
+    pub fn from_group(g: &Group) -> Self {
+        GroupSpec {
             version: g.header.version,
             files: g
                 .entries
@@ -748,10 +791,11 @@ impl GroupSpec {
                     embedded: e.data.is_some(),
                 })
                 .collect(),
-            dependencies: g.dependencies,
+            dependencies: g.dependencies.clone(),
             unpadded_end: g.unpadded_end,
+            trailing_padding: false,
             copies: BTreeMap::new(),
-        })
+        }
     }
 }
 
@@ -852,6 +896,7 @@ mod tests {
                     load_flags: u32::MAX,
                 }]),
                 unpadded_end: false,
+                trailing_padding: false,
                 copies: BTreeMap::new(),
             }),
             ArchiveFile::External("stream/STRM_A.bcstm".into()),
@@ -916,6 +961,36 @@ mod tests {
     }
 
     #[test]
+    fn groups_kept_outside() {
+        for flavor in [Flavor::Ctr, Flavor::Nx] {
+            let mut items = sample(true);
+            items.flavor = flavor;
+            let ArchiveFile::Group(mut spec) =
+                core::mem::replace(&mut items.files[4], ArchiveFile::None)
+            else {
+                unreachable!()
+            };
+            spec.trailing_padding = true;
+            items.groups[0].item.fields[0] = u32::MAX;
+            items.outside_groups.insert(0, spec);
+            let built = items.build().unwrap();
+            let group = built.added_groups()[&0].to_bytes().unwrap();
+            let mut back = SoundArchive::from_bytes(&built.to_bytes().unwrap()).unwrap();
+            assert!(back.stored_file(2).is_err());
+            assert_ne!(
+                ArchiveItems::from_archive(&back).ok().as_ref(),
+                Some(&items)
+            );
+            assert_eq!(back.outside_groups().collect::<Vec<_>>(), [0]);
+            back.add_group(0, &group).unwrap();
+            assert_eq!(back.stored_file(2).unwrap(), b"CBNK-only-in-group");
+            assert_eq!(back.added_group_file(2).map(|x| x.0), Some(0));
+            assert_eq!(ArchiveItems::from_archive(&back).unwrap(), items);
+            assert!(back.add_group(1, &group).is_err());
+        }
+    }
+
+    #[test]
     fn rejects_bad_groups() {
         let mut items = sample(true);
         items.files[6] = ArchiveFile::Group(GroupSpec {
@@ -926,6 +1001,7 @@ mod tests {
             }],
             dependencies: None,
             unpadded_end: false,
+            trailing_padding: false,
             copies: BTreeMap::new(),
         });
         assert!(items.build().is_err());

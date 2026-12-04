@@ -5,8 +5,8 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
 use sarkit_convert::mml::{code_name, command_code, disassemble};
+use sarkit_format::Sequence;
 use sarkit_format::seq::{ArgMode, TimeMode};
-use sarkit_format::{Sequence, SoundArchive};
 use serde_json::json;
 
 /// Sound archive files under `dir`, in sorted order.
@@ -50,13 +50,10 @@ pub(crate) fn run(dir: &Path, as_json: bool) -> Result<String, String> {
     let mut problems = 0;
     let mut unread = 0;
     for (a, path) in paths.iter().enumerate() {
-        let archive = match std::fs::read(path)
-            .map_err(|e| e.to_string())
-            .and_then(|b| SoundArchive::from_bytes(&b).map_err(|e| e.to_string()))
-        {
+        let archive = match sarkit_build::groups::open(path, &[]) {
             Ok(x) => x,
             Err(e) => {
-                skipped.push(format!("{}: {e}", path.display()));
+                skipped.push(e.to_string());
                 continue;
             }
         };
@@ -71,7 +68,7 @@ pub(crate) fn run(dir: &Path, as_json: bool) -> Result<String, String> {
             }
             let seq = parsed.entry(sound.file_id).or_insert_with(|| {
                 archive
-                    .file_data(sound.file_id)
+                    .stored_file(sound.file_id)
                     .ok()
                     .and_then(|d| Sequence::from_bytes(d).ok())
             });

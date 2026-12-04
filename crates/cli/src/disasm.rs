@@ -1,6 +1,6 @@
 //! `disasm`: a sequence as text MML, and `asm`: text MML as a sequence file.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sarkit_convert::asm::{assemble as assemble_text, decode_text};
 use sarkit_convert::mml::{disassemble, listing};
@@ -9,6 +9,7 @@ use sarkit_format::{FileKind, Sequence, SoundArchive};
 /// Runs `disasm` and returns the listing.
 pub(crate) fn run(
     path: &Path,
+    groups: &[PathBuf],
     name: Option<&str>,
     from: Option<u32>,
     whole: bool,
@@ -22,8 +23,13 @@ pub(crate) fn run(
         let seq = Sequence::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         return Ok(listing(&seq));
     }
-    let archive =
+    let mut archive =
         SoundArchive::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    for g in groups {
+        sarkit_build::groups::load_file(&mut archive, g).map_err(|e| e.to_string())?;
+    }
+    let dir = path.parent().unwrap_or(Path::new("."));
+    sarkit_build::groups::load_dir(&mut archive, dir).map_err(|e| e.to_string())?;
     let name = name.ok_or("name a sequence sound of the archive")?;
     let (_, sound) = archive
         .sound_by_name(name)
@@ -32,7 +38,7 @@ pub(crate) fn run(
         .sequence()
         .ok_or_else(|| format!("`{name}` is not a sequence sound"))?;
     let data = archive
-        .file_data(sound.file_id)
+        .stored_file(sound.file_id)
         .map_err(|e| format!("file {} of `{name}`: {e}", sound.file_id))?;
     let seq = Sequence::from_bytes(data).map_err(|e| format!("file {}: {e}", sound.file_id))?;
     if whole {

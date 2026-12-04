@@ -392,6 +392,15 @@ fn corpus_f_wave_sound_gets_an_f_wave() {
     let mut count = 0;
     for path in sarkit_testkit::f_archives(&root) {
         let bytes = fs::read(&path).unwrap();
+        // `patch` does not read group files kept outside the archive.
+        if SoundArchive::from_bytes(&bytes)
+            .unwrap()
+            .outside_groups()
+            .next()
+            .is_some()
+        {
+            continue;
+        }
         let before = items(&bytes);
         let Some(name) = before
             .sounds

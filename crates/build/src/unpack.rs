@@ -27,6 +27,9 @@ pub const LAYOUT: &str = "layout.bcsar";
 /// Name of the layout file in an unpacked Wii U or Switch project.
 pub const LAYOUT_CAFE: &str = "layout.bfsar";
 
+/// Folder of an unpacked project that holds the layout of each group kept outside the archive.
+pub const LAYOUT_GROUPS: &str = "layout-groups";
+
 /// Name of the layout file in an unpacked project of `flavor`.
 pub fn layout_name(flavor: Flavor) -> &'static str {
     match flavor {
@@ -130,7 +133,7 @@ pub(crate) fn names(items: &ArchiveItems, warnings: &mut Vec<String>) -> Names {
 }
 
 /// A name made safe to use as a file name.
-fn file_name(name: &str) -> String {
+pub(crate) fn file_name(name: &str) -> String {
     name.chars()
         .map(|c| match c.is_ascii_alphanumeric() || "_-.".contains(c) {
             true => c,
@@ -245,13 +248,32 @@ fn wav_of(d: &crate::decode::Decoded) -> Vec<u8> {
 
 /// Unpacks the archive `bytes` into a project.
 pub fn unpack(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, BuildError> {
-    unpack_text(bytes, options).map_err(BuildError)
+    let archive = SoundArchive::from_bytes(bytes).map_err(|e| BuildError(e.to_string()))?;
+    unpack_archive(&archive, options)
 }
 
-fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String> {
-    let archive = SoundArchive::from_bytes(bytes).map_err(|e| e.to_string())?;
-    let items = ArchiveItems::from_archive(&archive).map_err(|e| e.to_string())?;
-    let mut warnings = Vec::new();
+/// Unpacks a parsed archive into a project, with the group files added to it.
+pub fn unpack_archive(
+    archive: &SoundArchive,
+    options: &UnpackOptions,
+) -> Result<Unpacked, BuildError> {
+    unpack_text(archive, options).map_err(BuildError)
+}
+
+fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpacked, String> {
+    let missing: Vec<String> = archive
+        .outside_groups()
+        .filter(|i| !archive.added_groups().contains_key(i))
+        .map(|i| crate::groups::file_name(archive, i))
+        .collect();
+    let items = ArchiveItems::from_archive(archive).map_err(|e| match missing.is_empty() {
+        true => e.to_string(),
+        false => format!("{e} (group files not found: {})", missing.join(", ")),
+    })?;
+    let mut warnings: Vec<String> = missing
+        .iter()
+        .map(|file| format!("group file `{file}` was not found, so a build does not write it"))
+        .collect();
     let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let n = names(&items, &mut warnings);
     let mut doc = Table::new();
@@ -270,10 +292,15 @@ fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String
             d.clear();
         }
     }
-    let layout = layout
-        .build()
-        .and_then(|a| a.to_bytes())
-        .map_err(|e| format!("layout: {e}"))?;
+    let layout = layout.build().map_err(|e| format!("layout: {e}"))?;
+    for (&i, g) in layout.added_groups() {
+        let bytes = g
+            .to_bytes()
+            .map_err(|e| format!("layout: group {i}: {e}"))?;
+        let name = crate::groups::file_name(&layout, i);
+        files.push((Path::new(LAYOUT_GROUPS).join(name), bytes));
+    }
+    let layout = layout.to_bytes().map_err(|e| format!("layout: {e}"))?;
     files.push((layout_file.into(), layout));
 
     // Which items own each file, for groups.
@@ -573,12 +600,16 @@ fn unpack_text(bytes: &[u8], options: &UnpackOptions) -> Result<Unpacked, String
 
     // Groups, listing the items whose files they hold.
     let mut groups = Vec::new();
-    for (g, name) in items.groups.iter().zip(&n.groups) {
+    for (gi, (g, name)) in (0u32..).zip(items.groups.iter().zip(&n.groups)) {
         let mut t = Table::new();
         t.insert("name".into(), name.as_str().into());
         let mut list: Vec<String> = Vec::new();
         let mut embedded = true;
-        if let Some(ArchiveFile::Group(spec)) = items.files.get(g.item.fields[0] as usize) {
+        let spec = match items.files.get(g.item.fields[0] as usize) {
+            Some(ArchiveFile::Group(spec)) => Some(spec),
+            _ => items.outside_groups.get(&gi),
+        };
+        if let Some(spec) = spec {
             embedded = spec.files.iter().all(|f| f.embedded);
             for f in &spec.files {
                 if let Some(o) = owner.get(&f.file_id) {

@@ -18,7 +18,7 @@ mod render;
 mod report;
 mod unpack;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
@@ -30,6 +30,10 @@ use sarkit_format::SoundArchive;
 struct Cli {
     #[command(subcommand)]
     command: Cmd,
+    /// A group file kept outside the archive, matched to the group with the file's name. Group files named after
+    /// their group are also found next to the archive. May be given more than once.
+    #[arg(long, global = true, value_name = "FILE")]
+    group: Vec<PathBuf>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -280,9 +284,8 @@ struct Target {
     json: bool,
 }
 
-fn open(path: &PathBuf) -> Result<SoundArchive, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    SoundArchive::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+fn open(path: &Path, groups: &[PathBuf]) -> Result<SoundArchive, String> {
+    sarkit_build::groups::open(path, groups).map_err(|e| e.to_string())
 }
 
 /// Writes to stdout, and stops quietly when the reader has closed the pipe.
@@ -298,7 +301,11 @@ fn emit(text: &str) {
 
 fn run(cli: Cli) -> Result<(), String> {
     if let Cmd::Extract { archive, out, only } = &cli.command {
-        emit(&extract::run(&open(archive)?, out, only.as_deref())?);
+        emit(&extract::run(
+            &open(archive, &cli.group)?,
+            out,
+            only.as_deref(),
+        )?);
         return Ok(());
     }
     if let Cmd::Disasm {
@@ -308,7 +315,13 @@ fn run(cli: Cli) -> Result<(), String> {
         whole,
     } = &cli.command
     {
-        emit(&disasm::run(archive, sound.as_deref(), *from, *whole)?);
+        emit(&disasm::run(
+            archive,
+            &cli.group,
+            sound.as_deref(),
+            *from,
+            *whole,
+        )?);
         return Ok(());
     }
     if let Cmd::Bank {
@@ -338,7 +351,7 @@ fn run(cli: Cli) -> Result<(), String> {
         options,
     } = &cli.command
     {
-        emit(&unpack::run(archive, out, options)?);
+        emit(&unpack::run(archive, &cli.group, out, options)?);
         return Ok(());
     }
     if let Cmd::ImportSoundmaker { project, out } = &cli.command {
@@ -352,6 +365,9 @@ fn run(cli: Cli) -> Result<(), String> {
         options,
     } = &cli.command
     {
+        if !cli.group.is_empty() {
+            return Err("`patch` does not read group files kept outside the archive".into());
+        }
         emit(&patch::run(archive, patch_file.as_deref(), out, options)?);
         return Ok(());
     }
@@ -372,7 +388,7 @@ fn run(cli: Cli) -> Result<(), String> {
     } = &cli.command
     {
         emit(&render::run(
-            &open(archive)?,
+            &open(archive, &cli.group)?,
             archive,
             sound,
             output,
@@ -387,7 +403,12 @@ fn run(cli: Cli) -> Result<(), String> {
         options,
     } = &cli.command
     {
-        emit(&export::run(&open(archive)?, archive, sound, options)?);
+        emit(&export::run(
+            &open(archive, &cli.group)?,
+            archive,
+            sound,
+            options,
+        )?);
         return Ok(());
     }
     if let Cmd::Play {
@@ -399,7 +420,7 @@ fn run(cli: Cli) -> Result<(), String> {
     } = &cli.command
     {
         emit(&play::run(
-            &open(archive)?,
+            &open(archive, &cli.group)?,
             archive,
             sound,
             engine,
@@ -417,7 +438,7 @@ fn run(cli: Cli) -> Result<(), String> {
     } = &cli.command
     {
         emit(&render::test_note(
-            &open(archive)?,
+            &open(archive, &cli.group)?,
             sound,
             *program,
             *key,
@@ -477,7 +498,7 @@ fn run(cli: Cli) -> Result<(), String> {
             unreachable!("handled above")
         }
     };
-    let archive = open(&target.archive)?;
+    let archive = open(&target.archive, &cli.group)?;
     let name = target.archive.display().to_string();
     let out = match &cli.command {
         Cmd::Info(_) => report::info(&archive, &name, target.json),

@@ -39,7 +39,7 @@ pub(crate) fn run(manifest: &Path, out: &Path, options: &Options) -> Result<Stri
     };
     write(out, &built.archive)?;
     let dir = out.parent().unwrap_or(Path::new("."));
-    for (path, bytes) in &built.streams {
+    for (path, bytes) in built.streams.iter().chain(&built.groups) {
         write(&dir.join(path), bytes)?;
     }
     let archive_name = out
@@ -62,7 +62,7 @@ pub(crate) fn run(manifest: &Path, out: &Path, options: &Options) -> Result<Stri
     }
     let i = &built.items;
     Ok(format!(
-        "{}: {} bytes, {} sounds, {} banks, {} wave archives, {} groups, {} stream files\n",
+        "{}: {} bytes, {} sounds, {} banks, {} wave archives, {} groups, {} stream files, {} group files\n",
         out.display(),
         built.archive.len(),
         i.sounds.len(),
@@ -70,5 +70,6 @@ pub(crate) fn run(manifest: &Path, out: &Path, options: &Options) -> Result<Stri
         i.wave_archives.len(),
         i.groups.len(),
         built.streams.len(),
+        built.groups.len(),
     ))
 }
