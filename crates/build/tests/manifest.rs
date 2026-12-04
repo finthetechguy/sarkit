@@ -179,6 +179,8 @@ fn player_needed() {
     }
     p.streams[0].player = None;
     assert_eq!(problems(&p), Vec::<String>::new());
+    p.players.clear();
+    assert_eq!(problems(&p), Vec::<String>::new());
 }
 
 #[test]
