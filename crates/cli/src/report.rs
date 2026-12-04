@@ -28,6 +28,13 @@ fn name_of(archive: &SoundArchive, kind: u8, index: usize) -> Option<&str> {
 fn file_json(archive: &SoundArchive, file_id: u32) -> Value {
     let (location, path) = match archive.file(file_id).map(|f| &f.location) {
         Some(FileLocation::Internal(_)) if archive.file_data(file_id).is_ok() => ("internal", None),
+        Some(FileLocation::Internal(_) | FileLocation::None { .. })
+            if archive.added_group_file(file_id).is_some() =>
+        {
+            let group = archive.added_group_file(file_id).map(|(g, _)| g);
+            let name = group.and_then(|g| archive.name(ItemId::new(item_type::GROUP, g)));
+            ("group", name.map(String::from))
+        }
         Some(FileLocation::External(_)) => (
             "external",
             archive
@@ -79,11 +86,12 @@ pub(crate) fn info(archive: &SoundArchive, name: &str, as_json: bool) -> String 
     for s in &info.sounds {
         by_kind[s.kind() as usize] += 1;
     }
-    let (mut internal, mut external, mut empty) = (0, 0, 0);
+    let (mut internal, mut external, mut in_groups, mut empty) = (0, 0, 0, 0);
     for (i, f) in info.files.iter().enumerate() {
         match f.location {
             FileLocation::External(_) => external += 1,
             FileLocation::Internal(_) if archive.file_data(i as u32).is_ok() => internal += 1,
+            _ if archive.added_group_file(i as u32).is_some() => in_groups += 1,
             _ => empty += 1,
         }
     }
@@ -109,6 +117,7 @@ pub(crate) fn info(archive: &SoundArchive, name: &str, as_json: bool) -> String 
             "total": info.files.len(),
             "internal": internal,
             "external": external,
+            "group": in_groups,
             "empty": empty,
         },
     });
@@ -136,9 +145,13 @@ pub(crate) fn info(archive: &SoundArchive, name: &str, as_json: bool) -> String 
     let _ = writeln!(s, "wave archives  {}", info.wave_archives.len());
     let _ = writeln!(s, "groups         {}", info.groups.len());
     let _ = writeln!(s, "players        {}", info.players.len());
+    let groups = match in_groups {
+        0 => String::new(),
+        n => format!("{n} in group files, "),
+    };
     let _ = writeln!(
         s,
-        "files          {} ({internal} internal, {external} external, {empty} empty)",
+        "files          {} ({internal} internal, {external} external, {groups}{empty} empty)",
         info.files.len()
     );
     s
@@ -228,7 +241,7 @@ fn warc_json(archive: &SoundArchive, id: ItemId) -> Value {
 /// The wave archives a wave sound's notes play from, in first-use order.
 fn wave_sound_archives(archive: &SoundArchive, file_id: u32, index: u32) -> Vec<ItemId> {
     let Ok(set) = archive
-        .file_data(file_id)
+        .stored_file(file_id)
         .map_err(|_| ())
         .and_then(|d| WaveSoundSet::from_bytes(d).map_err(|_| ()))
     else {
@@ -291,6 +304,12 @@ fn push_file(s: &mut String, indent: usize, label: &str, file: &Value) {
         (Some(id), Some("external")) => {
             format!(
                 "file {id} (external: {})",
+                file["path"].as_str().unwrap_or("?")
+            )
+        }
+        (Some(id), Some("group")) => {
+            format!(
+                "file {id} (in group {})",
                 file["path"].as_str().unwrap_or("?")
             )
         }

@@ -94,7 +94,7 @@ pub(crate) fn run(
     }
     let bank = ResolvedBank::resolve(archive, &ids).map_err(|e| e.to_string())?;
     let bytes = archive
-        .file_data(info.file_id)
+        .stored_file(info.file_id)
         .map_err(|e| format!("sequence file: {e}"))?;
     let seq = Sequence::from_bytes(bytes).map_err(|e| format!("sequence file: {e}"))?;
     let mut options = MidiOptions::default();

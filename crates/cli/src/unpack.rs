@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use sarkit_build::Project;
-use sarkit_build::unpack::{UnpackOptions, unpack};
+use sarkit_build::unpack::{UnpackOptions, unpack_archive};
 
 /// Options of `unpack`.
 #[derive(Debug, clap::Args)]
@@ -17,10 +17,15 @@ pub(crate) struct Options {
 }
 
 /// Runs `unpack` and returns a summary.
-pub(crate) fn run(archive: &Path, out: &Path, options: &Options) -> Result<String, String> {
-    let bytes = std::fs::read(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
-    let unpacked = unpack(
-        &bytes,
+pub(crate) fn run(
+    archive: &Path,
+    groups: &[PathBuf],
+    out: &Path,
+    options: &Options,
+) -> Result<String, String> {
+    let parsed = sarkit_build::groups::open(archive, groups).map_err(|e| e.to_string())?;
+    let unpacked = unpack_archive(
+        &parsed,
         &UnpackOptions {
             daw: !options.no_daw,
             external_root: options

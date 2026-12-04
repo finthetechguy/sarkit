@@ -124,8 +124,16 @@ pub(crate) fn run(
         let Some(file) = archive.file(id) else {
             return Err(format!("file {id} is not in the file table"));
         };
+        let mut from = None;
         let data = match (&file.location, archive.file_data(id)) {
             (_, Ok(data)) => data,
+            (FileLocation::Internal(_) | FileLocation::None { .. }, Err(_))
+                if archive.added_group_file(id).is_some() =>
+            {
+                let (group, data) = archive.added_group_file(id).unwrap_or_default();
+                from = archive.name(ItemId::new(item_type::GROUP, group));
+                data
+            }
             (FileLocation::External(_), _) => {
                 let path = file.location.external_path().unwrap_or_default();
                 let path = String::from_utf8_lossy(path);
@@ -155,7 +163,14 @@ pub(crate) fn run(
         }
         let path = out.join(&name);
         std::fs::write(&path, data).map_err(|e| format!("{}: {e}", path.display()))?;
-        let _ = writeln!(report, "file {id:>4}  {name}");
+        match from {
+            Some(group) => {
+                let _ = writeln!(report, "file {id:>4}  {name} (from group file {group})");
+            }
+            None => {
+                let _ = writeln!(report, "file {id:>4}  {name}");
+            }
+        }
         written += 1;
     }
     let _ = writeln!(

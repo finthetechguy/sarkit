@@ -15,7 +15,7 @@ use crate::cache::{Cache, fnv};
 use crate::compile::{BuildError, Built, build_stream, compile_sequence, err, ext, read, sound_3d};
 use crate::flavor::convert;
 use crate::manifest::{self, PanCurve, PanMode, Project, Sound3d};
-use crate::unpack::names;
+use crate::unpack::{LAYOUT_GROUPS, names};
 
 /// What `unpack` writes next to the layout, so a build can tell what was edited.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -240,8 +240,11 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
     let layout_path = base.join(project.archive.layout.as_ref().expect("a layout"));
     let layout =
         std::fs::read(&layout_path).map_err(|e| err(format!("{}: {e}", layout_path.display())))?;
-    let mut items = SoundArchive::from_bytes(&layout)
-        .and_then(|a| ArchiveItems::from_archive(&a))
+    let mut layout = SoundArchive::from_bytes(&layout)
+        .map_err(|e| err(format!("{}: {e}", layout_path.display())))?;
+    let groups_dir = layout_path.with_file_name(LAYOUT_GROUPS);
+    crate::groups::load_dir(&mut layout, &groups_dir)?;
+    let mut items = ArchiveItems::from_archive(&layout)
         .map_err(|e| err(format!("{}: {e}", layout_path.display())))?;
     let record_file = record_path(&layout_path);
     let text = std::fs::read_to_string(&record_file)
@@ -533,14 +536,18 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
         }
     }
 
-    let archive = items
-        .build()
-        .and_then(|a| a.to_bytes())
-        .map_err(|e| err(format!("archive: {e}")))?;
+    let built = items.build().map_err(|e| err(format!("archive: {e}")))?;
+    let archive = built.to_bytes().map_err(|e| err(format!("archive: {e}")))?;
+    let mut groups = Vec::new();
+    for (&i, g) in built.added_groups() {
+        let bytes = g.to_bytes().map_err(|e| err(format!("group {i}: {e}")))?;
+        groups.push((crate::groups::file_name(&built, i), bytes));
+    }
     Ok(Built {
         items,
         archive,
         streams,
+        groups,
         warnings,
     })
 }

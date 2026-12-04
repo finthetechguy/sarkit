@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sarkit_build::unpack::{UnpackOptions, layout_name, unpack};
+use sarkit_build::unpack::{LAYOUT_GROUPS, UnpackOptions, layout_name, unpack, unpack_archive};
 use sarkit_build::{Cache, Project, build};
 use sarkit_convert::{asm, bank_toml};
 use sarkit_format::SoundArchive;
@@ -25,8 +25,17 @@ fn data(items: &ArchiveItems, id: u32) -> Vec<u8> {
 
 /// Unpacks `bytes` into `dir`, checks the result and returns the project.
 fn unpack_and_check(bytes: &[u8], dir: &Path, external: Option<PathBuf>) -> Project {
-    let unpacked = unpack(
-        bytes,
+    unpack_archive_and_check(&SoundArchive::from_bytes(bytes).unwrap(), dir, external)
+}
+
+/// Unpacks `archive`, with the group files added to it, into `dir`, checks the result and returns the project.
+fn unpack_archive_and_check(
+    archive: &SoundArchive,
+    dir: &Path,
+    external: Option<PathBuf>,
+) -> Project {
+    let unpacked = unpack_archive(
+        archive,
         &UnpackOptions {
             daw: true,
             external_root: external,
@@ -40,11 +49,13 @@ fn unpack_and_check(bytes: &[u8], dir: &Path, external: Option<PathBuf>) -> Proj
         fs::write(full, data).unwrap();
     }
     let project = Project::load(&dir.join("project.toml")).unwrap();
-    let items = ArchiveItems::from_archive(&SoundArchive::from_bytes(bytes).unwrap()).unwrap();
+    let items = ArchiveItems::from_archive(archive).unwrap();
 
     // The layout keeps every table.
     let layout = fs::read(dir.join(layout_name(items.flavor))).unwrap();
-    let layout = ArchiveItems::from_archive(&SoundArchive::from_bytes(&layout).unwrap()).unwrap();
+    let mut layout = SoundArchive::from_bytes(&layout).unwrap();
+    sarkit_build::groups::load_dir(&mut layout, &dir.join(LAYOUT_GROUPS)).unwrap();
+    let layout = ArchiveItems::from_archive(&layout).unwrap();
     assert_eq!(layout.sounds, items.sounds);
     assert_eq!(layout.sound_groups, items.sound_groups);
     assert_eq!(layout.banks, items.banks);
@@ -95,7 +106,7 @@ fn unpack_and_check(bytes: &[u8], dir: &Path, external: Option<PathBuf>) -> Proj
     project
 }
 
-/// Builds an unpacked project and checks it gives back the archive and its stream files.
+/// Builds an unpacked project and checks it gives back the archive, its stream files and its group files.
 fn same_bytes(project: &Project, dir: &Path, bytes: &[u8], streams: &Path, what: &Path) {
     let built =
         build(project, dir, &Cache::none()).unwrap_or_else(|e| panic!("{}: {e}", what.display()));
@@ -109,6 +120,14 @@ fn same_bytes(project: &Project, dir: &Path, bytes: &[u8], streams: &Path, what:
         assert!(
             *data == original,
             "{}: stream {path} differs",
+            what.display()
+        );
+    }
+    for (name, data) in &built.groups {
+        let original = fs::read(streams.join(name)).unwrap();
+        assert!(
+            *data == original,
+            "{}: group {name} differs",
             what.display()
         );
     }
@@ -242,6 +261,54 @@ fn example_builds_for_switch() {
 }
 
 #[test]
+fn groups_kept_outside_build_back() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project");
+    let mut project = Project::load(&example.join("project.toml")).unwrap();
+    project.archive.platform = sarkit_build::manifest::Platform::Nx;
+    let built = build(&project, &example, &Cache::none()).unwrap();
+    let mut items =
+        ArchiveItems::from_archive(&SoundArchive::from_bytes(&built.archive).unwrap()).unwrap();
+
+    // The group moves to its own file, and the archive keeps an empty entry in its place.
+    let slot = items.groups[0].item.fields[0] as usize;
+    let ArchiveFile::Group(mut spec) =
+        std::mem::replace(&mut items.files[slot], ArchiveFile::Empty)
+    else {
+        panic!("file {slot} is not a group");
+    };
+    spec.trailing_padding = true;
+    items.groups[0].item.fields[0] = u32::MAX;
+    items.outside_groups.insert(0, spec);
+    let outside = items.build().unwrap();
+    let bytes = outside.to_bytes().unwrap();
+    let group = outside.added_groups()[&0].to_bytes().unwrap();
+
+    let options = UnpackOptions {
+        daw: false,
+        external_root: None,
+    };
+    let error = unpack(&bytes, &options).unwrap_err().to_string();
+    assert!(error.contains("GROUP_SE.bfgrp"), "{error}");
+    let mut archive = SoundArchive::from_bytes(&bytes).unwrap();
+    archive.add_group(0, &group).unwrap();
+    let unpacked = unpack_archive(&archive, &options).unwrap();
+    let dir = scratch("outside-groups");
+    fs::write(dir.join("project.toml"), &unpacked.manifest).unwrap();
+    for (path, data) in &unpacked.files {
+        let full = dir.join(path);
+        fs::create_dir_all(full.parent().unwrap()).unwrap();
+        fs::write(full, data).unwrap();
+    }
+    let project = Project::load(&dir.join("project.toml")).unwrap();
+    let rebuilt = build(&project, &dir, &Cache::none()).unwrap();
+    assert!(rebuilt.archive == bytes, "the archive differs");
+    assert!(
+        rebuilt.groups == [("GROUP_SE.bfgrp".to_string(), group)],
+        "the group file differs"
+    );
+}
+
+#[test]
 fn corpus_archives_unpack() {
     let Some(root) = sarkit_testkit::corpus_dir() else {
         return;
@@ -250,8 +317,10 @@ fn corpus_archives_unpack() {
     let f_archives = sarkit_testkit::f_archives(&root);
     for path in sarkit_testkit::archives(&root).chain(f_archives) {
         let bytes = fs::read(&path).unwrap();
+        let archive = sarkit_build::groups::open(&path, &[]).unwrap();
         let dir = scratch("corpus");
-        let project = unpack_and_check(&bytes, &dir, path.parent().map(Path::to_path_buf));
+        let project =
+            unpack_archive_and_check(&archive, &dir, path.parent().map(Path::to_path_buf));
         same_bytes(&project, &dir, &bytes, path.parent().unwrap(), &path);
         let _ = fs::remove_dir_all(&dir);
         count += 1;

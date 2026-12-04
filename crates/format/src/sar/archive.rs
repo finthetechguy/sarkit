@@ -1,9 +1,11 @@
 //! A parsed sound archive with lookups across its blocks.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::common::{FileHeader, Flavor, ItemId, OptionParams, item_type, type_id};
 use crate::error::{Context, Error, ErrorKind, Result};
+use crate::grp::Group;
 use crate::reader::{Endian, Reader};
 use crate::sar::file::{FILE_ALIGN, FileBlock};
 use crate::sar::info::{
@@ -53,6 +55,18 @@ impl SoundInfo {
         }
     }
 
+    /// The file ID of a stream sound's prefetch data, read in `endian`, the byte order of its archive. `None` if this
+    /// is not a stream sound, it has no prefetch data, or its settings are too short to hold the ID.
+    pub fn stream_prefetch_file(&self, endian: Endian) -> Option<u32> {
+        match &self.detail {
+            SoundDetail::Stream(raw) => Reader::new(raw.get(0x20..0x24)?, endian)
+                .u32()
+                .ok()
+                .filter(|&id| id != u32::MAX),
+            _ => None,
+        }
+    }
+
     /// True if track `n` (0 to 15) plays under the track mask.
     pub fn plays_track(&self, n: u8) -> bool {
         let mask = self.track_mask();
@@ -67,6 +81,7 @@ pub struct SoundArchive {
     strg: Option<Strg>,
     info: Info,
     files: FileBlock,
+    groups: BTreeMap<u32, Group>,
 }
 
 impl SoundArchive {
@@ -130,6 +145,7 @@ impl SoundArchive {
             strg,
             info,
             files,
+            groups: BTreeMap::new(),
         })
     }
 
@@ -151,7 +167,39 @@ impl SoundArchive {
             strg,
             info,
             files,
+            groups: BTreeMap::new(),
         })
+    }
+
+    /// Adds the file of group `index` when the group is kept in its own file outside the archive.
+    pub fn add_group(&mut self, index: u32, bytes: &[u8]) -> Result<()> {
+        let bad = |what| Err(Error::new(ErrorKind::Invalid(what), 0));
+        if !self.outside_groups().any(|i| i == index) {
+            return bad("the archive has no group kept outside with this index");
+        }
+        let group = Group::from_bytes(bytes)?;
+        if group.header.flavor() != self.header.flavor() {
+            return bad("group file is for another console family");
+        }
+        let count = self.info.files.len();
+        if group.entries.iter().any(|e| e.file_id as usize >= count) {
+            return bad("group file names a file that is not in the file table");
+        }
+        self.groups.insert(index, group);
+        Ok(())
+    }
+
+    /// Indices of the groups whose file is not stored in the archive.
+    pub fn outside_groups(&self) -> impl Iterator<Item = u32> + '_ {
+        (0..self.info.groups.len() as u32).filter(|&i| {
+            let file = self.info.groups[i as usize].fields[0];
+            self.file_data(file).is_err()
+        })
+    }
+
+    /// The group files added with [`SoundArchive::add_group`], by group index.
+    pub fn added_groups(&self) -> &BTreeMap<u32, Group> {
+        &self.groups
     }
 
     /// Writes the archive, placing every block and file in the standard layout.
@@ -344,16 +392,31 @@ impl SoundArchive {
             .ok_or_else(|| missing("no data"))
     }
 
-    /// Bytes of a file stored only inside one of the archive's groups, when the group itself is stored in the archive.
+    /// Bytes of a file stored only inside one of the archive's groups, either one stored in the archive or one added
+    /// with [`SoundArchive::add_group`].
     pub fn embedded_file(&self, file_id: u32) -> Option<&[u8]> {
-        self.info.groups.iter().find_map(|g| {
+        let inside = self.info.groups.iter().find_map(|g| {
             let bytes = self.file_data(g.fields[0]).ok()?;
             let files = crate::grp::embedded_files(bytes).ok()?;
             files
                 .into_iter()
                 .find(|(id, _)| *id == file_id)
                 .map(|(_, d)| d)
-        })
+        });
+        inside.or_else(|| self.added_group_file(file_id).map(|(_, d)| d))
+    }
+
+    /// Bytes of a file held by a group added with [`SoundArchive::add_group`], with the group's index.
+    pub fn added_group_file(&self, file_id: u32) -> Option<(u32, &[u8])> {
+        self.groups
+            .iter()
+            .find_map(|(&i, g)| Some((i, g.file(file_id)?)))
+    }
+
+    /// Bytes of a file stored in the archive, or else inside one of its groups.
+    pub fn stored_file(&self, file_id: u32) -> Result<&[u8]> {
+        self.file_data(file_id)
+            .or_else(|e| self.embedded_file(file_id).ok_or(e))
     }
 }
 

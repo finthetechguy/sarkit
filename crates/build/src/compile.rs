@@ -63,6 +63,8 @@ pub struct Built {
     pub archive: Vec<u8>,
     /// Stream files, by the path the archive stores, relative to the archive.
     pub streams: Vec<(String, Vec<u8>)>,
+    /// Group files kept outside the archive, by the file name they take next to it.
+    pub groups: Vec<(String, Vec<u8>)>,
     /// Settings that were left out, and other notes.
     pub warnings: Vec<String>,
 }
@@ -1018,6 +1020,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
             files,
             dependencies: f_file.then(Vec::new),
             unpadded_end: false,
+            trailing_padding: false,
             copies: Default::default(),
         });
         items.groups.push(Named::new(
@@ -1044,6 +1047,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
         items,
         archive,
         streams: stream_files.into_iter().map(|(p, b, ..)| (p, b)).collect(),
+        groups: Vec::new(),
         warnings,
     })
 }
