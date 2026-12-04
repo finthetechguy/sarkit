@@ -275,15 +275,21 @@ fn bad_version() {
     assert_eq!(p.version(), Some(0x0002_0000));
     assert_eq!(p.stream_version(), Some(0x0003_0000));
 
-    // Switch packs versions as Wii U does, and encodes 4.0.0 and 5.0.0 streams.
+    // Switch packs versions as Wii U does, and encodes 4.0.0, 5.0.0 and 6.1.0 streams.
     p.archive.platform = sarkit_build::manifest::Platform::Nx;
     assert_eq!(p.version(), Some(0x0002_0000));
     assert_eq!(p.stream_version(), Some(0x0004_0000));
     p.archive.stream_version = Some("5.0.0".into());
     assert_eq!(problems(&p), Vec::<String>::new());
     assert_eq!(p.stream_version(), Some(0x0005_0000));
+    p.archive.stream_version = Some("6.1.0".into());
+    assert_eq!(problems(&p), Vec::<String>::new());
+    assert_eq!(p.stream_version(), Some(0x0006_0100));
     p.archive.stream_version = Some("3.0.0".into());
-    expect(&p, "stream version `3.0.0` is not \"4.0.0\" or \"5.0.0\"");
+    expect(
+        &p,
+        "stream version `3.0.0` is not \"4.0.0\", \"5.0.0\" or \"6.1.0\"",
+    );
 }
 
 #[test]

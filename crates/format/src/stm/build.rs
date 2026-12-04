@@ -42,7 +42,8 @@ pub struct StreamSpec<'a> {
     pub original_loop: Option<(u32, u32)>,
     /// Moves the loop start to a block boundary by repeating the start of the loop after its end.
     pub align_loop: bool,
-    /// Stores 128 samples from the loop start after the loop end, as retail streams do.
+    /// Stores 128 samples from the loop start after the loop end, as retail 3DS streams do; Wii U
+    /// and Switch streams never store one.
     pub loop_tail: bool,
     /// Bytes per channel in each block, a multiple of 0x20.
     pub block_bytes: u32,
@@ -162,6 +163,7 @@ impl Stream {
         let bsm = block_samples(spec.codec, spec.block_bytes);
         let endian = spec.flavor.endian();
 
+        let loop_tail = spec.loop_tail && spec.flavor == Flavor::Ctr;
         let mut sources = Vec::with_capacity(spec.channels.len());
         let mut loop_points = spec.loop_points;
         for samples in &spec.channels {
@@ -177,7 +179,7 @@ impl Stream {
                 None => (samples.to_vec(), None),
             };
             loop_points = points;
-            sources.push(with_loop_tail(&samples, points, spec.loop_tail));
+            sources.push(with_loop_tail(&samples, points, loop_tail));
         }
         let (loop_start, loop_end) = loop_points.unwrap_or((0, to_u32(len)?));
         if loop_end == 0 {
@@ -428,6 +430,21 @@ mod tests {
         assert_eq!(
             bytes[pos..pos + 4],
             crate::common::crc32(&zeroed).to_be_bytes()
+        );
+    }
+
+    #[test]
+    fn switch_streams_store_no_loop_tail() {
+        let samples = tone(5000, 0);
+        let mut spec = StreamSpec::new(vec![&samples], Codec::Pcm16, 48000).looped(0, 5000);
+        spec.flavor = Flavor::Nx;
+        spec.version = 0x0006_0100;
+        assert_eq!(Stream::build(&spec).unwrap().info.last_block_size, 904 * 2);
+        spec.flavor = Flavor::Ctr;
+        spec.version = VERSION;
+        assert_eq!(
+            Stream::build(&spec).unwrap().info.last_block_size,
+            (904 + 128) * 2
         );
     }
 

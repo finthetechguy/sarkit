@@ -3,7 +3,7 @@
 
 use sarkit_codec::{ByteOrder, DspDecoder, DspHistory, pcm};
 use sarkit_format::Stream;
-use sarkit_format::stm::StreamSpec;
+use sarkit_format::stm::{StreamInfo, StreamSpec};
 use sarkit_format::wav::{AdpcmInfo, Codec};
 use sarkit_testkit::{files_with_ext, loose_streams, require_corpus};
 
@@ -186,8 +186,28 @@ fn corpus_checksums_match_and_rebuild() {
                 .collect::<Vec<_>>()
         };
         // REGN blocks are not built, so streams with regions are skipped.
-        if s.regions.is_none() && kinds(&back) != kinds(&s) {
-            failures.push(format!("{what}: rebuilt blocks differ"));
+        if s.regions.is_some() {
+            continue;
+        }
+        let mut problems = Vec::new();
+        if kinds(&back) != kinds(&s) {
+            problems.push("blocks");
+        }
+        let info = |x: &Stream| StreamInfo {
+            extra: None,
+            ..x.info
+        };
+        if info(&back) != info(&s) {
+            problems.push("stream info");
+        }
+        if back.seek.len() != s.seek.len() || back.data.len() != s.data.len() {
+            problems.push("seek or data size");
+        }
+        if matches!(codec, Codec::Pcm8 | Codec::Pcm16) && back.data != s.data {
+            problems.push("PCM samples");
+        }
+        if !problems.is_empty() {
+            failures.push(format!("{what}: rebuilt {}", problems.join(", ")));
         }
     }
     eprintln!("{count} streams with a checksum");
