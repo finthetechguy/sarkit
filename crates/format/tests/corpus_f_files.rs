@@ -22,14 +22,17 @@ const CAFE_VERSIONS: &[(FileKind, &[u32])] = &[
 
 /// The Switch header versions recorded in the format spec.
 const NX_VERSIONS: &[(FileKind, &[u32])] = &[
-    (FileKind::SoundArchive, &[0x0002_0500, 0x0002_0600]),
+    (
+        FileKind::SoundArchive,
+        &[0x0002_0400, 0x0002_0500, 0x0002_0600],
+    ),
     (FileKind::Sequence, &[0x0002_0000]),
     (FileKind::Bank, &[0x0001_0000]),
     (FileKind::WaveArchive, &[0x0001_0000]),
     (FileKind::Wave, &[0x0001_0200]),
     (FileKind::WaveSound, &[0x0001_0100]),
     (FileKind::Group, &[0x0001_0000]),
-    (FileKind::Stream, &[0x0004_0000, 0x0005_0000]),
+    (FileKind::Stream, &[0x0004_0000, 0x0005_0000, 0x0006_0100]),
 ];
 
 fn known_versions(flavor: Flavor) -> &'static [(FileKind, &'static [u32])] {
