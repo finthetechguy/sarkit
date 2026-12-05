@@ -45,7 +45,7 @@ pub use grp::Group;
 pub use reader::{Endian, Reader};
 pub use sar::{Info, SoundArchive, SoundKind, Strg};
 pub use seq::Sequence;
-pub use stm::Stream;
+pub use stm::{Stream, StreamPrefetch};
 pub use war::WaveArchive;
 pub use wav::Wave;
 pub use writer::{Slot, Writer};

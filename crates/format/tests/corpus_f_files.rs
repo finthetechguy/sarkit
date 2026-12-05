@@ -4,7 +4,7 @@
 
 use sarkit_format::{
     Bank, Endian, FileHeader, FileKind, Flavor, Group, Reader, Result, Sequence, SoundArchive,
-    Stream, Wave, WaveArchive, WaveSoundSet,
+    Stream, StreamPrefetch, Wave, WaveArchive, WaveSoundSet,
 };
 use sarkit_testkit::{files_with_ext, require_corpus};
 
@@ -33,6 +33,7 @@ const NX_VERSIONS: &[(FileKind, &[u32])] = &[
     (FileKind::WaveSound, &[0x0001_0100]),
     (FileKind::Group, &[0x0001_0000]),
     (FileKind::Stream, &[0x0004_0000, 0x0005_0000, 0x0006_0100]),
+    (FileKind::StreamPrefetch, &[0x0005_0100]),
 ];
 
 fn known_versions(flavor: Flavor) -> &'static [(FileKind, &'static [u32])] {
@@ -87,6 +88,7 @@ fn round_trip(
             f.to_bytes()
         }),
         FileKind::Stream => Stream::from_bytes(data).and_then(|f| f.to_bytes()),
+        FileKind::StreamPrefetch => StreamPrefetch::from_bytes(data).and_then(|f| f.to_bytes()),
         FileKind::WaveArchive => WaveArchive::from_bytes(data).and_then(|f| {
             for (i, wave) in f.waves.iter().enumerate() {
                 if let Some(wave) = wave {
