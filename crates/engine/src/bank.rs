@@ -1,6 +1,6 @@
 //! Banks resolved for playback: programs map keys to regions, and each region points at a decoded wave.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -10,6 +10,7 @@ use sarkit_codec::{ByteOrder, DspDecoder, DspHistory, ImaDecoder, ImaState, pcm}
 use sarkit_format::bnk::{self, Layout};
 use sarkit_format::common::item_type;
 use sarkit_format::sar::info::SequenceSoundInfo;
+use sarkit_format::seq::event::{Command, decode};
 use sarkit_format::wav::{AdpcmInfo, Codec};
 use sarkit_format::{Bank, Endian, ItemId, SoundArchive, Wave, WaveArchive};
 
@@ -21,14 +22,57 @@ const NO_WAVE: u32 = 0xF000;
 /// Which of a sequence's banks to load.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum BankSelection {
-    /// Only the first bank, as most scenes in a game load it.
-    #[default]
+    /// Only the first bank.
     Primary,
     /// Every bank the sequence lists.
     All,
+    /// Every bank the sequence lists if its code has a `bank_select` command, or else only the first.
+    #[default]
+    Used,
 }
 
-/// The banks of a sequence sound to load, in lookup order.
+impl BankSelection {
+    /// The selection for the sequence code `data` that starts at `start`: `Used` becomes `All` or `Primary`.
+    pub fn for_sequence(self, data: &[u8], start: usize, endian: Endian) -> Self {
+        match self {
+            BankSelection::Used if selects_bank(data, start, endian) => BankSelection::All,
+            BankSelection::Used => BankSelection::Primary,
+            other => other,
+        }
+    }
+}
+
+/// True if the code that can run from `start` has a `bank_select` command.
+pub fn selects_bank(data: &[u8], start: usize, endian: Endian) -> bool {
+    let mut seen = BTreeSet::new();
+    let mut pending = alloc::vec![start];
+    while let Some(mut pc) = pending.pop() {
+        while seen.insert(pc) {
+            let Ok((ev, next)) = decode(data, pc, endian) else {
+                break;
+            };
+            match ev.command {
+                Command::Control { op: 0xb6, .. } => return true,
+                Command::OpenTrack { offset, .. } | Command::Call(offset) => {
+                    pending.push(offset as usize)
+                }
+                Command::Jump(offset) => {
+                    pending.push(offset as usize);
+                    if !ev.conditional {
+                        break;
+                    }
+                }
+                Command::Ret | Command::Fin if !ev.conditional => break,
+                _ => {}
+            }
+            pc = next;
+        }
+    }
+    false
+}
+
+/// The banks of a sequence sound to load, in lookup order. `Used` loads only the first bank here, since the
+/// sequence code is not known; see [`BankSelection::for_sequence`].
 pub fn sequence_banks(info: &SequenceSoundInfo, selection: BankSelection) -> Vec<ItemId> {
     let mut banks = info
         .banks
@@ -36,7 +80,7 @@ pub fn sequence_banks(info: &SequenceSoundInfo, selection: BankSelection) -> Vec
         .copied()
         .filter(|id| id.kind() == item_type::BANK);
     match selection {
-        BankSelection::Primary => banks.next().into_iter().collect(),
+        BankSelection::Primary | BankSelection::Used => banks.next().into_iter().collect(),
         BankSelection::All => banks.collect(),
     }
 }
@@ -514,5 +558,53 @@ impl fmt::Display for ResolvedBank {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bank_select_is_found_in_code_that_runs() {
+        let big = Endian::Big;
+        assert!(selects_bank(&[0xb6, 1, 0xff], 0, big));
+        assert!(!selects_bank(&[0x80, 0x10, 0xff], 0, big));
+        // Only code that can run counts.
+        let after_fin = [0xff, 0xb6, 1, 0xff];
+        assert!(!selects_bank(&after_fin, 0, big));
+        assert!(selects_bank(&after_fin, 1, big));
+        // Code reached by a track, a call or a jump counts.
+        for op in [0x88, 0x8a, 0x89] {
+            let mut code = alloc::vec![op];
+            if op == 0x88 {
+                code.push(1);
+            }
+            let at = code.len() as u8 + 4;
+            code.extend([0, 0, at, 0xff, 0xb6, 2, 0xfd]);
+            assert!(selects_bank(&code, 0, big), "{op:#x}");
+        }
+        // Loops and bad code end the walk.
+        assert!(!selects_bank(&[0x89, 0, 0, 0], 0, big));
+        assert!(!selects_bank(&[0x88], 0, big));
+    }
+
+    #[test]
+    fn used_loads_every_bank_only_for_bank_select() {
+        let code = [0xb6, 1, 0xff];
+        let e = Endian::Little;
+        assert_eq!(
+            BankSelection::Used.for_sequence(&code, 0, e),
+            BankSelection::All
+        );
+        assert_eq!(
+            BankSelection::Used.for_sequence(&code, 2, e),
+            BankSelection::Primary
+        );
+        assert_eq!(
+            BankSelection::Primary.for_sequence(&code, 0, e),
+            BankSelection::Primary
+        );
+        assert_eq!(BankSelection::default(), BankSelection::Used);
     }
 }

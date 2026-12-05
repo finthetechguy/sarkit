@@ -23,7 +23,8 @@ pub(crate) struct Engine {
     /// Size of the voice pool [default: from `--quality`].
     #[arg(long)]
     voices: Option<usize>,
-    /// Load every bank the sequence lists, not only the first.
+    /// Load every bank the sequence lists. By default they are all loaded only for a sequence that has a
+    /// `bank_select` command, and otherwise only the first.
     #[arg(long)]
     all_banks: bool,
     /// Stop a looping stream after it plays to the loop end this many times.
@@ -205,7 +206,7 @@ impl Engine {
         options.banks = if self.all_banks {
             BankSelection::All
         } else {
-            BankSelection::Primary
+            BankSelection::Used
         };
         options.loops = self.loops;
         options.allocation = match self.steal {

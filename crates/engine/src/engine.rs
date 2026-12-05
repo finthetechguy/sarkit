@@ -75,7 +75,7 @@ impl EngineConfig {
             interpolation: quality.interpolation(),
             master: Some(MasterMode::Hard),
             seed: DEFAULT_SEED,
-            banks: BankSelection::Primary,
+            banks: BankSelection::Used,
             allocation: Allocation::default(),
             platform: None,
         }
@@ -504,7 +504,6 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         let info = archive
             .sequence(index)
             .ok_or(RenderError::NotSequence(index))?;
-        let ids = sequence_banks(info, self.config.banks);
         let start = info.start_offset();
         let priority = (info.channel_priority(), info.release_priority_fix());
         let mask = options
@@ -522,7 +521,11 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         };
         let file = Sequence::from_bytes(&bytes).map_err(RenderError::Sequence)?;
         let (data, endian) = (file.data().to_vec(), file.data_endian());
-        let bank = self.bank(ids, index)?;
+        let selection = self
+            .config
+            .banks
+            .for_sequence(&data, start as usize, endian);
+        let bank = self.bank(sequence_banks(info, selection), index)?;
         let mut seq = Sequencer::new(data, endian, bank);
         seq.set_note_mask(mask);
         seq.set_priority(priority.0, priority.1);

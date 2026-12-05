@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use sarkit_format::SoundArchive;
+use sarkit_format::seq::Sequence;
 
 use crate::bank::{BankError, BankSelection, ResolvedBank, sequence_banks};
 use crate::engine::{Engine, EngineConfig, Handle, PlayOptions};
@@ -68,7 +69,7 @@ impl RenderOptions {
             master: quality.master(),
             seed: DEFAULT_SEED,
             note_mask: None,
-            banks: BankSelection::Primary,
+            banks: BankSelection::Used,
             loops: None,
             allocation: Allocation::default(),
             platform: None,
@@ -254,6 +255,16 @@ pub fn sound_bank(
     let seq = archive
         .sequence(index)
         .ok_or(RenderError::NotSequence(index))?;
+    let code = archive
+        .sound(index)
+        .and_then(|s| archive.stored_file(s.file_id).ok())
+        .and_then(|b| Sequence::from_bytes(b).ok());
+    let selection = match &code {
+        Some(file) => {
+            selection.for_sequence(file.data(), seq.start_offset() as usize, file.data_endian())
+        }
+        None => selection,
+    };
     let banks = sequence_banks(seq, selection);
     if banks.is_empty() {
         return Err(RenderError::NoBank(index));

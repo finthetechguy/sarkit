@@ -42,7 +42,8 @@ pub(crate) struct Options {
     /// Longest capture in seconds for a sequence that does not loop.
     #[arg(long, default_value_t = 600.0)]
     secs: f64,
-    /// Load every bank the sequence lists, not only the first.
+    /// Load every bank the sequence lists. By default they are all loaded only for a sequence that has a
+    /// `bank_select` command, and otherwise only the first.
     #[arg(long)]
     all_banks: bool,
     /// Size of the voice pool.
@@ -83,20 +84,24 @@ pub(crate) fn run(
     let seq_info = archive
         .sequence(index)
         .ok_or_else(|| format!("`{sound}` is not a sequence sound"))?;
+    let bytes = archive
+        .stored_file(info.file_id)
+        .map_err(|e| format!("sequence file: {e}"))?;
+    let seq = Sequence::from_bytes(bytes).map_err(|e| format!("sequence file: {e}"))?;
     let selection = if o.all_banks {
         BankSelection::All
     } else {
-        BankSelection::Primary
+        BankSelection::Used.for_sequence(
+            seq.data(),
+            seq_info.start_offset() as usize,
+            seq.data_endian(),
+        )
     };
     let ids = sequence_banks(seq_info, selection);
     if ids.is_empty() {
         return Err(format!("`{sound}` references no bank"));
     }
     let bank = ResolvedBank::resolve(archive, &ids).map_err(|e| e.to_string())?;
-    let bytes = archive
-        .stored_file(info.file_id)
-        .map_err(|e| format!("sequence file: {e}"))?;
-    let seq = Sequence::from_bytes(bytes).map_err(|e| format!("sequence file: {e}"))?;
     let mut options = MidiOptions::default();
     options.loops = o.loops.max(1);
     options.max_seconds = o.secs;
