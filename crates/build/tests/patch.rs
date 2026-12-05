@@ -482,6 +482,7 @@ fn corpus_prefetch_follows_the_stream() {
             let Some(pf) = s.stream_prefetch_file(endian) else {
                 continue;
             };
+            assert!(archive.file(pf).is_some(), "{}: sound {i}", path.display());
             let Some(FileLocation::External(raw)) = archive.file(s.file_id).map(|f| &f.location)
             else {
                 continue;
@@ -495,7 +496,6 @@ fn corpus_prefetch_follows_the_stream() {
                 continue;
             };
             let stream = Stream::from_bytes(&fs::read(&file).unwrap()).unwrap();
-            // Some Wii U archives store other values in this field.
             let Ok(stored) = archive.stored_file(pf) else {
                 continue;
             };

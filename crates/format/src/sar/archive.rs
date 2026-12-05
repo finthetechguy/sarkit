@@ -29,6 +29,9 @@ pub enum SoundKind {
 /// Option bit of a sound that holds the user parameter whose high 16 bits are the track mask.
 const TRACK_MASK_BIT: u32 = 31;
 
+/// Size of the stream settings header that holds the prefetch file ID at 0x20.
+const STREAM_SETTINGS_WITH_PREFETCH: u32 = 0x24;
+
 impl SoundInfo {
     /// Kind of sound.
     pub fn kind(&self) -> SoundKind {
@@ -56,15 +59,20 @@ impl SoundInfo {
     }
 
     /// The file ID of a stream sound's prefetch data, read in `endian`, the byte order of its archive. `None` if this
-    /// is not a stream sound, it has no prefetch data, or its settings are too short to hold the ID.
+    /// is not a stream sound, it has no prefetch data, or its settings come from a version without the ID.
     pub fn stream_prefetch_file(&self, endian: Endian) -> Option<u32> {
-        match &self.detail {
-            SoundDetail::Stream(raw) => Reader::new(raw.get(0x20..0x24)?, endian)
-                .u32()
-                .ok()
-                .filter(|&id| id != u32::MAX),
-            _ => None,
+        let SoundDetail::Stream(raw) = &self.detail else {
+            return None;
+        };
+        // Older settings end at 0x0c, where the track table starts.
+        let tracks = Reader::new(raw.get(8..12)?, endian).u32().ok()?;
+        if tracks < STREAM_SETTINGS_WITH_PREFETCH {
+            return None;
         }
+        Reader::new(raw.get(0x20..0x24)?, endian)
+            .u32()
+            .ok()
+            .filter(|&id| id != u32::MAX)
     }
 
     /// True if track `n` (0 to 15) plays under the track mask.
@@ -493,6 +501,27 @@ mod tests {
         assert_eq!((big.stream_tracks, big.stream_channels), (4, 8));
         assert_eq!((big.waves, big.wave_tracks), (6, 1));
         assert_eq!(info.sound_counts().unwrap().sequences, 0x0400);
+    }
+
+    #[test]
+    fn prefetch_file_needs_the_long_settings() {
+        let mut s = sound(OptionParams::default());
+        let mut short = vec![0, 1, 0, 2, 1, 1, 0, 0, 0, 0, 0, 0x0c];
+        short.extend([
+            0, 0, 0, 1, 0x22, 0x0e, 0, 0, 0, 0, 0, 0x0c, 0x7f, 0x40, 0, 0,
+        ]);
+        short.extend([1, 0, 0, 0, 0, 0, 0, 0x0c]);
+        s.detail = SoundDetail::Stream(short);
+        assert_eq!(s.stream_prefetch_file(Endian::Big), None);
+
+        let mut long = vec![0; 0x24];
+        long[..12].copy_from_slice(&[0, 1, 0, 2, 1, 1, 0, 0, 0, 0, 0, 0x24]);
+        long[0x20..0x24].copy_from_slice(&[0, 0, 0, 5]);
+        s.detail = SoundDetail::Stream(long.clone());
+        assert_eq!(s.stream_prefetch_file(Endian::Big), Some(5));
+        long[0x20..0x24].copy_from_slice(&[0xff; 4]);
+        s.detail = SoundDetail::Stream(long);
+        assert_eq!(s.stream_prefetch_file(Endian::Big), None);
     }
 
     #[test]
