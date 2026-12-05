@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use sarkit_build::{Cache, Project, build};
 use sarkit_engine::render::{RenderOptions, render_sound_with};
 use sarkit_engine::source::MemorySource;
+use sarkit_format::common::ItemId;
 use sarkit_format::sar::{ArchiveFile, ArchiveItems};
 use sarkit_format::{SoundArchive, SoundKind};
 
@@ -117,6 +118,42 @@ fn sets_must_be_in_one_run() {
     let project = Project::from_toml(&text).unwrap();
     let e = build(&project, &example(), &Cache::none()).unwrap_err();
     assert!(e.message().contains("not next to each other"), "{e}");
+}
+
+#[test]
+fn empty_sets_build_like_retail() {
+    let text = fs::read_to_string(example().join("project.toml"))
+        .unwrap()
+        .replace("\r\n", "\n")
+        .replace(
+            "items = [\"WSDSET_SE\", \"SEQSET_SE\"]",
+            "items = [\"WSDSET_SE\", \"SEQSET_SE\", \"WSDSET_EMPTY\", \"SEQSET_EMPTY\"]",
+        )
+        + "\n[[wave_sound_sets]]\nname = \"WSDSET_EMPTY\"\n\n[[sequence_sets]]\nname = \"SEQSET_EMPTY\"\n";
+    let project = Project::from_toml(&text).unwrap();
+    let built = build(&project, &example(), &Cache::none()).unwrap();
+    let items = &built.items;
+    let set = |name: &str| {
+        &items
+            .sound_groups
+            .iter()
+            .find(|s| s.name.as_deref() == Some(name))
+            .unwrap()
+            .item
+    };
+    let (wave, seq) = (set("WSDSET_EMPTY"), set("SEQSET_EMPTY"));
+    for s in [wave, seq] {
+        assert_eq!((s.start_id, s.end_id), (ItemId::NONE, ItemId::NONE));
+    }
+    assert_eq!(seq.file_ids, Some(Vec::new()));
+    assert!(seq.wave_sound_group.is_none());
+    let own = wave.file_ids.as_deref().unwrap();
+    assert_eq!(own.len(), 1);
+    assert!(wave.wave_sound_group.is_some());
+    let ArchiveFile::Group(group) = &items.files[items.groups[0].item.fields[0] as usize] else {
+        panic!("no group file");
+    };
+    assert!(group.files.iter().any(|f| f.file_id == own[0]));
 }
 
 #[test]

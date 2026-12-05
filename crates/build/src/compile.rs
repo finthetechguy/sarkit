@@ -641,6 +641,11 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
     let n_streams = stream_files.len();
     let seq_base = n_streams;
     let wsd_base = seq_base + seq_files.len();
+    let set_file: BTreeMap<&str, u32> = wsets
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.name.as_str(), (wsd_base + i) as u32))
+        .collect();
     let bank_base = wsd_base + wsd_files.len();
     let warc_base = bank_base + bank_files.len();
     let group_base = warc_base + named_warcs;
@@ -867,26 +872,38 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
     sets.sort_by_key(|s| set_id[s.0]);
     for (name, wave) in sets {
         let members = set_sounds.get(name.as_str()).cloned().unwrap_or_default();
-        let (Some(&first), Some(&last)) = (members.first(), members.last()) else {
-            return Err(err(format!("set `{name}` has no sounds")));
-        };
-        if last - first + 1 != members.len() as u32 {
-            return Err(err(format!(
-                "the sounds of set `{name}` are not next to each other in the sound table; give them fixed ids or list them together"
-            )));
-        }
-        let mut file_ids: Vec<u32> = Vec::new();
-        for &m in &members {
-            let f = items.sounds[m as usize].item.file_id;
-            if !file_ids.contains(&f) {
-                file_ids.push(f);
+        let (start_id, end_id, file_ids) = match (members.first(), members.last()) {
+            (Some(&first), Some(&last)) => {
+                if last - first + 1 != members.len() as u32 {
+                    return Err(err(format!(
+                        "the sounds of set `{name}` are not next to each other in the sound table; give them fixed ids or list them together"
+                    )));
+                }
+                let mut file_ids: Vec<u32> = Vec::new();
+                for &m in &members {
+                    let f = items.sounds[m as usize].item.file_id;
+                    if !file_ids.contains(&f) {
+                        file_ids.push(f);
+                    }
+                }
+                (
+                    ItemId::new(item_type::SOUND, first),
+                    ItemId::new(item_type::SOUND, last),
+                    file_ids,
+                )
             }
-        }
+            // An empty wave sound set still lists its own file.
+            _ => (
+                ItemId::NONE,
+                ItemId::NONE,
+                set_file.get(name.as_str()).copied().into_iter().collect(),
+            ),
+        };
         items.sound_groups.push(Named::new(
             name,
             SoundGroupInfo {
-                start_id: ItemId::new(item_type::SOUND, first),
-                end_id: ItemId::new(item_type::SOUND, last),
+                start_id,
+                end_id,
                 file_table_type: TABLE,
                 file_ids: Some(file_ids),
                 options: OptionParams::default(),
@@ -997,6 +1014,8 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
                 for &s in members {
                     needs.extend_from_slice(&sound_needs[s as usize]);
                 }
+            } else if let Some(&f) = set_file.get(name.as_str()) {
+                needs.push(f);
             } else if let Some(&b) = bank_id.get(name) {
                 needs.extend_from_slice(&bank_needs[b as usize]);
             } else if let Some(&w) = named_warc_id.get(name) {
