@@ -365,10 +365,13 @@ fn run(cli: Cli) -> Result<(), String> {
         options,
     } = &cli.command
     {
-        if !cli.group.is_empty() {
-            return Err("`patch` does not read group files kept outside the archive".into());
-        }
-        emit(&patch::run(archive, patch_file.as_deref(), out, options)?);
+        emit(&patch::run(
+            archive,
+            &cli.group,
+            patch_file.as_deref(),
+            out,
+            options,
+        )?);
         return Ok(());
     }
     if let Cmd::Compile { file, out, options } = &cli.command {

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use sarkit_build::Cache;
-use sarkit_build::patch::{Addition, PatchFile, PatchOptions, patch};
+use sarkit_build::patch::{Addition, PatchFile, PatchOptions, patch_archive};
 
 /// Options of `patch`.
 #[derive(Debug, clap::Args)]
@@ -32,11 +32,11 @@ fn split(arg: &str, what: &str) -> Result<(String, PathBuf), String> {
 /// Runs `patch` and returns a summary.
 pub(crate) fn run(
     archive: &Path,
+    groups: &[PathBuf],
     patch_file: Option<&Path>,
     out: &Path,
     options: &Options,
 ) -> Result<String, String> {
-    let bytes = std::fs::read(archive).map_err(|e| format!("{}: {e}", archive.display()))?;
     let mut o = match patch_file {
         Some(p) => PatchFile::load(p).map_err(|e| e.to_string())?,
         None => PatchOptions::default(),
@@ -65,7 +65,8 @@ pub(crate) fn run(
     if o.replace.is_empty() && o.add.is_empty() {
         return Err("nothing to patch: give a `patch.toml` file, `--replace` or `--add`".into());
     }
-    let patched = patch(&bytes, &o, &Cache::none()).map_err(|e| e.to_string())?;
+    let parsed = sarkit_build::groups::open(archive, groups).map_err(|e| e.to_string())?;
+    let patched = patch_archive(&parsed, &o, &Cache::none()).map_err(|e| e.to_string())?;
     for w in &patched.warnings {
         eprintln!("warning: {w}");
     }
@@ -74,7 +75,7 @@ pub(crate) fn run(
     }
     std::fs::write(out, &patched.archive).map_err(|e| format!("{}: {e}", out.display()))?;
     let dir = out.parent().unwrap_or(Path::new(""));
-    for (path, data) in &patched.streams {
+    for (path, data) in patched.streams.iter().chain(&patched.groups) {
         let full = dir.join(path);
         if let Some(d) = full.parent() {
             std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -82,11 +83,12 @@ pub(crate) fn run(
         std::fs::write(&full, data).map_err(|e| format!("{}: {e}", full.display()))?;
     }
     Ok(format!(
-        "{}{}: {} replaced, {} added, {} stream files\n",
+        "{}{}: {} replaced, {} added, {} stream files, {} group files\n",
         patched.report,
         out.display(),
         o.replace.len(),
         o.add.len(),
-        patched.streams.len()
+        patched.streams.len(),
+        patched.groups.len()
     ))
 }

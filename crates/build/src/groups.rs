@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use sarkit_format::common::{ItemId, item_type};
+use sarkit_format::sar::ArchiveItems;
 use sarkit_format::{Flavor, SoundArchive};
 
 use crate::compile::{BuildError, err};
@@ -69,4 +70,27 @@ pub fn open(path: &Path, groups: &[PathBuf]) -> Result<SoundArchive, BuildError>
     }
     load_dir(&mut archive, path.parent().unwrap_or(Path::new(".")))?;
     Ok(archive)
+}
+
+/// The file names of the groups kept outside `archive` that were not added to it.
+pub fn missing(archive: &SoundArchive) -> Vec<String> {
+    archive
+        .outside_groups()
+        .filter(|i| !archive.added_groups().contains_key(i))
+        .map(|i| file_name(archive, i))
+        .collect()
+}
+
+/// The items of `archive`, with an error that names the group files not found.
+pub fn items(archive: &SoundArchive) -> Result<ArchiveItems, BuildError> {
+    ArchiveItems::from_archive(archive).map_err(|e| {
+        let missing = missing(archive);
+        match missing.is_empty() {
+            true => err(e.to_string()),
+            false => err(format!(
+                "{e} (group files not found: {})",
+                missing.join(", ")
+            )),
+        }
+    })
 }
