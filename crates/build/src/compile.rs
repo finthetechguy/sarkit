@@ -8,6 +8,7 @@ use sarkit_convert::{asm, audio, bank_toml, bank_xml, compile as smf, sf2_import
 use sarkit_format::common::{
     FileHeader, FileKind, Flavor, ItemId, OptionParams, item_type, type_id,
 };
+use sarkit_format::grp::Dependency;
 use sarkit_format::sar::info::{
     BankInfo, GroupInfo, PlayerInfo, SequenceSoundInfo, Sound3dInfo, SoundDetail, SoundGroupInfo,
     SoundInfo, WaveArchiveInfo, WaveSoundGroupInfo, WaveSoundInfo, option_bit,
@@ -21,7 +22,7 @@ use sarkit_format::{Endian, Sequence, Stream, Wave, WaveArchive as WarFile};
 
 use crate::cache::Cache;
 use crate::manifest::{
-    self, DecayCurve, Encoding, GroupOutput, Loop, PanMode, Project, Sound3d, assign_ids,
+    self, DecayCurve, Encoding, GroupOutput, LoadFlags, Loop, PanMode, Project, Sound3d, assign_ids,
 };
 
 /// Version of the group files SoundMaker writes into archives.
@@ -973,77 +974,143 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
         ));
     }
 
-    // Groups.
-    let bank_needs: Vec<Vec<u32>> = items
-        .banks
+    // Groups. Each file an item needs, with the load flag that picks it (0 for a stream, which is always needed).
+    let (seq, wsd, bnk, war) = (
+        LoadFlags::SEQUENCE,
+        LoadFlags::WAVE_SOUND_SET,
+        LoadFlags::BANK,
+        LoadFlags::WAVE_ARCHIVE,
+    );
+    let bank_needs: Vec<Vec<(u32, u32)>> = banks
         .iter()
         .enumerate()
         .map(|(i, b)| {
-            let mut v = vec![(bank_base + i) as u32];
+            let mut v = vec![((bank_base + i) as u32, bnk)];
             v.extend(
-                b.item
-                    .wave_archives
+                bank_warcs[b.name.as_str()]
                     .iter()
-                    .flatten()
-                    .map(|w| warc_file(w.index())),
+                    .map(|&w| (warc_file(w), war)),
             );
             v
         })
         .collect();
-    let sound_needs: Vec<Vec<u32>> = items
+    let sound_needs: Vec<Vec<(u32, u32)>> = items
         .sounds
         .iter()
         .zip(&sounds)
         .map(|(s, kind)| {
-            let mut v = vec![s.item.file_id];
-            if let SoundDetail::Sequence(q) = &s.item.detail {
-                for b in &q.banks {
-                    v.extend_from_slice(&bank_needs[b.index() as usize]);
+            let file = s.item.file_id;
+            let mut v = Vec::new();
+            match *kind {
+                Snd::Seq(_) => {
+                    v.push((file, seq));
+                    if let SoundDetail::Sequence(q) = &s.item.detail {
+                        for b in &q.banks {
+                            v.extend_from_slice(&bank_needs[b.index() as usize]);
+                        }
+                    }
                 }
-            }
-            if let Snd::Wave(w) = *kind {
-                if let Some(&warc) = set_warc.get(project.wave_sounds[w].set.as_str()) {
-                    v.push(warc_file(warc));
+                Snd::Wave(w) => {
+                    v.push((file, wsd));
+                    if let Some(&warc) = set_warc.get(project.wave_sounds[w].set.as_str()) {
+                        v.push((warc_file(warc), war));
+                    }
                 }
+                Snd::Stream(_) => v.push((file, 0)),
             }
             v
         })
         .collect();
+    let set_needs = |name: &str| -> Vec<(u32, u32)> {
+        let mut v = Vec::new();
+        if let Some(&f) = set_file.get(name) {
+            v.push((f, wsd));
+        }
+        if let Some(&w) = set_warc.get(name) {
+            v.push((warc_file(w), war));
+        }
+        for &s in set_sounds.get(name).into_iter().flatten() {
+            v.extend_from_slice(&sound_needs[s as usize]);
+        }
+        v
+    };
+    // Wii U and Switch groups are version 1.0.0, and their table of items is what the game loads.
+    let f_file = flavor != Flavor::Ctr;
+    let sorted_table = manifest::version_parts(&project.archive.version)
+        .is_none_or(|(major, minor, _)| (major, minor) >= (2, 2));
     let mut groups: Vec<&manifest::Group> = project.groups.iter().collect();
     groups.sort_by_key(|g| group_id[&g.name]);
     for (i, g) in groups.iter().enumerate() {
-        let mut needs: Vec<u32> = Vec::new();
-        for name in &g.items {
-            if let Some(&s) = sound_id.get(name.as_str()) {
-                needs.extend_from_slice(&sound_needs[s as usize]);
-            } else if let Some(members) = set_sounds.get(name.as_str()) {
-                for &s in members {
-                    needs.extend_from_slice(&sound_needs[s as usize]);
-                }
-            } else if let Some(&f) = set_file.get(name.as_str()) {
-                needs.push(f);
+        let mut needs: Vec<(u32, u32)> = Vec::new();
+        let mut deps: Vec<Dependency> = Vec::new();
+        for item in &g.items {
+            let name = &item.name;
+            let (id, v) = if let Some(&s) = sound_id.get(name.as_str()) {
+                (
+                    ItemId::new(item_type::SOUND, s),
+                    sound_needs[s as usize].clone(),
+                )
+            } else if let Some(&k) = set_id.get(name) {
+                (ItemId::new(item_type::SOUND_GROUP, k), set_needs(name))
             } else if let Some(&b) = bank_id.get(name) {
-                needs.extend_from_slice(&bank_needs[b as usize]);
+                (
+                    ItemId::new(item_type::BANK, b),
+                    bank_needs[b as usize].clone(),
+                )
             } else if let Some(&w) = named_warc_id.get(name) {
-                needs.push(warc_file(w));
+                (
+                    ItemId::new(item_type::WAVE_ARCHIVE, w),
+                    vec![(warc_file(w), war)],
+                )
+            } else {
+                continue;
+            };
+            needs.extend(v.into_iter().filter(|&(_, k)| k == 0 || item.load.has(k)));
+            if item.listed {
+                deps.push(Dependency {
+                    item: id,
+                    load_flags: item.load.0,
+                });
             }
         }
+        // SoundMaker writes the table in item order in 2.0.0 Wii U archives, and sorted by item ID from 2.2.0.
+        if sorted_table {
+            deps.sort_by_key(|d| d.item.0);
+        }
+        let mut seen = std::collections::HashSet::new();
+        deps.retain(|d| seen.insert(*d));
+        let left_out: Vec<u32> = g
+            .without
+            .iter()
+            .filter_map(|name| {
+                if let Some(&s) = sound_id.get(name.as_str()) {
+                    Some(items.sounds[s as usize].item.file_id)
+                } else if set_id.contains_key(name) {
+                    set_file.get(name.as_str()).copied()
+                } else if let Some(&b) = bank_id.get(name) {
+                    Some((bank_base + b as usize) as u32)
+                } else {
+                    named_warc_id.get(name).map(|&w| warc_file(w))
+                }
+            })
+            .collect();
         let mut files: Vec<GroupFile> = Vec::new();
-        for file_id in needs {
+        for (file_id, _) in needs {
             let external = matches!(items.files[file_id as usize], ArchiveFile::External(_));
-            if !external && !files.iter().any(|f| f.file_id == file_id) {
+            if !external
+                && !left_out.contains(&file_id)
+                && !files.iter().any(|f| f.file_id == file_id)
+            {
                 files.push(GroupFile {
                     file_id,
                     embedded: g.output == GroupOutput::Embed,
                 });
             }
         }
-        // Wii U and Switch groups are version 1.0.0 and always have a dependency table.
-        let f_file = flavor != Flavor::Ctr;
         items.files[group_slot + i] = ArchiveFile::Group(GroupSpec {
             version: if f_file { 0x0001_0000 } else { GROUP_VERSION },
             files,
-            dependencies: f_file.then(Vec::new),
+            dependencies: f_file.then_some(deps),
             unpadded_end: false,
             trailing_padding: false,
             copies: Default::default(),

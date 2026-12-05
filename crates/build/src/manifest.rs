@@ -477,7 +477,7 @@ macro_rules! sound {
     };
 }
 
-fn version_parts(text: &str) -> Option<(u8, u8, u8)> {
+pub(crate) fn version_parts(text: &str) -> Option<(u8, u8, u8)> {
     let parts: Vec<u8> = text
         .split('.')
         .map(|p| p.parse().ok())
@@ -748,8 +748,206 @@ pub struct Group {
     /// How the group stores its files.
     #[serde(default)]
     pub output: GroupOutput,
-    /// Items whose files the group loads: sounds, sets, banks or wave archives.
-    pub items: Vec<String>,
+    /// Items whose files the group loads: sounds, sets, banks or wave archives, in the order of their files.
+    pub items: Vec<GroupItem>,
+    /// Items whose own file the group leaves out, though one of `items` needs it, as SoundMaker sometimes leaves out
+    /// a bank's wave archive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without: Vec<String>,
+}
+
+/// One item of a group: a name, or a table with what to load of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "GroupItemRepr", into = "GroupItemRepr")]
+pub struct GroupItem {
+    /// Name of a sound, set, bank or wave archive.
+    pub name: String,
+    /// Which kinds of the item's files to load.
+    pub load: LoadFlags,
+    /// False if the group only holds the item's files: on Wii U and Switch, the item is then left out of the group's
+    /// table of items to load, as SoundMaker leaves out the wave archive of an empty wave sound set.
+    pub listed: bool,
+}
+
+impl GroupItem {
+    /// An item loaded whole.
+    pub fn new(name: impl Into<String>) -> Self {
+        GroupItem {
+            name: name.into(),
+            load: LoadFlags::ALL,
+            listed: true,
+        }
+    }
+}
+
+impl From<&str> for GroupItem {
+    fn from(name: &str) -> Self {
+        GroupItem::new(name)
+    }
+}
+
+impl From<String> for GroupItem {
+    fn from(name: String) -> Self {
+        GroupItem::new(name)
+    }
+}
+
+impl fmt::Display for GroupItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum GroupItemRepr {
+    Name(String),
+    Table(GroupItemTable),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupItemTable {
+    name: String,
+    #[serde(default, skip_serializing_if = "LoadFlags::is_all")]
+    load: LoadFlags,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    listed: bool,
+}
+
+impl From<GroupItemRepr> for GroupItem {
+    fn from(r: GroupItemRepr) -> Self {
+        match r {
+            GroupItemRepr::Name(name) => GroupItem::new(name),
+            GroupItemRepr::Table(t) => GroupItem {
+                name: t.name,
+                load: t.load,
+                listed: t.listed,
+            },
+        }
+    }
+}
+
+impl From<GroupItem> for GroupItemRepr {
+    fn from(g: GroupItem) -> Self {
+        if g.load.is_all() && g.listed {
+            GroupItemRepr::Name(g.name)
+        } else {
+            GroupItemRepr::Table(GroupItemTable {
+                name: g.name,
+                load: g.load,
+                listed: g.listed,
+            })
+        }
+    }
+}
+
+/// Which kinds of file a group loads of an item: a list of `sequence`, `wave_sound_set`, `bank` and `wave_archive`,
+/// or the raw flags as a number. Every kind when unset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "LoadRepr", into = "LoadRepr")]
+pub struct LoadFlags(pub u32);
+
+impl LoadFlags {
+    /// Every kind, as SoundMaker writes it.
+    pub const ALL: LoadFlags = LoadFlags(u32::MAX);
+    /// Sequence files.
+    pub const SEQUENCE: u32 = 1;
+    /// Wave sound set files.
+    pub const WAVE_SOUND_SET: u32 = 2;
+    /// Bank files.
+    pub const BANK: u32 = 4;
+    /// Wave archive files.
+    pub const WAVE_ARCHIVE: u32 = 8;
+    const NAMES: [(&'static str, u32); 4] = [
+        ("sequence", Self::SEQUENCE),
+        ("wave_sound_set", Self::WAVE_SOUND_SET),
+        ("bank", Self::BANK),
+        ("wave_archive", Self::WAVE_ARCHIVE),
+    ];
+
+    fn is_all(&self) -> bool {
+        *self == Self::ALL
+    }
+
+    /// True if the flags load files of kind `kind`, one of the constants.
+    pub fn has(self, kind: u32) -> bool {
+        self.0 & kind != 0
+    }
+
+    /// The names of the flags, or `None` if they are every kind or have bits with no name.
+    pub fn names(self) -> Option<Vec<&'static str>> {
+        let known = Self::NAMES.iter().fold(0, |a, (_, b)| a | b);
+        if self.is_all() || self.0 & !known != 0 {
+            return None;
+        }
+        Some(
+            Self::NAMES
+                .iter()
+                .filter(|(_, b)| self.0 & b != 0)
+                .map(|(n, _)| *n)
+                .collect(),
+        )
+    }
+}
+
+impl Default for LoadFlags {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum LoadRepr {
+    Bits(u32),
+    Names(Vec<LoadKind>),
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LoadKind {
+    Sequence,
+    WaveSoundSet,
+    Bank,
+    WaveArchive,
+}
+
+impl From<LoadRepr> for LoadFlags {
+    fn from(r: LoadRepr) -> Self {
+        match r {
+            LoadRepr::Bits(b) => LoadFlags(b),
+            LoadRepr::Names(n) => LoadFlags(n.iter().fold(0, |a, k| {
+                a | match k {
+                    LoadKind::Sequence => LoadFlags::SEQUENCE,
+                    LoadKind::WaveSoundSet => LoadFlags::WAVE_SOUND_SET,
+                    LoadKind::Bank => LoadFlags::BANK,
+                    LoadKind::WaveArchive => LoadFlags::WAVE_ARCHIVE,
+                }
+            })),
+        }
+    }
+}
+
+impl From<LoadFlags> for LoadRepr {
+    fn from(f: LoadFlags) -> Self {
+        let kinds = [
+            (LoadFlags::SEQUENCE, LoadKind::Sequence),
+            (LoadFlags::WAVE_SOUND_SET, LoadKind::WaveSoundSet),
+            (LoadFlags::BANK, LoadKind::Bank),
+            (LoadFlags::WAVE_ARCHIVE, LoadKind::WaveArchive),
+        ];
+        match f.names() {
+            Some(_) => LoadRepr::Names(
+                kinds
+                    .iter()
+                    .filter(|(b, _)| f.has(*b))
+                    .map(|(_, k)| *k)
+                    .collect(),
+            ),
+            None => LoadRepr::Bits(f.0),
+        }
+    }
 }
 
 /// Kind of a named item.
@@ -992,7 +1190,20 @@ impl Project {
         ];
         for g in &self.groups {
             for item in &g.items {
-                check(item, &loadable, &format!("group `{}`", g.name), "item");
+                check(
+                    &item.name,
+                    &loadable,
+                    &format!("group `{}`", g.name),
+                    "item",
+                );
+            }
+            for name in &g.without {
+                check(
+                    name,
+                    &loadable,
+                    &format!("group `{}`", g.name),
+                    "left-out item",
+                );
             }
         }
         problems.extend(lone);
@@ -1072,7 +1283,7 @@ impl Project {
         for g in &self.groups {
             let mut seen = BTreeSet::new();
             for item in &g.items {
-                if !seen.insert(item) {
+                if !seen.insert(&item.name) {
                     problems.push(format!("group `{}` lists `{item}` twice", g.name));
                 }
             }
