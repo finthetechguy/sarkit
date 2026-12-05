@@ -261,15 +261,8 @@ pub fn unpack_archive(
 }
 
 fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpacked, String> {
-    let missing: Vec<String> = archive
-        .outside_groups()
-        .filter(|i| !archive.added_groups().contains_key(i))
-        .map(|i| crate::groups::file_name(archive, i))
-        .collect();
-    let items = ArchiveItems::from_archive(archive).map_err(|e| match missing.is_empty() {
-        true => e.to_string(),
-        false => format!("{e} (group files not found: {})", missing.join(", ")),
-    })?;
+    let missing = crate::groups::missing(archive);
+    let items = crate::groups::items(archive).map_err(|e| e.0)?;
     let mut warnings: Vec<String> = missing
         .iter()
         .map(|file| format!("group file `{file}` was not found, so a build does not write it"))

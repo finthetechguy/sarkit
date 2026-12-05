@@ -55,6 +55,8 @@ pub struct Patched {
     pub archive: Vec<u8>,
     /// New stream files, by the path the archive stores.
     pub streams: Vec<(String, Vec<u8>)>,
+    /// Changed group files kept outside the archive, by file name.
+    pub groups: Vec<(String, Vec<u8>)>,
     /// Things to know about the result.
     pub warnings: Vec<String>,
     /// How the sizes of files and group loads changed.
@@ -100,7 +102,16 @@ fn name_of(items: &ArchiveItems, i: usize) -> String {
 /// Patches the archive `bytes`.
 pub fn patch(bytes: &[u8], options: &PatchOptions, cache: &Cache) -> Result<Patched, BuildError> {
     let archive = SoundArchive::from_bytes(bytes).map_err(|e| err(format!("archive: {e}")))?;
-    let before = ArchiveItems::from_archive(&archive).map_err(|e| err(format!("archive: {e}")))?;
+    patch_archive(&archive, options, cache)
+}
+
+/// Patches a parsed archive, with the group files kept outside it added.
+pub fn patch_archive(
+    archive: &SoundArchive,
+    options: &PatchOptions,
+    cache: &Cache,
+) -> Result<Patched, BuildError> {
+    let before = crate::groups::items(archive).map_err(|e| err(format!("archive: {}", e.0)))?;
     let mut items = before.clone();
     let mut streams = Vec::new();
     let mut warnings = Vec::new();
@@ -171,11 +182,35 @@ pub fn patch(bytes: &[u8], options: &PatchOptions, cache: &Cache) -> Result<Patc
                 .map_err(|e| err(format!("file {id}: {e}")))?;
         }
     }
-    let archive = items
-        .build()
-        .and_then(|a| a.to_bytes())
+    // A group's own copy of a replaced file would keep the old data.
+    let changed: Vec<u32> = (0..items.files.len() as u32)
+        .filter(|&id| before.files.get(id as usize) != items.files.get(id as usize))
+        .collect();
+    let specs = items.files.iter_mut().filter_map(|f| match f {
+        ArchiveFile::Group(spec) => Some(spec),
+        _ => None,
+    });
+    for spec in specs.chain(items.outside_groups.values_mut()) {
+        for id in &changed {
+            spec.copies.remove(id);
+        }
+    }
+    let built = items.build().map_err(|e| err(format!("archive: {e}")))?;
+    let bytes = archive
+        .to_bytes()
         .map_err(|e| err(format!("archive: {e}")))?;
-    let report = size_report(bytes, &archive)?;
+    let new_bytes = built.to_bytes().map_err(|e| err(format!("archive: {e}")))?;
+    let mut groups = Vec::new();
+    for (&gi, g) in built.added_groups() {
+        let name = crate::groups::file_name(&built, gi);
+        let new = g.to_bytes().map_err(|e| err(format!("{name}: {e}")))?;
+        let old = archive.added_groups().get(&gi).map(|g| g.to_bytes());
+        if !matches!(old, Some(Ok(old)) if old == new) {
+            groups.push((name, new));
+        }
+    }
+    let report = report(archive, &bytes, &built, &new_bytes)?;
+    let archive = new_bytes;
     if options.strict_size {
         let grown: Vec<String> = report
             .files
@@ -203,6 +238,7 @@ pub fn patch(bytes: &[u8], options: &PatchOptions, cache: &Cache) -> Result<Patc
         after: items,
         archive,
         streams,
+        groups,
         warnings,
         report,
     })
@@ -342,8 +378,18 @@ fn group_loads(archive: &SoundArchive, items: &ArchiveItems) -> Vec<(String, usi
         .enumerate()
         .map(|(i, g)| {
             let file = g.item.fields[0];
-            let mut cost = load_cost(size(file));
-            if let Some(ArchiveFile::Group(spec)) = items.files.get(file as usize) {
+            let (own, spec) = match items.files.get(file as usize) {
+                Some(ArchiveFile::Group(spec)) => (size(file), Some(spec)),
+                _ => match archive.added_groups().get(&(i as u32)) {
+                    Some(group) => (
+                        group.to_bytes().map_or(0, |b| b.len()),
+                        items.outside_groups.get(&(i as u32)),
+                    ),
+                    None => (size(file), None),
+                },
+            };
+            let mut cost = load_cost(own);
+            if let Some(spec) = spec {
                 cost += spec
                     .files
                     .iter()
@@ -358,13 +404,19 @@ fn group_loads(archive: &SoundArchive, items: &ArchiveItems) -> Vec<(String, usi
 
 /// Compares the archive `before` with the archive `after`, made from it by a patch.
 pub fn size_report(before: &[u8], after: &[u8]) -> Result<SizeReport, BuildError> {
-    let open = |b: &[u8]| -> Result<(SoundArchive, ArchiveItems), BuildError> {
-        let a = SoundArchive::from_bytes(b).map_err(|e| err(format!("archive: {e}")))?;
-        let i = ArchiveItems::from_archive(&a).map_err(|e| err(format!("archive: {e}")))?;
-        Ok((a, i))
-    };
-    let (a0, i0) = open(before)?;
-    let (a1, i1) = open(after)?;
+    let open = |b: &[u8]| SoundArchive::from_bytes(b).map_err(|e| err(format!("archive: {e}")));
+    report(&open(before)?, before, &open(after)?, after)
+}
+
+/// Compares two parsed archives, with their group files added, and their bytes.
+fn report(
+    a0: &SoundArchive,
+    before: &[u8],
+    a1: &SoundArchive,
+    after: &[u8],
+) -> Result<SizeReport, BuildError> {
+    let items = |a| crate::groups::items(a).map_err(|e| err(format!("archive: {}", e.0)));
+    let (i0, i1) = (items(a0)?, items(a1)?);
     let names = owners(&i1);
     let mut files = Vec::new();
     for id in 0..i1.files.len() as u32 {
@@ -378,10 +430,10 @@ pub fn size_report(before: &[u8], after: &[u8]) -> Result<SizeReport, BuildError
             });
         }
     }
-    let old_loads = group_loads(&a0, &i0);
+    let old_loads = group_loads(a0, &i0);
     let mut groups = Vec::new();
     let mut warnings = Vec::new();
-    for ((name, after), (_, before)) in group_loads(&a1, &i1).into_iter().zip(old_loads) {
+    for ((name, after), (_, before)) in group_loads(a1, &i1).into_iter().zip(old_loads) {
         let growth = after.saturating_sub(before);
         if growth > GROWTH_BYTES || growth * 100 > before * GROWTH_PERCENT {
             warnings.push(format!(
@@ -754,6 +806,17 @@ fn replace_stream(
         _ => return Err(err(format!("stream `{name}` has no stream file path"))),
     };
     let (bytes, channels) = encode_stream(items.flavor, &name, &path, source, options, warnings)?;
+    let prefetch = match items.flavor {
+        Flavor::Ctr => None,
+        _ => items.sounds[i]
+            .item
+            .stream_prefetch_file(items.flavor.endian()),
+    };
+    if let Some(f) = prefetch {
+        warnings.push(format!(
+            "stream `{name}` has prefetch data (file {f}), which still holds the start of the old stream"
+        ));
+    }
     set_stream_detail(&mut items.sounds[i].item, channels, items.flavor);
     Ok((path, bytes))
 }

@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sarkit_build::patch::{Addition, PatchOptions, patch};
+use sarkit_build::patch::{Addition, PatchOptions, patch, patch_archive};
 use sarkit_build::unpack::{UnpackOptions, unpack};
 use sarkit_build::{BuildError, Cache};
 use sarkit_format::sar::info::SoundDetail;
@@ -390,18 +390,11 @@ fn corpus_f_wave_sound_gets_an_f_wave() {
     let wav = dir.join("tone.wav");
     fs::write(&wav, tone(32000, 0.5)).unwrap();
     let mut count = 0;
+    let mut outside = Vec::new();
     for path in sarkit_testkit::f_archives(&root) {
         let bytes = fs::read(&path).unwrap();
-        // `patch` does not read group files kept outside the archive.
-        if SoundArchive::from_bytes(&bytes)
-            .unwrap()
-            .outside_groups()
-            .next()
-            .is_some()
-        {
-            continue;
-        }
-        let before = items(&bytes);
+        let archive = sarkit_build::groups::open(&path, &[]).unwrap();
+        let before = ArchiveItems::from_archive(&archive).unwrap();
         let Some(name) = before
             .sounds
             .iter()
@@ -412,9 +405,33 @@ fn corpus_f_wave_sound_gets_an_f_wave() {
         };
         let mut options = PatchOptions::default();
         options.replace = vec![(name.clone(), wav.clone())];
-        let patched = patch(&bytes, &options, &Cache::none()).unwrap();
-        let after = items(&patched.archive);
-        for id in changed(&before, &after) {
+        let patched = patch_archive(&archive, &options, &Cache::none()).unwrap();
+        let mut back = SoundArchive::from_bytes(&patched.archive).unwrap();
+        for (&i, g) in archive.added_groups() {
+            let file = sarkit_build::groups::file_name(&archive, i);
+            let group = match patched.groups.iter().find(|(n, _)| *n == file) {
+                Some((_, b)) => b.clone(),
+                None => g.to_bytes().unwrap(),
+            };
+            back.add_group(i, &group).unwrap();
+        }
+        let after = ArchiveItems::from_archive(&back).unwrap();
+        let changed_ids = changed(&before, &after);
+        if archive.outside_groups().next().is_some() {
+            let in_group = after.outside_groups.values().any(|g| {
+                g.files
+                    .iter()
+                    .any(|f| f.embedded && changed_ids.contains(&(f.file_id as usize)))
+            });
+            assert!(
+                in_group == !patched.groups.is_empty(),
+                "{}: {name}: group files written {:?}",
+                path.display(),
+                patched.groups.iter().map(|g| &g.0).collect::<Vec<_>>()
+            );
+            outside.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+        for id in changed_ids {
             let Some(war) =
                 data(&after, id).and_then(|d| sarkit_format::WaveArchive::from_bytes(d).ok())
             else {
@@ -427,7 +444,7 @@ fn corpus_f_wave_sound_gets_an_f_wave() {
         }
         count += 1;
     }
-    eprintln!("{count} Wii U and Switch archives patched");
+    eprintln!("{count} Wii U and Switch archives patched, with outside groups: {outside:?}");
     let _ = fs::remove_dir_all(&dir);
 }
 
