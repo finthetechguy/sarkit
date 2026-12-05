@@ -112,21 +112,18 @@ pub(crate) enum Limiter {
 #[derive(Debug, clap::Args)]
 pub(crate) struct Tracks {
     /// Play only this track.
-    #[arg(long, conflicts_with_all = ["tracks", "all_tracks"])]
+    #[arg(long, conflicts_with = "tracks")]
     solo: Option<u8>,
     /// Play only these tracks, such as `0,1,2`.
-    #[arg(long, value_delimiter = ',', conflicts_with = "all_tracks")]
+    #[arg(long, value_delimiter = ',')]
     tracks: Option<Vec<u8>>,
-    /// Play every track, ignoring the sound's track mask.
-    #[arg(long)]
-    all_tracks: bool,
     /// Mute these tracks, such as `3,4`.
     #[arg(long, value_delimiter = ',')]
     mute: Vec<u8>,
 }
 
 impl Tracks {
-    /// The note mask, or `None` to use the sound's own track mask.
+    /// The note mask, or `None` for every track.
     pub(crate) fn mask(&self) -> Result<Option<u32>, String> {
         let bit = |t: u8| {
             if t < 16 {
@@ -142,7 +139,7 @@ impl Tracks {
                 list.iter()
                     .try_fold(0, |m, &t| Ok::<_, String>(m | bit(t)?))?,
             )
-        } else if self.all_tracks || !self.mute.is_empty() {
+        } else if !self.mute.is_empty() {
             Some(u32::MAX)
         } else {
             None

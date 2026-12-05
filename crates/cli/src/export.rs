@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use sarkit_convert::midi::{self, MidiOptions};
 use sarkit_convert::sf2::{self, Sf2Meta};
 use sarkit_engine::bank::{BankSelection, ResolvedBank, sequence_banks};
-use sarkit_engine::seq::{DEFAULT_SEED, note_mask_from_track_mask};
+use sarkit_engine::seq::DEFAULT_SEED;
 use sarkit_format::SoundArchive;
 use sarkit_format::seq::Sequence;
 
@@ -106,10 +106,7 @@ pub(crate) fn run(
     options.loops = o.loops.max(1);
     options.max_seconds = o.secs;
     options.seed = o.seed.map_or(DEFAULT_SEED, |Seed(s)| s);
-    options.note_mask = o
-        .tracks
-        .mask()?
-        .unwrap_or_else(|| note_mask_from_track_mask(info.track_mask()));
+    options.note_mask = o.tracks.mask()?.unwrap_or(u32::MAX);
     options.voices = o.voices;
     options.format = o.midi_format;
     options.ppq = o.ppq.unwrap_or(0);

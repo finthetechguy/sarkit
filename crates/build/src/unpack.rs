@@ -10,7 +10,6 @@ use sarkit_convert::mml::listing;
 use sarkit_convert::plan::ExportPlan;
 use sarkit_convert::sf2::{self, Sf2Meta};
 use sarkit_engine::bank::{BankSelection, ResolvedBank, sequence_banks};
-use sarkit_engine::seq::note_mask_from_track_mask;
 use sarkit_format::common::{ItemId, type_id};
 use sarkit_format::sar::info::{SoundDetail, SoundInfo, option_bit};
 use sarkit_format::sar::{ArchiveFile, ArchiveItems};
@@ -410,15 +409,7 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
                 waves.push(Value::Table(t));
             }
             SoundDetail::Sequence(q) => {
-                let mask = info.track_mask();
-                let raw = user_param(info);
-                sound_common(
-                    &mut t,
-                    name,
-                    info,
-                    &n,
-                    if mask != 0 { raw & 0xffff } else { raw },
-                );
+                sound_common(&mut t, name, info, &n, user_param(info));
                 let entry = match seq_files.get(&info.file_id) {
                     Some(e) => Some(e),
                     None => match data(&items, info.file_id).map(Sequence::from_bytes) {
@@ -455,13 +446,6 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
                     .collect();
                 if !banks.is_empty() {
                     t.insert("banks".into(), Value::Array(banks));
-                }
-                if mask != 0 {
-                    let tracks = (0..16u8)
-                        .filter(|&k| mask & (0x8000 >> k) != 0)
-                        .map(int)
-                        .collect();
-                    t.insert("tracks".into(), Value::Array(tracks));
                 }
                 t.insert("alloc_tracks".into(), int(q.alloc_track_flags));
                 if q.channel_priority() != 64 {
@@ -935,7 +919,6 @@ fn sequence_midi(
     let bytes = archive.file_data(info.file_id).map_err(|e| e.to_string())?;
     let seq = Sequence::from_bytes(bytes).map_err(|e| e.to_string())?;
     let mut options = MidiOptions::default();
-    options.note_mask = note_mask_from_track_mask(info.track_mask());
     options.name = name.to_string();
     // Plain programs, so the MIDI file compiles back to programs the game's banks have.
     options.variants = false;

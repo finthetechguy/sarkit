@@ -182,7 +182,7 @@ pub(crate) fn list(archive: &SoundArchive, name: &str, as_json: bool) -> String 
                 "name": name_of(archive, item_type::SOUND, i),
                 "file_id": s.file_id,
                 "start_offset": seq.map(|q| q.start_offset()),
-                "track_mask": seq.map(|_| s.track_mask()),
+                "user_param": s.user_param(),
                 "banks": seq.map(|_| bank_indices(s)),
             })
         })
@@ -200,8 +200,8 @@ pub(crate) fn list(archive: &SoundArchive, name: &str, as_json: bool) -> String 
         .max(4);
     let _ = writeln!(
         s,
-        "{:>5}  {:<8}  {:<width$}  {:>5}  {:>7}  {:>6}  banks",
-        "index", "kind", "name", "file", "start", "mask"
+        "{:>5}  {:<8}  {:<width$}  {:>5}  {:>7}  {:>10}  banks",
+        "index", "kind", "name", "file", "start", "user param"
     );
     for r in &rows {
         let hex = |v: &Value, digits: usize| {
@@ -216,13 +216,13 @@ pub(crate) fn list(archive: &SoundArchive, name: &str, as_json: bool) -> String 
         });
         let _ = writeln!(
             s,
-            "{:>5}  {:<8}  {:<width$}  {:>5}  {:>7}  {:>6}  {}",
+            "{:>5}  {:<8}  {:<width$}  {:>5}  {:>7}  {:>10}  {}",
             r["index"].to_string(),
             r["kind"].as_str().unwrap_or("?"),
             r["name"].as_str().unwrap_or("-"),
             r["file_id"].to_string(),
             hex(&r["start_offset"], 1),
-            hex(&r["track_mask"], 4),
+            hex(&r["user_param"], 8),
             if banks.is_empty() { "-" } else { &banks },
         );
     }

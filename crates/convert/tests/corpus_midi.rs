@@ -26,7 +26,8 @@ fn run(
     let seq = Sequence::from_bytes(ar.file_data(sound.file_id).unwrap()).unwrap();
     let mut options = MidiOptions::default();
     options.max_seconds = 600.0;
-    options.note_mask = note_mask_from_track_mask(sound.track_mask());
+    // Pinned results play only the tracks set in the high half of user parameter 0.
+    options.note_mask = note_mask_from_track_mask((sound.user_param() >> 16) as u16);
     options.name = name.to_string();
     tweak(&mut options);
     export(

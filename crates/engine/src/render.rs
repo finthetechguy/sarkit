@@ -39,7 +39,7 @@ pub struct RenderOptions {
     pub master: MasterMode,
     /// Seed of random arguments.
     pub seed: u32,
-    /// Tracks allowed to play notes, or `None` for the sound's own track mask.
+    /// Tracks allowed to play notes, or `None` for every track.
     pub note_mask: Option<u32>,
     /// Which of the sequence's banks to load.
     pub banks: BankSelection,

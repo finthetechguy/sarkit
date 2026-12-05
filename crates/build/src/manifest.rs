@@ -647,9 +647,6 @@ sound!(
         /// Banks, in lookup order, up to four.
         #[serde(default)]
         banks: Vec<String>,
-        /// Tracks that play, from 0 to 15; every track plays when unset.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        tracks: Option<Vec<u8>>,
         /// Tracks to allocate, as a bit mask; worked out from the sequence when unset.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         alloc_tracks: Option<u32>,
@@ -1024,9 +1021,6 @@ impl Project {
                     "sequence `{}` has both `label` and `start_offset`; give only one",
                     s.name
                 ));
-            }
-            for &t in s.tracks.iter().flatten() {
-                in_range(problems, format!("a track of `{}`", s.name), t, 15);
             }
             in_range(
                 problems,

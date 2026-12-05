@@ -749,7 +749,7 @@ pub enum TrackMute {
     Stop,
 }
 
-/// Converts a sound's track mask, where bit `15 - n` is track `n`, into a note mask where bit `n` is track `n`.
+/// Converts a 16-bit track mask, where bit `15 - n` is track `n` and 0 is every track, into a note mask where bit `n` is track `n`.
 pub fn note_mask_from_track_mask(mask: u16) -> u32 {
     if mask == 0 {
         return u32::MAX;

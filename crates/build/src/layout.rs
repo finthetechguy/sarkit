@@ -357,14 +357,8 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
         };
         let info = &mut items.sounds[i].item;
         apply_common(info, &common!(s), &common!(old), &player_index);
-        if s.tracks != old.tracks || s.user_param != old.user_param {
-            let mask: u32 = s
-                .tracks
-                .iter()
-                .flatten()
-                .map(|&t| 0x8000u32 >> t)
-                .fold(0, |a, b| a | b);
-            info.options.set(31, mask << 16 | (s.user_param & 0xffff));
+        if s.user_param != old.user_param {
+            info.options.set(31, s.user_param);
         }
         if let SoundDetail::Sequence(q) = &mut info.detail {
             if q.start_offset() != start {
