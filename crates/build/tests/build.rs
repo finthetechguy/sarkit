@@ -121,6 +121,51 @@ fn sets_must_be_in_one_run() {
 }
 
 #[test]
+fn wave_archive_lists_follow_the_manifest() {
+    let text = fs::read_to_string(example().join("project.toml"))
+        .unwrap()
+        .replace("\r\n", "\n")
+        .replace(
+            "name = \"WSDSET_SE\"\n",
+            "name = \"WSDSET_SE\"\nwave_archive = \"WARC_SE\"\n",
+        )
+        .replace(
+            "source = \"banks/synth.toml\"\n",
+            "source = \"banks/synth.toml\"\nwave_archives = [\"WARC_SE\"]\nlist_wave_archives = false\n",
+        )
+        + "\n[[wave_archives]]\nname = \"WARC_SE\"\n";
+    let project = Project::from_toml(&text).unwrap();
+    let items = build(&project, &example(), &Cache::none()).unwrap().items;
+    assert_eq!(items.wave_archives.len(), 1);
+    let warc = ItemId::new(sarkit_format::common::item_type::WAVE_ARCHIVE, 0);
+    let set = &items.sound_groups[0].item;
+    let listed = set.wave_sound_group.as_ref().unwrap().wave_archives.clone();
+    assert_eq!(listed, Some(vec![warc]));
+    assert_eq!(items.banks[0].item.wave_archives, Some(Vec::new()));
+}
+
+#[test]
+fn banks_with_no_waves_get_no_wave_archive() {
+    let dir = scratch("empty-bank");
+    copy_dir(&example(), &dir);
+    fs::write(dir.join("banks/empty.toml"), "programs = 0\n").unwrap();
+    let text = fs::read_to_string(dir.join("project.toml")).unwrap();
+    let plain = build(&Project::from_toml(&text).unwrap(), &dir, &Cache::none()).unwrap();
+    let text = text + "\n[[banks]]\nname = \"BANK_EMPTY\"\nsource = \"banks/empty.toml\"\n";
+    let built = build(&Project::from_toml(&text).unwrap(), &dir, &Cache::none()).unwrap();
+    let items = &built.items;
+    assert_eq!(items.wave_archives.len(), plain.items.wave_archives.len());
+    let bank = items
+        .banks
+        .iter()
+        .find(|b| b.name.as_deref() == Some("BANK_EMPTY"))
+        .unwrap();
+    assert_eq!(bank.item.wave_archives, Some(Vec::new()));
+    assert!(built.warnings.iter().all(|w| !w.contains("has no waves")));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn empty_sets_build_like_retail() {
     let text = fs::read_to_string(example().join("project.toml"))
         .unwrap()

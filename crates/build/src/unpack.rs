@@ -488,6 +488,17 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
                     owner.entry(f).or_insert_with(|| name.clone());
                 }
             }
+            let listed = g
+                .item
+                .wave_sound_group
+                .as_ref()
+                .and_then(|w| w.wave_archives.as_ref()?.first())
+                .and_then(|w| n.warcs.get(w.index() as usize));
+            if let Some((wn, _)) = listed {
+                t.insert("wave_archive".into(), wn.as_str().into());
+            } else if t.contains_key("wave_archive") {
+                t.insert("list_wave_archives".into(), false.into());
+            }
             wave_sets.push(Value::Table(t));
         } else {
             seq_sets.push(Value::Table(t));
@@ -511,6 +522,7 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
         owner.entry(b.item.file_id).or_insert_with(|| name.clone());
         t.insert("source".into(), path_text(&p).into());
         let mut ids: Vec<ItemId> = b.item.wave_archives.clone().unwrap_or_default();
+        let listed = !ids.is_empty();
         if ids.is_empty() {
             // Many archives leave the table empty, and the bank's own waves name the archives.
             for w in &bank.waves {
@@ -526,6 +538,9 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
             .collect();
         if !warcs.is_empty() {
             t.insert("wave_archives".into(), Value::Array(warcs));
+            if !listed {
+                t.insert("list_wave_archives".into(), false.into());
+            }
         }
         banks.push(Value::Table(t));
     }

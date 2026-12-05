@@ -496,6 +496,14 @@ fn priority() -> u8 {
     64
 }
 
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
 fn pan() -> u8 {
     64
 }
@@ -572,6 +580,9 @@ pub struct WaveSoundSet {
     /// Ready-made `.bcwsd` file used as is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<PathBuf>,
+    /// True if the set's entry lists `wave_archive`; most archives list none.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub list_wave_archives: bool,
 }
 
 sound!(
@@ -683,6 +694,9 @@ pub struct Bank {
     /// Wave archives the bank plays from; a new one is made when unset.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wave_archives: Vec<String>,
+    /// True if the bank's entry lists `wave_archives`; most archives list none.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub list_wave_archives: bool,
     /// Encoding of waves taken from a SoundFont.
     #[serde(default)]
     pub encoding: Encoding,
