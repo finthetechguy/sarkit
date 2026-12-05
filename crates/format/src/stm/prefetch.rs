@@ -4,9 +4,12 @@
 use alloc::vec::Vec;
 
 use super::{
-    ALIGN, Region, StreamInfo, Track, read_head, read_regions, to_u32, write_head, write_regions,
+    ALIGN, Region, Stream, StreamInfo, Track, read_head, read_regions, to_u32, write_head,
+    write_regions,
 };
-use crate::common::{FileHeader, Reference, block_body, open_file, type_id, write_file};
+use crate::common::{
+    FileHeader, FileKind, Reference, SizedReference, block_body, open_file, type_id, write_file,
+};
 use crate::error::{Context, Error, ErrorKind, Result};
 use crate::reader::Reader;
 use crate::wav::{AdpcmInfo, Codec};
@@ -14,6 +17,12 @@ use crate::writer::Writer;
 
 /// Size of one prefetch data entry.
 const ENTRY_SIZE: usize = 20;
+
+/// The number of stream blocks that retail prefetch files hold.
+pub const PREFETCH_BLOCKS: u32 = 5;
+
+/// Size of the file header written by [`StreamPrefetch::from_stream`].
+const HEADER_SIZE: u16 = 0x40;
 
 /// One piece of prefetched sample data.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -118,6 +127,82 @@ fn write_prefetch(header: &FileHeader, start: usize, entries: &[PrefetchData]) -
 }
 
 impl StreamPrefetch {
+    /// The prefetch file of `stream` as file `version`: the first `blocks` blocks of its data, or all of them if it
+    /// has fewer, with the stream's settings.
+    pub fn from_stream(stream: &Stream, version: u32, blocks: u32) -> Result<Self> {
+        let bad = |what| Error::new(ErrorKind::Invalid(what), 0);
+        let flavor = stream
+            .header
+            .flavor()
+            .ok_or_else(|| bad("unknown stream family"))?;
+        let info = stream.info;
+        let channels = usize::from(info.channel_count);
+        let count = blocks.min(info.block_count) as usize;
+        let size = match count {
+            0 => 0,
+            n if n == info.block_count as usize => {
+                (n - 1) * info.block_size as usize * channels
+                    + info.last_block_padded_size as usize * channels
+            }
+            n => n * info.block_size as usize * channels,
+        };
+        let start = info.sample_offset as usize;
+        let data = stream
+            .data
+            .get(start..start + size)
+            .ok_or_else(|| bad("stream data is shorter than its blocks"))?
+            .to_vec();
+        let mut kinds = alloc::vec![type_id::STREAM_INFO_BLOCK];
+        if stream.regions.is_some() {
+            kinds.push(type_id::STREAM_REGION_BLOCK);
+        }
+        kinds.push(type_id::STREAM_PREFETCH_DATA_BLOCK);
+        let header = FileHeader {
+            magic: FileKind::StreamPrefetch.magic(flavor),
+            endian: stream.header.endian,
+            header_size: HEADER_SIZE,
+            version,
+            file_size: 0,
+            reserved: 0,
+            padding: alloc::vec![0; usize::from(HEADER_SIZE) - 0x14 - kinds.len() * 12],
+            blocks: kinds
+                .into_iter()
+                .map(|k| SizedReference::new(k, 0, 0))
+                .collect(),
+        };
+        let mut file = StreamPrefetch {
+            header,
+            info,
+            tracks: stream.tracks.clone(),
+            channels: stream.channels.clone(),
+            regions: stream.regions.clone(),
+            prefetch: alloc::vec![PrefetchData {
+                start_frame: 0,
+                reserved: 0,
+                data,
+            }],
+        };
+        // The sample reference points at the prefetched data, from the start of the file.
+        let (head, _) = write_head(
+            &file.header,
+            &file.info,
+            file.tracks.as_deref(),
+            &file.channels,
+            &[],
+        )?;
+        let regions = file
+            .regions
+            .as_ref()
+            .map(|r| write_regions(&file.header, &file.info, r))
+            .transpose()?;
+        let pdat = usize::from(HEADER_SIZE)
+            + head.as_slice().len()
+            + regions.as_ref().map_or(0, |r| r.as_slice().len());
+        file.info.sample_offset =
+            to_u32((pdat + 12 + ENTRY_SIZE).next_multiple_of(flavor.file_align()))?;
+        Ok(file)
+    }
+
     /// Parses a stream prefetch file; only files in the standard layout are accepted.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let (header, blocks) = open_file(bytes, b"STP", *b"FSTP")?;
@@ -276,6 +361,67 @@ mod tests {
             let offset = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().unwrap()) as usize;
             assert_eq!((pdat + 12 + offset) % 0x40, 0);
             assert_eq!(back.codec(), Some(Codec::DspAdpcm));
+        }
+    }
+
+    /// A stream with the settings of [`sample`] and two blocks of data.
+    fn stream(regions: bool) -> Stream {
+        let p = sample(regions);
+        let mut blocks = vec![SizedReference::new(type_id::STREAM_INFO_BLOCK, 0, 0)];
+        if regions {
+            blocks.push(SizedReference::new(type_id::STREAM_SEEK_BLOCK, 0, 0));
+            blocks.push(SizedReference::new(type_id::STREAM_REGION_BLOCK, 0, 0));
+        }
+        blocks.push(SizedReference::new(type_id::STREAM_DATA_BLOCK, 0, 0));
+        let mut info = p.info;
+        info.sample_offset = 0x18;
+        Stream {
+            header: FileHeader {
+                magic: *b"FSTM",
+                version: 0x0006_0100,
+                header_size: 0x60,
+                padding: vec![0; 0x60 - 0x14 - 12 * blocks.len()],
+                blocks,
+                ..p.header
+            },
+            info,
+            tracks: None,
+            channels: p.channels,
+            seek: match regions {
+                true => vec![super::super::SeekEntry::default(); 2],
+                false => Vec::new(),
+            },
+            regions: p.regions,
+            data: (0..0x18 + 0x2000 + 0x100).map(|i| (i / 3) as u8).collect(),
+        }
+    }
+
+    #[test]
+    fn from_stream_takes_the_first_blocks() {
+        for regions in [false, true] {
+            let s = Stream::from_bytes(&stream(regions).to_bytes().unwrap()).unwrap();
+            for (blocks, len) in [(5, 0x2100), (2, 0x2100), (1, 0x2000), (0, 0)] {
+                let p = StreamPrefetch::from_stream(&s, 0x0005_0100, blocks).unwrap();
+                let bytes = p.to_bytes().unwrap();
+                let back = StreamPrefetch::from_bytes(&bytes).unwrap();
+                assert_eq!(back.info, p.info);
+                assert_eq!(back.prefetch, p.prefetch);
+                assert_eq!(&bytes[..4], b"FSTP");
+                let data = &p.prefetch[0].data;
+                assert_eq!(data.len(), len);
+                assert_eq!(data[..], s.data[0x18..0x18 + len]);
+                let at = p.info.sample_offset as usize;
+                assert_eq!(at % 0x40, 0);
+                assert_eq!(bytes[at..at + len], data[..]);
+                assert_eq!(
+                    StreamInfo {
+                        sample_offset: 0x18,
+                        ..p.info
+                    },
+                    s.info
+                );
+                assert_eq!(p.regions, s.regions);
+            }
         }
     }
 
