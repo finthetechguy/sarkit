@@ -9,7 +9,7 @@ use sarkit_format::grp::Dependency;
 use sarkit_format::sar::info::{SoundDetail, SoundInfo, option_bit};
 use sarkit_format::sar::{ArchiveFile, ArchiveItems, GroupFile, Named};
 use sarkit_format::seq::event::{Command, decode};
-use sarkit_format::stm::{StreamSpec, Track};
+use sarkit_format::stm::{PREFETCH_BLOCKS, StreamInfo, StreamPrefetch, StreamSpec, Track};
 use sarkit_format::wav::{Codec, WaveSpec};
 use sarkit_format::{
     Bank, FileKind, Flavor, Sequence, SoundArchive, Stream, Wave, WaveArchive, WaveSoundSet,
@@ -810,15 +810,47 @@ fn replace_stream(
         Flavor::Ctr => None,
         _ => items.sounds[i]
             .item
-            .stream_prefetch_file(items.flavor.endian()),
+            .stream_prefetch_file(items.flavor.endian())
+            .filter(|&f| file_data(items, f).is_some_and(|d| d.get(1..4) == Some(b"STP"))),
     };
     if let Some(f) = prefetch {
-        warnings.push(format!(
-            "stream `{name}` has prefetch data (file {f}), which still holds the start of the old stream"
-        ));
+        if let Err(e) = rebuild_prefetch(items, f, &bytes) {
+            warnings.push(format!(
+                "stream `{name}`: prefetch data (file {f}) still holds the start of the old stream: {e}"
+            ));
+        }
     }
     set_stream_detail(&mut items.sounds[i].item, channels, items.flavor);
     Ok((path, bytes))
+}
+
+/// Makes prefetch file `file` again from the new stream `stream`, with the version and block count of the old one.
+fn rebuild_prefetch(items: &mut ArchiveItems, file: u32, stream: &[u8]) -> Result<(), String> {
+    let old = file_data(items, file).ok_or("the file has no data")?;
+    let old = StreamPrefetch::from_bytes(old).map_err(|e| e.to_string())?;
+    let stream = Stream::from_bytes(stream).map_err(|e| e.to_string())?;
+    let shape = |i: &StreamInfo| {
+        (
+            i.region.is_some(),
+            i.original_loop.is_some(),
+            i.extra.is_some(),
+        )
+    };
+    if shape(&old.info) != shape(&stream.info) {
+        return Err("the new stream's version has other settings".into());
+    }
+    let block = old.info.block_size as usize * usize::from(old.info.channel_count);
+    let held = old.prefetch.iter().map(|p| p.data.len()).sum::<usize>();
+    let mut blocks = u32::try_from(held.div_ceil(block.max(1))).unwrap_or(u32::MAX);
+    // A prefetch file that held a whole short stream says nothing about how many blocks to keep.
+    if blocks >= old.info.block_count {
+        blocks = blocks.max(PREFETCH_BLOCKS);
+    }
+    let new = StreamPrefetch::from_stream(&stream, old.header.version, blocks)
+        .and_then(|p| p.to_bytes())
+        .map_err(|e| e.to_string())?;
+    set_file_data(items, file, new);
+    Ok(())
 }
 
 /// The wave archives of bank `b`: the ones its info lists, or else the ones its waves point at.

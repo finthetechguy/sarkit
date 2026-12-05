@@ -13,7 +13,7 @@ mod build;
 mod prefetch;
 
 pub use build::{BLOCK_BYTES, StreamSpec, VERSION, VERSION_ORIGINAL_LOOP, block_samples};
-pub use prefetch::{PrefetchData, StreamPrefetch};
+pub use prefetch::{PREFETCH_BLOCKS, PrefetchData, StreamPrefetch};
 
 /// Reference type of the stream info.
 const STREAM_INFO: u16 = 0x4100;

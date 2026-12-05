@@ -448,6 +448,107 @@ fn corpus_f_wave_sound_gets_an_f_wave() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `path` under `dir`, matching each part of the path without regard to case.
+fn find_any_case(dir: &Path, path: &str) -> Option<PathBuf> {
+    let mut at = dir.to_path_buf();
+    for part in path.split('/') {
+        at = fs::read_dir(&at)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(part)))?;
+    }
+    Some(at)
+}
+
+/// Retail prefetch files are the start of their stream, and replacing a stream makes its prefetch file again.
+#[test]
+fn corpus_prefetch_follows_the_stream() {
+    use sarkit_format::Stream;
+    use sarkit_format::sar::info::FileLocation;
+    use sarkit_format::stm::{PREFETCH_BLOCKS, StreamPrefetch};
+    let Some(root) = sarkit_testkit::corpus_dir() else {
+        return;
+    };
+    let dir = scratch("prefetch");
+    let wav = dir.join("tone.wav");
+    fs::write(&wav, tone(48000, 0.5)).unwrap();
+    let (mut checked, mut patched_count) = (0, 0);
+    for path in sarkit_testkit::f_archives(&root) {
+        let archive = sarkit_build::groups::open(&path, &[]).unwrap();
+        let endian = archive.header().endian;
+        let mut first = None;
+        for (i, s) in archive.info().sounds.iter().enumerate() {
+            let Some(pf) = s.stream_prefetch_file(endian) else {
+                continue;
+            };
+            let Some(FileLocation::External(raw)) = archive.file(s.file_id).map(|f| &f.location)
+            else {
+                continue;
+            };
+            let rel: String = raw
+                .iter()
+                .take_while(|&&b| b != 0)
+                .map(|&b| b as char)
+                .collect();
+            let Some(file) = find_any_case(path.parent().unwrap(), &rel) else {
+                continue;
+            };
+            let stream = Stream::from_bytes(&fs::read(&file).unwrap()).unwrap();
+            // Some Wii U archives store other values in this field.
+            let Ok(stored) = archive.stored_file(pf) else {
+                continue;
+            };
+            let old = StreamPrefetch::from_bytes(stored).unwrap();
+            let rebuilt = StreamPrefetch::from_stream(&stream, old.header.version, PREFETCH_BLOCKS)
+                .unwrap()
+                .to_bytes()
+                .unwrap();
+            assert!(rebuilt == stored, "{}: sound {i}", path.display());
+            checked += 1;
+            first.get_or_insert((i, pf, rel, file, old.header.version));
+        }
+        let Some((i, pf, rel, file, version)) = first else {
+            continue;
+        };
+        let ext = dir.join("ext");
+        fs::create_dir_all(ext.join(&rel).parent().unwrap()).unwrap();
+        fs::copy(&file, ext.join(&rel)).unwrap();
+        let name = archive.string(archive.info().sounds[i].options.string_id().unwrap());
+        let mut options = PatchOptions::default();
+        options.replace = vec![(name.unwrap().to_string(), wav.clone())];
+        options.external_root = Some(ext);
+        let patched = patch_archive(&archive, &options, &Cache::none()).unwrap();
+        assert!(
+            !patched.warnings.iter().any(|w| w.contains("prefetch")),
+            "{:?}",
+            patched.warnings
+        );
+        let mut back = SoundArchive::from_bytes(&patched.archive).unwrap();
+        for (&g, group) in archive.added_groups() {
+            let file = sarkit_build::groups::file_name(&archive, g);
+            let group = match patched.groups.iter().find(|(n, _)| *n == file) {
+                Some((_, b)) => b.clone(),
+                None => group.to_bytes().unwrap(),
+            };
+            back.add_group(g, &group).unwrap();
+        }
+        let stream = Stream::from_bytes(&patched.streams[0].1).unwrap();
+        let expected = StreamPrefetch::from_stream(&stream, version, PREFETCH_BLOCKS)
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        assert!(
+            back.stored_file(pf).unwrap() == expected,
+            "{}",
+            path.display()
+        );
+        patched_count += 1;
+    }
+    eprintln!("{checked} prefetch files rebuilt, {patched_count} archives patched");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// The example `patch.toml`.
 fn example_patch_file() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/examples/patch.toml");
