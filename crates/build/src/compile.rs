@@ -813,11 +813,6 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
                         .map_or(0, |l| l.offset),
                 };
                 seq_start.push((i as u32, start));
-                let mut user = q.user_param;
-                if let Some(tracks) = &q.tracks {
-                    let mask: u32 = tracks.iter().map(|&t| 0x8000u32 >> t).fold(0, |a, b| a | b);
-                    user = mask << 16 | (user & 0xffff);
-                }
                 let mut options = OptionParams::default();
                 options.set(option_bit::SEQ_START_OFFSET, start);
                 options.set(
@@ -839,7 +834,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
                             q.player_priority,
                             q.actor_player,
                             q.front_bypass,
-                            user,
+                            q.user_param,
                         ),
                         sound_3d: sound_3d(&q.sound_3d),
                         detail: SoundDetail::Sequence(SequenceSoundInfo {

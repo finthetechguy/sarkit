@@ -18,7 +18,7 @@ use crate::platform::PlatformProfile;
 use crate::quality::Quality;
 use crate::render::RenderError;
 use crate::resample::Interpolation;
-use crate::seq::{DEFAULT_SEED, Sequencer, Stats, TrackMute, note_mask_from_track_mask};
+use crate::seq::{DEFAULT_SEED, Sequencer, Stats, TrackMute};
 use crate::source::{FileSource, LoadError, external_path, load_file};
 use crate::stream::{FileStream, MemoryStream, StreamError, StreamSource, StreamVoice};
 use crate::wave::WavePlayer;
@@ -126,7 +126,7 @@ pub enum SoundState {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct PlayOptions {
-    /// Tracks allowed to play, where bit `n` is track `n`, or `None` for the sound's own track mask.
+    /// Tracks allowed to play, where bit `n` is track `n`, or `None` for every track.
     pub note_mask: Option<u32>,
     /// Fade-in length in milliseconds.
     pub fade_in_ms: u32,
@@ -506,9 +506,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
             .ok_or(RenderError::NotSequence(index))?;
         let start = info.start_offset();
         let priority = (info.channel_priority(), info.release_priority_fix());
-        let mask = options
-            .note_mask
-            .unwrap_or_else(|| note_mask_from_track_mask(sound.track_mask()));
+        let mask = options.note_mask.unwrap_or(u32::MAX);
         let files = self
             .files
             .0

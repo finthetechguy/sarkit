@@ -26,8 +26,8 @@ pub enum SoundKind {
     Wave,
 }
 
-/// Option bit of a sound that holds the user parameter whose high 16 bits are the track mask.
-const TRACK_MASK_BIT: u32 = 31;
+/// Option bit of a sound that holds user parameter 0.
+const USER_PARAM_BIT: u32 = 31;
 
 /// Size of the stream settings header that holds the prefetch file ID at 0x20.
 const STREAM_SETTINGS_WITH_PREFETCH: u32 = 0x24;
@@ -42,11 +42,9 @@ impl SoundInfo {
         }
     }
 
-    /// Track mask: bit `15 - n` set means track `n` plays, and 0 means every track plays.
-    pub fn track_mask(&self) -> u16 {
-        self.options
-            .get(TRACK_MASK_BIT)
-            .map_or(0, |v| (v >> 16) as u16)
+    /// User parameter 0, a value for the game that the runtime does not use itself; 0 when unset.
+    pub fn user_param(&self) -> u32 {
+        self.options.get(USER_PARAM_BIT).unwrap_or(0)
     }
 
     /// The track mask in a stream sound's settings, read in `endian`, the byte order of its archive: bit `n` set
@@ -73,12 +71,6 @@ impl SoundInfo {
             .u32()
             .ok()
             .filter(|&id| id != u32::MAX)
-    }
-
-    /// True if track `n` (0 to 15) plays under the track mask.
-    pub fn plays_track(&self, n: u8) -> bool {
-        let mask = self.track_mask();
-        n < 16 && (mask == 0 || mask & (0x8000 >> n) != 0)
     }
 }
 
@@ -462,18 +454,13 @@ mod tests {
     }
 
     #[test]
-    fn track_mask() {
+    fn user_param() {
         let mut o = OptionParams::default();
         o.set(31, 0xfe00_0000);
-        let s = sound(o);
-        assert_eq!(s.track_mask(), 0xfe00);
-        assert!((0..7).all(|n| s.plays_track(n)));
-        assert!((7..16).all(|n| !s.plays_track(n)));
-        assert!(!s.plays_track(16));
-        let all = sound(OptionParams::default());
-        assert_eq!(all.track_mask(), 0);
-        assert!((0..16).all(|n| all.plays_track(n)));
-        assert_eq!(all.kind(), SoundKind::Wave);
+        assert_eq!(sound(o).user_param(), 0xfe00_0000);
+        let unset = sound(OptionParams::default());
+        assert_eq!(unset.user_param(), 0);
+        assert_eq!(unset.kind(), SoundKind::Wave);
     }
 
     #[test]

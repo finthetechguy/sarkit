@@ -40,7 +40,7 @@ struct Cli {
 enum Cmd {
     /// Show a summary of an archive with the size of each table.
     Info(Target),
-    /// List every sound with its kind, file, start offset, track mask and banks.
+    /// List every sound with its kind, file, start offset, user parameter and banks.
     List(Target),
     /// Show which banks, wave archives and files each sound uses.
     Tree {

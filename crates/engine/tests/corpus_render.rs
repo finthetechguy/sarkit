@@ -3,6 +3,7 @@
 //! The hashes came from the reference renders. They were re-pinned where the reference's platform `powf` is off by one bit, again for the console's square-root pan curve, and again for the
 //! console's 0.1 dB volume table, which the envelope and volume LFO read where the reference takes `pow` exactly.
 
+use sarkit_engine::seq::note_mask_from_track_mask;
 use sarkit_engine::{Engine, EngineConfig, MasterMode, RenderOptions, render_sound};
 use sarkit_format::SoundArchive;
 use sarkit_testkit::require_corpus;
@@ -20,7 +21,7 @@ fn hash(samples: &[f32]) -> u64 {
 fn master_modes_match_reference() {
     let dir = require_corpus!();
     let ar = SoundArchive::from_bytes(&std::fs::read(dir.join("mset.bcsar")).unwrap()).unwrap();
-    let (index, _) = ar.sound_by_name("BGM_CTR_MSET").unwrap();
+    let (index, info) = ar.sound_by_name("BGM_CTR_MSET").unwrap();
     let cases = [
         (MasterMode::Limit, 1.1, 0x1bd5_991c_6eb3_6623),
         (MasterMode::Limit, 8.0, 0xadcd_739f_f0d2_710a),
@@ -35,6 +36,8 @@ fn master_modes_match_reference() {
         options.seconds = 10.0;
         options.master = master;
         options.master_gain = gain;
+        // Pinned results play only the tracks set in the high half of user parameter 0.
+        options.note_mask = Some(note_mask_from_track_mask((info.user_param() >> 16) as u16));
         let r = render_sound(&ar, index, &options).unwrap();
         assert_eq!(r.frames(), 480_000);
         assert_eq!(r.stats.attempts, 149);

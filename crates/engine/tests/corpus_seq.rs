@@ -41,7 +41,8 @@ fn play(
     let mut mixer = Mixer::new(rate, 64);
     mixer.set_interpolation(mode);
     let mut player = Sequencer::new(seq.data(), seq.data_endian(), &bank);
-    player.set_note_mask(note_mask_from_track_mask(info.track_mask()));
+    // Pinned results play only the tracks set in the high half of user parameter 0.
+    player.set_note_mask(note_mask_from_track_mask((info.user_param() >> 16) as u16));
     if let Some(seed) = seed {
         player.set_seed(seed);
     }

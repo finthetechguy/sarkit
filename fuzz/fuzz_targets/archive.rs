@@ -13,7 +13,7 @@ fuzz_target!(|data: &[u8]| {
     }
     for (i, sound) in info.sounds.iter().enumerate() {
         let _ = archive.name(ItemId::new(1, i as u32));
-        let _ = sound.track_mask();
+        let _ = sound.user_param();
         if let Some(seq) = sound.sequence() {
             let _ = seq.start_offset();
             for &bank in &seq.banks {

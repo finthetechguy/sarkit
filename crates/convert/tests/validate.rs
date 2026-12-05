@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use sarkit_convert::midi::{MidiOptions, export};
 use sarkit_convert::sf2::{Sf2Meta, write};
 use sarkit_engine::bank::{BankSelection, ResolvedBank, sequence_banks};
-use sarkit_engine::seq::note_mask_from_track_mask;
 use sarkit_format::SoundArchive;
 use sarkit_format::seq::Sequence;
 use sarkit_testkit::{reference_exports, require_corpus, sf2, smf};
@@ -26,7 +25,6 @@ fn export_pair(
     let bank = ResolvedBank::resolve(ar, &ids).unwrap();
     let seq = Sequence::from_bytes(ar.file_data(info.file_id).unwrap()).unwrap();
     let mut options = MidiOptions::default();
-    options.note_mask = note_mask_from_track_mask(info.track_mask());
     options.name = sound.to_string();
     tweak(&mut options);
     let midi = export(

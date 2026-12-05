@@ -52,21 +52,17 @@ fn every_archive_writes_back_unchanged() {
 }
 
 #[test]
-fn mset_track_masks_and_start() {
+fn mset_user_params_and_start() {
     let dir = require_corpus!();
     let mset = open(&dir, "mset.bcsar");
 
     let (_, main) = mset.sound_by_name("BGM_CTR_MSET").unwrap();
     assert_eq!(main.kind(), SoundKind::Sequence);
     assert_eq!(main.sequence().unwrap().start_offset(), 0x3);
-    assert_eq!(main.track_mask(), 0xfe00);
-    let tracks: Vec<u8> = (0..16).filter(|&n| main.plays_track(n)).collect();
-    assert_eq!(tracks, (0..=6).collect::<Vec<_>>());
+    assert_eq!(main.user_param() >> 16, 0xfe00);
 
     let (_, net) = mset.sound_by_name("BGM_CTR_MSET_NET").unwrap();
-    assert_eq!(net.track_mask(), 0x01ff);
-    let tracks: Vec<u8> = (0..16).filter(|&n| net.plays_track(n)).collect();
-    assert_eq!(tracks, (7..=15).collect::<Vec<_>>());
+    assert_eq!(net.user_param() >> 16, 0x01ff);
 
     let bank = main.sequence().unwrap().banks[0];
     let bank_file = mset.bank(bank).unwrap().file_id;

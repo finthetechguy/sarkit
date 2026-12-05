@@ -393,7 +393,6 @@ impl Reader {
             label: item.text("StartPosition").filter(|s| !s.is_empty()).map(str::to_string),
             start_offset: None,
             banks: banks,
-            tracks: None,
             alloc_tracks: None,
             channel_priority: item.number("ChannelPriority", 64)?,
             release_priority_fixed: item.flag("ReleasePriorityFixed", false)?,

@@ -199,9 +199,6 @@ fn value_ranges() {
     p.sequences[0].start_offset = Some(4);
     expect(&p, "has both `label` and `start_offset`");
     let mut p = example();
-    p.sequences[2].tracks = Some(vec![0, 16]);
-    expect(&p, "a track of `SEQ_TITLE_INTRO` is 16, but the most is 15");
-    let mut p = example();
     p.streams[0].player_priority = 128;
     expect(&p, "`player_priority` of `STRM_TITLE` is 128");
     let mut p = example();

@@ -76,7 +76,6 @@ name = "SEQ_TITLE_INTRO"
 player = "PLAYER_BGM"
 source = "midi/intro.mid"
 banks = ["BANK_BGM"]
-tracks = [0, 1, 2, 3]
 volume = 80
 
 [[banks]]
