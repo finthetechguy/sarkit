@@ -9,9 +9,9 @@ use sarkit_convert::xml::{self, Node};
 
 use crate::compile::{BuildError, err};
 use crate::manifest::{
-    ArchiveSettings, Bank, BiquadType, DecayCurve, Encoding, Filters, Group, GroupOutput, Limits,
-    PanCurve, PanMode, Platform, Player, Project, Sends, SequenceSet, SequenceSound, Sound3d,
-    StreamSound, StreamTrack, WaveArchive, WaveSound, WaveSoundSet,
+    ArchiveSettings, Bank, BiquadType, DecayCurve, Encoding, Filters, Group, GroupItem,
+    GroupOutput, Limits, PanCurve, PanMode, Platform, Player, Project, Sends, SequenceSet,
+    SequenceSound, Sound3d, StreamSound, StreamTrack, WaveArchive, WaveSound, WaveSoundSet,
 };
 
 /// The archive and stream file version that SoundMaker 2.0 writes.
@@ -484,13 +484,14 @@ impl Reader {
                     item.name
                 )),
             }
-            items.push(target.to_string());
+            items.push(GroupItem::new(target));
         }
         self.project.groups.push(Group {
             name: item.name.clone(),
             id: None,
             output,
             items,
+            without: Vec::new(),
         });
         Ok(())
     }

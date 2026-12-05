@@ -10,16 +10,17 @@ use sarkit_convert::mml::listing;
 use sarkit_convert::plan::ExportPlan;
 use sarkit_convert::sf2::{self, Sf2Meta};
 use sarkit_engine::bank::{BankSelection, ResolvedBank, sequence_banks};
-use sarkit_format::common::{ItemId, type_id};
+use sarkit_format::common::{ItemId, item_type, type_id};
+use sarkit_format::grp::Dependency;
 use sarkit_format::sar::info::{SoundDetail, SoundInfo, option_bit};
-use sarkit_format::sar::{ArchiveFile, ArchiveItems};
+use sarkit_format::sar::{ArchiveFile, ArchiveItems, GroupSpec};
 use sarkit_format::wav::Codec;
 use sarkit_format::{Bank, Flavor, Sequence, SoundArchive, Stream, WaveArchive, WaveSoundSet, wsd};
 use toml::{Table, Value};
 
 use crate::compile::BuildError;
 use crate::decode::{decode_stream, decode_wave};
-use crate::manifest::{Platform, Project};
+use crate::manifest::{LoadFlags, Platform, Project};
 
 /// Name of the layout file in an unpacked 3DS project.
 pub const LAYOUT: &str = "layout.bcsar";
@@ -465,10 +466,11 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
         }
     }
 
-    // Sound sets.
+    // Sound sets, and the wave archive of each wave sound set, by set index.
     let mut wave_sets = Vec::new();
     let mut seq_sets = Vec::new();
-    for (g, name) in items.sound_groups.iter().zip(&n.sets) {
+    let mut set_warc: BTreeMap<usize, u32> = BTreeMap::new();
+    for (si, (g, name)) in items.sound_groups.iter().zip(&n.sets).enumerate() {
         let mut t = Table::new();
         t.insert("name".into(), name.as_str().into());
         if g.item.detail_type == type_id::WAVE_SOUND_GROUP_INFO {
@@ -480,6 +482,7 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
                         if let Some(w) = set.waves.first() {
                             if let Some((wn, _)) = n.warcs.get(w.archive.index() as usize) {
                                 t.insert("wave_archive".into(), wn.as_str().into());
+                                set_warc.insert(si, w.archive.index());
                             }
                         }
                     }
@@ -496,6 +499,14 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
                 .and_then(|w| n.warcs.get(w.index() as usize));
             if let Some((wn, _)) = listed {
                 t.insert("wave_archive".into(), wn.as_str().into());
+                if let Some(w) = g
+                    .item
+                    .wave_sound_group
+                    .as_ref()
+                    .and_then(|w| w.wave_archives.as_ref()?.first())
+                {
+                    set_warc.insert(si, w.index());
+                }
             } else if t.contains_key("wave_archive") {
                 t.insert("list_wave_archives".into(), false.into());
             }
@@ -505,9 +516,10 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
         }
     }
 
-    // Banks.
+    // Banks, and the wave archives of each bank, by bank index.
     let mut banks = Vec::new();
-    for (b, name) in items.banks.iter().zip(&n.banks) {
+    let mut bank_warcs: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+    for (bi, (b, name)) in items.banks.iter().zip(&n.banks).enumerate() {
         let mut t = Table::new();
         t.insert("name".into(), name.as_str().into());
         let p = PathBuf::from(format!("banks/{}.toml", file_name(name)));
@@ -531,6 +543,13 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
                 }
             }
         }
+        bank_warcs.insert(
+            bi,
+            ids.iter()
+                .filter(|w| (w.index() as usize) < n.warcs.len())
+                .map(|w| w.index())
+                .collect(),
+        );
         let warcs: Vec<Value> = ids
             .iter()
             .filter_map(|w| n.warcs.get(w.index() as usize))
@@ -591,11 +610,21 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
     }
 
     // Groups, listing the items whose files they hold.
+    let expand = Expand {
+        items: &items,
+        set_warc: &set_warc,
+        bank_warcs: &bank_warcs,
+        names: &n,
+        owner: &owner,
+        // SoundMaker sorts a group's table by item ID from archive version 2.2.0; before that it is in item order.
+        table_order: items.flavor != Flavor::Ctr && (items.version >> 8) & 0xffff < 0x0202,
+    };
     let mut groups = Vec::new();
     for (gi, (g, name)) in (0u32..).zip(items.groups.iter().zip(&n.groups)) {
         let mut t = Table::new();
         t.insert("name".into(), name.as_str().into());
-        let mut list: Vec<String> = Vec::new();
+        let mut list: Vec<Value> = Vec::new();
+        let mut without: Vec<String> = Vec::new();
         let mut embedded = true;
         let spec = match items.files.get(g.item.fields[0] as usize) {
             Some(ArchiveFile::Group(spec)) => Some(spec),
@@ -603,21 +632,46 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
         };
         if let Some(spec) = spec {
             embedded = spec.files.iter().all(|f| f.embedded);
-            for f in &spec.files {
-                if let Some(o) = owner.get(&f.file_id) {
-                    if !list.contains(o) {
-                        list.push(o.clone());
+            match spec.dependencies.as_deref() {
+                Some(deps) if !deps.is_empty() => {
+                    (list, without) = group_items(spec, deps, &expand, name, &mut warnings);
+                }
+                _ => {
+                    let mut names: Vec<&String> = Vec::new();
+                    for f in &spec.files {
+                        if let Some(o) = owner.get(&f.file_id) {
+                            if !names.contains(&o) {
+                                names.push(o);
+                            }
+                        }
                     }
+                    let in_group: BTreeSet<u32> = spec.files.iter().map(|f| f.file_id).collect();
+                    let full: Vec<u32> = names
+                        .iter()
+                        .filter_map(|o| item_id(&n, o))
+                        .filter_map(|item| {
+                            expand.files(&Dependency {
+                                item,
+                                load_flags: LoadFlags::ALL.0,
+                            })
+                        })
+                        .flatten()
+                        .collect();
+                    without = left_out(&expand, &in_group, &full, name, &mut warnings);
+                    list = names.into_iter().map(|o| o.as_str().into()).collect();
                 }
             }
         }
         if !embedded {
             t.insert("output".into(), "link".into());
         }
-        t.insert(
-            "items".into(),
-            Value::Array(list.into_iter().map(Value::String).collect()),
-        );
+        t.insert("items".into(), Value::Array(list));
+        if !without.is_empty() {
+            t.insert(
+                "without".into(),
+                Value::Array(without.into_iter().map(Value::String).collect()),
+            );
+        }
         groups.push(Value::Table(t));
     }
 
@@ -767,6 +821,333 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
 }
 
 /// The settings a wave sound keeps in its set file.
+/// The files each item of a group's table loads, as `build` works them out from the manifest.
+struct Expand<'a> {
+    items: &'a ArchiveItems,
+    /// The wave archive of each wave sound set, by set index.
+    set_warc: &'a BTreeMap<usize, u32>,
+    /// The wave archives of each bank, by bank index.
+    bank_warcs: &'a BTreeMap<usize, Vec<u32>>,
+    names: &'a Names,
+    /// The item that owns each file, by file ID.
+    owner: &'a BTreeMap<u32, String>,
+    /// True if group tables are in item order rather than sorted.
+    table_order: bool,
+}
+
+/// An item of a group, as `unpack` finds it.
+struct FoundItem {
+    name: String,
+    load: LoadFlags,
+    /// True if the group's table lists it.
+    listed: bool,
+    /// The group's files it loads, in order.
+    files: Vec<u32>,
+    /// Every file a build gives it.
+    full: Vec<u32>,
+}
+
+impl Expand<'_> {
+    fn warc_file(&self, w: u32) -> Option<u32> {
+        self.items
+            .wave_archives
+            .get(w as usize)
+            .map(|w| w.item.fields[0])
+    }
+
+    fn bank(&self, b: usize, load: LoadFlags, out: &mut Vec<u32>) {
+        let Some(bank) = self.items.banks.get(b) else {
+            return;
+        };
+        if load.has(LoadFlags::BANK) {
+            out.push(bank.item.file_id);
+        }
+        if load.has(LoadFlags::WAVE_ARCHIVE) {
+            for &w in self.bank_warcs.get(&b).into_iter().flatten() {
+                out.extend(self.warc_file(w));
+            }
+        }
+    }
+
+    fn wave_set_of(&self, sound: u32) -> Option<usize> {
+        self.items.sound_groups.iter().position(|g| {
+            g.item.detail_type == type_id::WAVE_SOUND_GROUP_INFO
+                && !g.item.start_id.is_none()
+                && g.item.start_id.index() <= sound
+                && sound <= g.item.end_id.index()
+        })
+    }
+
+    fn sound(&self, i: u32, load: LoadFlags, out: &mut Vec<u32>) {
+        let Some(s) = self.items.sounds.get(i as usize) else {
+            return;
+        };
+        let file = s.item.file_id;
+        match &s.item.detail {
+            SoundDetail::Sequence(q) => {
+                if load.has(LoadFlags::SEQUENCE) {
+                    out.push(file);
+                }
+                for b in q.banks.iter().filter(|b| !b.is_none()) {
+                    self.bank(b.index() as usize, load, out);
+                }
+            }
+            SoundDetail::Wave(_) => {
+                if load.has(LoadFlags::WAVE_SOUND_SET) {
+                    out.push(file);
+                }
+                if load.has(LoadFlags::WAVE_ARCHIVE) {
+                    let warc = self.wave_set_of(i).and_then(|k| self.set_warc.get(&k));
+                    out.extend(warc.and_then(|&w| self.warc_file(w)));
+                }
+            }
+            SoundDetail::Stream(_) => {
+                out.push(file);
+                out.extend(s.item.stream_prefetch_file(self.items.flavor.endian()));
+            }
+        }
+    }
+
+    fn set(&self, k: usize, load: LoadFlags, out: &mut Vec<u32>) {
+        let Some(g) = self.items.sound_groups.get(k) else {
+            return;
+        };
+        let g = &g.item;
+        if g.detail_type == type_id::WAVE_SOUND_GROUP_INFO {
+            if load.has(LoadFlags::WAVE_SOUND_SET) {
+                out.extend(g.file_ids.iter().flatten().take(1));
+            }
+            if load.has(LoadFlags::WAVE_ARCHIVE) {
+                out.extend(self.set_warc.get(&k).and_then(|&w| self.warc_file(w)));
+            }
+        }
+        if !g.start_id.is_none() && !g.end_id.is_none() {
+            for s in g.start_id.index()..=g.end_id.index() {
+                self.sound(s, load, out);
+            }
+        }
+    }
+
+    /// The files dependency `d` loads, or `None` for an item of another kind.
+    fn files(&self, d: &Dependency) -> Option<Vec<u32>> {
+        let (load, index) = (LoadFlags(d.load_flags), d.item.index());
+        let mut out = Vec::new();
+        match d.item.kind() {
+            item_type::SOUND => self.sound(index, load, &mut out),
+            item_type::SOUND_GROUP => self.set(index as usize, load, &mut out),
+            item_type::BANK => self.bank(index as usize, load, &mut out),
+            item_type::WAVE_ARCHIVE => {
+                if load.has(LoadFlags::WAVE_ARCHIVE) {
+                    out.extend(self.warc_file(index));
+                }
+            }
+            _ => return None,
+        }
+        Some(out)
+    }
+}
+
+/// The items of a Wii U or Switch group, from its table of items with their load flags. When group tables are in item
+/// order, as in 2.0.0 Wii U archives, that order is kept; otherwise the table is sorted, and the items go in the order
+/// that gives the group's file order. A file that no item loads is listed by its owner with `listed = false`, and the
+/// owners of files a build would add that the group does not hold are returned to go in `without`.
+fn group_items(
+    spec: &GroupSpec,
+    deps: &[Dependency],
+    cx: &Expand<'_>,
+    group: &str,
+    warnings: &mut Vec<String>,
+) -> (Vec<Value>, Vec<String>) {
+    let n = cx.names;
+    let in_group: BTreeSet<u32> = spec.files.iter().map(|f| f.file_id).collect();
+    let mut found: Vec<FoundItem> = Vec::new();
+    let mut covered: BTreeSet<u32> = BTreeSet::new();
+    for (k, d) in deps.iter().enumerate() {
+        if deps[..k].contains(d) {
+            continue;
+        }
+        let index = d.item.index() as usize;
+        let name = match d.item.kind() {
+            item_type::SOUND => n.sounds.get(index),
+            item_type::SOUND_GROUP => n.sets.get(index),
+            item_type::BANK => n.banks.get(index),
+            item_type::WAVE_ARCHIVE => n.warcs.get(index).map(|w| &w.0),
+            _ => None,
+        };
+        let (Some(name), Some(full)) = (name, cx.files(d)) else {
+            warnings.push(format!(
+                "group `{group}`: item {:#010x} of its table cannot be listed",
+                d.item.0
+            ));
+            continue;
+        };
+        if found.iter().any(|o| o.name == *name) {
+            warnings.push(format!(
+                "group `{group}`: `{name}` is in its table more than once, with other load flags; the first is kept"
+            ));
+            continue;
+        }
+        let files: Vec<u32> = full
+            .iter()
+            .copied()
+            .filter(|f| in_group.contains(f))
+            .collect();
+        covered.extend(&files);
+        found.push(FoundItem {
+            name: name.clone(),
+            load: LoadFlags(d.load_flags),
+            listed: true,
+            files,
+            full,
+        });
+    }
+    for f in &spec.files {
+        if covered.contains(&f.file_id) {
+            continue;
+        }
+        match cx.owner.get(&f.file_id) {
+            Some(o) if !found.iter().any(|x| x.name == *o) => {
+                let full = item_id(n, o)
+                    .and_then(|item| {
+                        cx.files(&Dependency {
+                            item,
+                            load_flags: LoadFlags::ALL.0,
+                        })
+                    })
+                    .unwrap_or_else(|| vec![f.file_id]);
+                found.push(FoundItem {
+                    name: o.clone(),
+                    load: LoadFlags::ALL,
+                    listed: false,
+                    files: vec![f.file_id],
+                    full,
+                });
+            }
+            Some(_) => {}
+            None => warnings.push(format!(
+                "group `{group}`: file {} belongs to no item, so a build leaves it out",
+                f.file_id
+            )),
+        }
+    }
+    let pos = |f: &u32| spec.files.iter().position(|g| g.file_id == *f);
+    let mut listed: BTreeSet<u32> = BTreeSet::new();
+    let key: Vec<(usize, usize)> = if cx.table_order {
+        // The table is in item order already: keep it, and put each file that no item in it loads where it is.
+        let mut last = (0, 0);
+        found
+            .iter()
+            .map(|x| {
+                if !x.listed {
+                    return (x.files.first().and_then(pos).unwrap_or(usize::MAX), 0);
+                }
+                let first_new = x.files.iter().find(|f| !listed.contains(f)).and_then(pos);
+                listed.extend(&x.files);
+                last = match first_new {
+                    Some(p) => (p, 0),
+                    None => (last.0, last.1 + 1),
+                };
+                last
+            })
+            .collect()
+    } else {
+        // A build lists each item's files in item order, skipping files already listed. So the items go in the order
+        // that gives the group's own file order: at each file not yet listed, the item whose next new file it is.
+        let mut key: Vec<Option<(usize, usize)>> = vec![None; found.len()];
+        for (p, f) in spec.files.iter().enumerate() {
+            let f = f.file_id;
+            if listed.contains(&f) {
+                continue;
+            }
+            let next_new = |k: usize| found[k].files.iter().find(|x| !listed.contains(x)).copied();
+            let pick = (0..found.len())
+                .find(|&k| key[k].is_none() && next_new(k) == Some(f))
+                .or_else(|| {
+                    (0..found.len()).find(|&k| key[k].is_none() && found[k].files.contains(&f))
+                });
+            if let Some(k) = pick {
+                key[k] = Some((p, 0));
+                listed.extend(&found[k].files);
+            }
+        }
+        // Items that add no new file go after the item that listed their first file.
+        key.into_iter()
+            .zip(&found)
+            .map(|(k, x)| k.unwrap_or((x.files.first().and_then(pos).unwrap_or(usize::MAX), 1)))
+            .collect()
+    };
+    let mut out: Vec<((usize, usize), FoundItem)> = key.into_iter().zip(found).collect();
+    out.sort_by_key(|o| o.0);
+    let full: Vec<u32> = out.iter().flat_map(|o| o.1.full.iter().copied()).collect();
+    let without = left_out(cx, &in_group, &full, group, warnings);
+    let items = out
+        .into_iter()
+        .map(|(_, x)| {
+            if x.load == LoadFlags::ALL && x.listed {
+                return Value::String(x.name);
+            }
+            let mut t = Table::new();
+            t.insert("name".into(), x.name.into());
+            if x.load != LoadFlags::ALL {
+                let v = match x.load.names() {
+                    Some(names) => Value::Array(names.into_iter().map(Value::from).collect()),
+                    None => int(x.load.0),
+                };
+                t.insert("load".into(), v);
+            }
+            if !x.listed {
+                t.insert("listed".into(), false.into());
+            }
+            Value::Table(t)
+        })
+        .collect();
+    (items, without)
+}
+
+/// The items whose own file a build would add to a group that does not hold it: of `full`, the files the group's
+/// items give it in a build.
+fn left_out(
+    expand: &Expand<'_>,
+    in_group: &BTreeSet<u32>,
+    full: &[u32],
+    group: &str,
+    warnings: &mut Vec<String>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for f in full {
+        let internal = !matches!(
+            expand.items.files.get(*f as usize),
+            Some(ArchiveFile::External(_))
+        );
+        if internal && !in_group.contains(f) {
+            match expand.owner.get(f) {
+                Some(o) if !out.contains(o) => out.push(o.clone()),
+                Some(_) => {}
+                None => warnings.push(format!(
+                    "group `{group}`: a build adds file {f}, which belongs to no item"
+                )),
+            }
+        }
+    }
+    out
+}
+
+/// The item ID of the sound, set, bank or wave archive named `name`.
+fn item_id(n: &Names, name: &str) -> Option<ItemId> {
+    let find = |list: &[String]| list.iter().position(|x| x == name).map(|i| i as u32);
+    if let Some(i) = find(&n.sounds) {
+        return Some(ItemId::new(item_type::SOUND, i));
+    }
+    if let Some(i) = find(&n.sets) {
+        return Some(ItemId::new(item_type::SOUND_GROUP, i));
+    }
+    if let Some(i) = find(&n.banks) {
+        return Some(ItemId::new(item_type::BANK, i));
+    }
+    let i = n.warcs.iter().position(|w| w.0 == name)?;
+    Some(ItemId::new(item_type::WAVE_ARCHIVE, i as u32))
+}
+
 fn wave_settings(t: &mut Table, ws: &wsd::WaveSound) {
     let info = &ws.info;
     if let Some(p) = info.pan().filter(|&p| p != 64) {
