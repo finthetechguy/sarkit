@@ -433,6 +433,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
         let ids = match b.wave_archives.is_empty() {
             false => b.wave_archives.iter().map(|w| named_warc_id[w]).collect(),
             true if ext(&b.source) == "bcbnk" => Vec::new(),
+            true if !needs_new_archive(base, b)? => Vec::new(),
             true => {
                 warcs.push(WarcContent::default());
                 vec![warcs.len() as u32 - 1]
@@ -858,14 +859,22 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
     }
 
     // Sound groups.
-    let mut sets: Vec<(&String, bool)> = project
+    // Each set with whether it is a wave sound set, and the wave archive its entry lists.
+    let mut sets: Vec<(&String, bool, Option<u32>)> = project
         .wave_sound_sets
         .iter()
-        .map(|s| (&s.name, true))
+        .map(|s| {
+            let listed = s
+                .wave_archive
+                .as_ref()
+                .filter(|_| s.list_wave_archives)
+                .map(|w| named_warc_id[w]);
+            (&s.name, true, listed)
+        })
         .collect();
-    sets.extend(project.sequence_sets.iter().map(|s| (&s.name, false)));
+    sets.extend(project.sequence_sets.iter().map(|s| (&s.name, false, None)));
     sets.sort_by_key(|s| set_id[s.0]);
-    for (name, wave) in sets {
+    for (name, wave, listed) in sets {
         let members = set_sounds.get(name.as_str()).cloned().unwrap_or_default();
         let (start_id, end_id, file_ids) = match (members.first(), members.last()) {
             (Some(&first), Some(&last)) => {
@@ -909,7 +918,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
                 },
                 wave_sound_group: wave.then(|| WaveSoundGroupInfo {
                     table_type: TABLE,
-                    wave_archives: Some(Vec::new()),
+                    wave_archives: Some(listed.into_iter().map(warc_item).collect()),
                     options: OptionParams::default(),
                 }),
                 tail: Vec::new(),
@@ -924,12 +933,14 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
             BankInfo {
                 file_id: (bank_base + i) as u32,
                 table_type: TABLE,
-                wave_archives: Some(
+                wave_archives: Some(if b.list_wave_archives {
                     bank_warcs[b.name.as_str()]
                         .iter()
                         .map(|&w| warc_item(w))
-                        .collect(),
-                ),
+                        .collect()
+                } else {
+                    Vec::new()
+                }),
                 options: OptionParams::default(),
                 tail: Vec::new(),
             },
@@ -1063,6 +1074,24 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
         streams: stream_files.into_iter().map(|(p, b, ..)| (p, b)).collect(),
         groups: Vec::new(),
         warnings,
+    })
+}
+
+/// True if bank `b`, which names no wave archive, has waves that need a new one.
+fn needs_new_archive(base: &Path, b: &manifest::Bank) -> Result<bool, BuildError> {
+    if matches!(ext(&b.source).as_str(), "sf2" | "cbnk" | "xml") {
+        return Ok(true);
+    }
+    let text = String::from_utf8(read(base, &b.source)?)
+        .map_err(|_| err(format!("{}: not UTF-8 text", b.source.display())))?;
+    let Ok(doc) = toml::from_str::<toml::Table>(&text) else {
+        return Ok(true);
+    };
+    Ok(match doc.get("waves") {
+        Some(toml::Value::Array(waves)) => waves
+            .iter()
+            .any(|w| w.as_table().is_none_or(|t| t.contains_key("source"))),
+        _ => false,
     })
 }
 

@@ -354,6 +354,7 @@ impl Reader {
             id: None,
             wave_archive,
             file: None,
+            list_wave_archives: true,
         });
         for n in node.items("WaveSound") {
             let item = Item::new(n, "wave sound")?;
@@ -425,6 +426,7 @@ impl Reader {
                 None | Some("(AutoShared)") => Vec::new(),
                 Some(w) => vec![w.to_string()],
             },
+            list_wave_archives: true,
             encoding: Encoding::Adpcm,
         });
         Ok(())

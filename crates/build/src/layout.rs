@@ -306,10 +306,13 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
         let i = bank_index[&b.name] as usize;
         data.insert(items.banks[i].item.file_id, bank_bytes(b, base)?);
         let old = original.banks.iter().find(|o| o.name == b.name);
-        if old.is_some_and(|o| o.wave_archives != b.wave_archives) {
+        if old.is_some_and(|o| {
+            o.wave_archives != b.wave_archives || o.list_wave_archives != b.list_wave_archives
+        }) {
             items.banks[i].item.wave_archives = Some(
                 b.wave_archives
                     .iter()
+                    .filter(|_| b.list_wave_archives)
                     .map(|w| ItemId::new(item_type::WAVE_ARCHIVE, warc_index[w]))
                     .collect(),
             );
