@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use sarkit_convert::wav::{self, WavFormat};
 use sarkit_engine::bank::BankSelection;
 use sarkit_engine::render::{self, RenderOptions};
+use sarkit_engine::seq::note_mask_from_track_mask;
 use sarkit_engine::{Allocation, Interpolation, MasterMode, PlatformProfile, Quality};
 use sarkit_format::SoundArchive;
 
@@ -112,19 +113,25 @@ pub(crate) enum Limiter {
 #[derive(Debug, clap::Args)]
 pub(crate) struct Tracks {
     /// Play only this track.
-    #[arg(long, conflicts_with = "tracks")]
+    #[arg(long, conflicts_with_all = ["tracks", "user_param_tracks"])]
     solo: Option<u8>,
     /// Play only these tracks, such as `0,1,2`.
-    #[arg(long, value_delimiter = ',')]
+    #[arg(long, value_delimiter = ',', conflicts_with = "user_param_tracks")]
     tracks: Option<Vec<u8>>,
+    /// Play only the tracks set in the top 16 bits of the sound's user parameter, bit `15 - n` for track `n`.
+    ///
+    /// The runtime never does this, but some games mask tracks with the value themselves, such as 3DS System
+    /// Settings with `BGM_CTR_MSET` and `BGM_CTR_MSET_NET`. A value of 0 there plays every track.
+    #[arg(long)]
+    user_param_tracks: bool,
     /// Mute these tracks, such as `3,4`.
     #[arg(long, value_delimiter = ',')]
     mute: Vec<u8>,
 }
 
 impl Tracks {
-    /// The note mask, or `None` for every track.
-    pub(crate) fn mask(&self) -> Result<Option<u32>, String> {
+    /// The note mask, or `None` for every track; `user_param` is the sound's user parameter if it is a sequence.
+    pub(crate) fn mask(&self, user_param: Option<u32>) -> Result<Option<u32>, String> {
         let bit = |t: u8| {
             if t < 16 {
                 Ok(1u32 << t)
@@ -139,6 +146,8 @@ impl Tracks {
                 list.iter()
                     .try_fold(0, |m, &t| Ok::<_, String>(m | bit(t)?))?,
             )
+        } else if let Some(p) = user_param.filter(|p| self.user_param_tracks && p >> 16 != 0) {
+            Some(note_mask_from_track_mask((p >> 16) as u16))
         } else if !self.mute.is_empty() {
             Some(u32::MAX)
         } else {
@@ -151,6 +160,14 @@ impl Tracks {
         }
         Ok(mask)
     }
+}
+
+/// The user parameter of sound `index`, if it is a sequence sound.
+pub(crate) fn sequence_user_param(archive: &SoundArchive, index: u32) -> Option<u32> {
+    archive
+        .sound(index)
+        .filter(|s| s.sequence().is_some())
+        .map(|s| s.user_param())
 }
 
 fn parse_seed(s: &str) -> Result<u32, String> {
@@ -282,7 +299,7 @@ pub(crate) fn run(
 ) -> Result<String, String> {
     let index = sound_index(archive, sound)?;
     let mut options = output.options(archive);
-    options.note_mask = tracks.mask()?;
+    options.note_mask = tracks.mask(sequence_user_param(archive, index))?;
     if let Some(Seed(s)) = seed {
         options.seed = s;
     }

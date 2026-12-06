@@ -8,7 +8,7 @@ use std::time::Duration;
 use sarkit_format::SoundArchive;
 use sarkit_output::Output;
 
-use crate::render::{Engine, Seed, Tracks, sound_index};
+use crate::render::{Engine, Seed, Tracks, sequence_user_param, sound_index};
 
 /// Plays `sound`, of any kind, on the default output device until it ends or Ctrl-C is pressed.
 pub(crate) fn run(
@@ -21,7 +21,7 @@ pub(crate) fn run(
 ) -> Result<String, String> {
     let index = sound_index(archive, sound)?;
     let mut options = engine.options(archive);
-    options.note_mask = tracks.mask()?;
+    options.note_mask = tracks.mask(sequence_user_param(archive, index))?;
     if let Some(Seed(s)) = seed {
         options.seed = s;
     }
