@@ -199,6 +199,11 @@ impl Mixer {
         self.interpolation = mode;
     }
 
+    /// The filter tables shared by every voice.
+    pub(crate) fn resampler(&self) -> &Resampler {
+        &self.resampler
+    }
+
     /// Starts `note` on `region`; does nothing if the region has no usable wave, or if no voice will give way to it.
     pub fn note_on(&mut self, bank: &ResolvedBank, region: &Region, note: &Note) {
         let Some(index) = region.wave else {

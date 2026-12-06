@@ -548,8 +548,13 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         entry: Option<(Ticket, Settings)>,
     ) -> Result<Handle, RenderError> {
         let mask = options.note_mask.unwrap_or(u32::MAX);
-        let mut voice =
-            StreamVoice::new(source, mask, self.config.sample_rate).map_err(RenderError::Stream)?;
+        let mut voice = StreamVoice::new(
+            source,
+            mask,
+            self.config.sample_rate,
+            self.config.interpolation,
+        )
+        .map_err(RenderError::Stream)?;
         voice.set_loop_limit(options.loops);
         self.start(Body::Stream(voice), options, entry)
     }
@@ -1073,7 +1078,7 @@ impl<A: Borrow<SoundArchive>> Engine<A> {
         let n = out.len() / 2;
         for a in self.slots.iter_mut().filter_map(|s| s.sound.as_mut()) {
             if let (Body::Stream(v), false) = (&mut a.body, a.paused) {
-                v.render(out);
+                v.render(out, &self.mixer);
             }
         }
         let slots = &self.slots;
