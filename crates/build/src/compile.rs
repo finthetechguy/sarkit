@@ -21,7 +21,7 @@ use sarkit_format::seq::event::{Command, decode};
 use sarkit_format::stm::{StreamSpec, Track};
 use sarkit_format::wav::{Codec, WaveSpec};
 use sarkit_format::wsd::{self, NoteEvent, NoteInfo, Sends, WaveSound, WaveSoundSet};
-use sarkit_format::{Endian, Sequence, Stream, Wave, WaveArchive as WarFile};
+use sarkit_format::{Endian, Sequence, Stream, StreamPrefetch, Wave, WaveArchive as WarFile};
 
 use crate::cache::Cache;
 use crate::manifest::{
@@ -642,9 +642,47 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
         }
     }
 
-    // File IDs, in the order SoundMaker gives them.
+    // Prefetch files, by stream index.
+    let form = stream_form(project);
     let n_streams = stream_files.len();
-    let seq_base = n_streams;
+    let mut prefetch_files: Vec<Vec<u8>> = Vec::new();
+    let mut prefetch_of: Vec<Option<u32>> = Vec::new();
+    let stream_list = sounds.iter().filter_map(|s| match *s {
+        Snd::Stream(k) => Some(&project.streams[k]),
+        _ => None,
+    });
+    for (i, (st, (path, bytes, ..))) in stream_list.zip(&stream_files).enumerate() {
+        let Some(p) = &st.prefetch else {
+            prefetch_of.push(None);
+            continue;
+        };
+        if form != StreamSettingsForm::Long {
+            warnings.push(format!(
+                "stream `{}`: prefetch data needs archive version 2.2.0 or later, so it is left out",
+                st.name
+            ));
+            prefetch_of.push(None);
+            continue;
+        }
+        let file = prefetch_file(st, p, bytes, flavor)?;
+        // Sounds that play the same stream file share its prefetch file, as in retail archives.
+        let shared = (0..i).find_map(|j| {
+            prefetch_of[j].filter(|&id| {
+                stream_files[j].0 == *path && prefetch_files[id as usize - n_streams] == file
+            })
+        });
+        let id = match shared {
+            Some(id) => id,
+            None => {
+                prefetch_files.push(file);
+                (n_streams + prefetch_files.len() - 1) as u32
+            }
+        };
+        prefetch_of.push(Some(id));
+    }
+
+    // File IDs, in the order SoundMaker gives them.
+    let seq_base = n_streams + prefetch_files.len();
     let wsd_base = seq_base + seq_files.len();
     let set_file: BTreeMap<&str, u32> = wsets
         .iter()
@@ -666,6 +704,9 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
 
     for (path, ..) in &stream_files {
         items.files.push(ArchiveFile::External(path.clone()));
+    }
+    for f in prefetch_files {
+        items.files.push(ArchiveFile::Internal(f));
     }
     for f in &seq_files {
         items.files.push(ArchiveFile::Internal(f.bytes.clone()));
@@ -718,7 +759,6 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
     };
     let mut seq_start: Vec<(u32, u32)> = Vec::new();
     let mut stream_n = 0;
-    let form = stream_form(project);
     for (i, s) in sounds.iter().enumerate() {
         let (name, info) = match *s {
             Snd::Stream(k) => {
@@ -726,6 +766,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
                 let (_, _, tracks, channels) = &stream_files[stream_n];
                 let mut settings = stream_settings(st, tracks, form);
                 settings.channels = *channels;
+                settings.prefetch_file = prefetch_of[stream_n];
                 let detail = settings.to_bytes(form, flavor.endian());
                 let file_id = stream_n as u32;
                 stream_n += 1;
@@ -1019,7 +1060,12 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
                         v.push((warc_file(warc), war));
                     }
                 }
-                Snd::Stream(_) => v.push((file, 0)),
+                Snd::Stream(_) => {
+                    v.push((file, 0));
+                    if let Some(f) = prefetch_of[file as usize] {
+                        v.push((f, 0));
+                    }
+                }
             }
             v
         })
@@ -1242,6 +1288,21 @@ pub(crate) fn stream_ext(flavor: Flavor) -> &'static str {
         Flavor::Ctr => "bcstm",
         _ => "bfstm",
     }
+}
+
+/// The prefetch file of stream sound `s`, made from its built stream file `stream`.
+fn prefetch_file(
+    s: &manifest::StreamSound,
+    p: &manifest::Prefetch,
+    stream: &[u8],
+    flavor: Flavor,
+) -> Result<Vec<u8>, BuildError> {
+    let fail = |e: sarkit_format::Error| err(format!("stream `{}`: prefetch data: {e}", s.name));
+    let (a, b, c) = manifest::version_parts(&p.version).expect("validated");
+    let stream = Stream::from_bytes(stream).map_err(fail)?;
+    StreamPrefetch::from_stream(&stream, flavor.pack_version(a, b, c), p.blocks)
+        .and_then(|f| f.to_bytes())
+        .map_err(fail)
 }
 
 /// The form of stream settings that `project` builds.

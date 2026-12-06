@@ -536,8 +536,87 @@ sound!(
         /// Ready-made `.bcstm` file used as is, instead of encoding the tracks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<PathBuf>,
+        /// Prefetch data: the start of the stream, kept in memory so the stream starts at once; Wii U and Switch only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefetch: Option<Prefetch>,
     }
 );
+
+/// The prefetch data of a stream sound.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "PrefetchRepr", into = "PrefetchRepr")]
+pub struct Prefetch {
+    /// Version of the prefetch file, such as `"5.1.0"`.
+    pub version: String,
+    /// How many stream blocks the file holds.
+    pub blocks: u32,
+}
+
+/// The prefetch file version written when the manifest gives none.
+pub const DEFAULT_PREFETCH_VERSION: &str = "5.1.0";
+
+impl Default for Prefetch {
+    fn default() -> Self {
+        Prefetch {
+            version: DEFAULT_PREFETCH_VERSION.into(),
+            blocks: sarkit_format::stm::PREFETCH_BLOCKS,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum PrefetchRepr {
+    On(bool),
+    Table(PrefetchTable),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrefetchTable {
+    #[serde(default = "prefetch_version")]
+    version: String,
+    #[serde(default = "prefetch_blocks")]
+    blocks: u32,
+}
+
+fn prefetch_version() -> String {
+    DEFAULT_PREFETCH_VERSION.into()
+}
+
+fn prefetch_blocks() -> u32 {
+    sarkit_format::stm::PREFETCH_BLOCKS
+}
+
+impl TryFrom<PrefetchRepr> for Prefetch {
+    type Error = &'static str;
+
+    fn try_from(r: PrefetchRepr) -> Result<Self, Self::Error> {
+        match r {
+            PrefetchRepr::On(true) => Ok(Prefetch::default()),
+            PrefetchRepr::On(false) => {
+                Err("`prefetch = false` is written by leaving `prefetch` out")
+            }
+            PrefetchRepr::Table(t) => Ok(Prefetch {
+                version: t.version,
+                blocks: t.blocks,
+            }),
+        }
+    }
+}
+
+impl From<Prefetch> for PrefetchRepr {
+    fn from(p: Prefetch) -> Self {
+        if p == Prefetch::default() {
+            PrefetchRepr::On(true)
+        } else {
+            PrefetchRepr::Table(PrefetchTable {
+                version: p.version,
+                blocks: p.blocks,
+            })
+        }
+    }
+}
 
 /// One track of a stream sound.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1278,6 +1357,23 @@ impl Project {
             }
             check_effects(problems, &s.name, &Filters::default(), &s.sends);
             check_loop(problems, &s.name, s.looping);
+            if let Some(p) = &s.prefetch {
+                if self.archive.platform == Platform::Ctr {
+                    problems.push(format!(
+                        "stream `{}` has `prefetch`, which 3DS archives don't have",
+                        s.name
+                    ));
+                }
+                if version_parts(&p.version).is_none() {
+                    problems.push(format!(
+                        "the prefetch version of `{}` is `{}`, not a version like `5.1.0`",
+                        s.name, p.version
+                    ));
+                }
+                if p.blocks == 0 {
+                    problems.push(format!("the prefetch data of `{}` has no blocks", s.name));
+                }
+            }
         }
         for g in &self.groups {
             let mut seen = BTreeSet::new();
