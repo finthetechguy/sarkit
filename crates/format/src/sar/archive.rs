@@ -57,11 +57,11 @@ impl SoundInfo {
         }
     }
 
-    /// The settings of a stream sound, read in `endian`, the byte order of its archive, with their form. `None` if
-    /// this is not a stream sound or its settings are cut short.
-    pub fn stream_settings(&self, endian: Endian) -> Option<(StreamSettings, StreamSettingsForm)> {
+    /// The settings of a stream sound in an archive of `flavor`, with their form. `None` if this is not a stream sound
+    /// or its settings are cut short.
+    pub fn stream_settings(&self, flavor: Flavor) -> Option<(StreamSettings, StreamSettingsForm)> {
         match &self.detail {
-            SoundDetail::Stream(raw) => StreamSettings::read(raw, endian).ok(),
+            SoundDetail::Stream(raw) => StreamSettings::read(raw, flavor).ok(),
             _ => None,
         }
     }

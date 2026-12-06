@@ -330,10 +330,10 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
         match &info.detail {
             SoundDetail::Stream(_) => {
                 sound_common(&mut t, name, info, &n, user_param(info));
-                // Wii U and Switch stream files have no track table, so the tracks come from the settings.
+                // The archive's tracks win over the stream file's, which Wii U and Switch files don't have.
                 let settings = info
-                    .stream_settings(items.flavor.endian())
-                    .filter(|(s, _)| items.flavor != Flavor::Ctr && !s.tracks.is_empty())
+                    .stream_settings(items.flavor)
+                    .filter(|(s, _)| !s.tracks.is_empty())
                     .map(|(s, _)| s);
                 if let Some(s) = &settings {
                     if s.pitch != 1.0 && s.pitch.is_finite() {
