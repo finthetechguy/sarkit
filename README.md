@@ -55,7 +55,7 @@ sarkit play game.bcsar BGM_TITLE
 sarkit testnote game.bcsar BGM_TITLE 0 60 -o note.wav   # one held note: program, key
 ```
 
-Use `--solo`, `--tracks` or `--mute` to pick tracks, `--quality` to set interpolation and voice count, and `--seed` to fix random commands.
+Use `--solo`, `--tracks` or `--mute` to pick tracks, `--quality` to set interpolation and voice count, and `--seed` to fix random commands. Some games pick a sequence's tracks with the top 16 bits of the sound's user parameter, such as 3DS System Settings with `BGM_CTR_MSET` and `BGM_CTR_MSET_NET`; the runtime doesn't, so every track plays unless you pass `--user-param-tracks`.
 
 ### Convert
 

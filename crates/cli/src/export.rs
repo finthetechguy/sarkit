@@ -106,7 +106,7 @@ pub(crate) fn run(
     options.loops = o.loops.max(1);
     options.max_seconds = o.secs;
     options.seed = o.seed.map_or(DEFAULT_SEED, |Seed(s)| s);
-    options.note_mask = o.tracks.mask()?.unwrap_or(u32::MAX);
+    options.note_mask = o.tracks.mask(Some(info.user_param()))?.unwrap_or(u32::MAX);
     options.voices = o.voices;
     options.format = o.midi_format;
     options.ppq = o.ppq.unwrap_or(0);
