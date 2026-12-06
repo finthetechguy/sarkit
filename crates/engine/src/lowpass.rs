@@ -47,6 +47,7 @@ pub fn pole(cutoff: u32, sample_rate: u32) -> f32 {
 
 /// Like [`pole`], for the mixer of `platform`; only the 3DS moves the cutoff.
 ///
+/// The Wii U uses the ideal pole at 32000 Hz, cut to 1/32768 steps, so the pole here is within one step of it.
 /// The Switch uses a fixed coefficient for each cutoff at 48000 Hz; at other rates the pole keeps that filter's cutoff.
 pub fn pole_on(platform: PlatformProfile, cutoff: u32, sample_rate: u32) -> f32 {
     let rate = f64::from(sample_rate);
@@ -178,6 +179,23 @@ mod tests {
         let w = core::f64::consts::TAU * 1000.0 / 32000.0;
         let gain = (1.0 - b) * (1.0 - b) / (1.0 - 2.0 * b * math::cos(w) + b * b);
         assert!((gain - 0.5).abs() < 1e-6, "{gain}");
+    }
+
+    #[test]
+    fn the_wii_u_pole_is_within_one_step_of_the_console() {
+        const WII_U: [i32; 24] = [
+            32257, 32130, 31954, 31754, 31506, 31161, 30773, 30294, 29706, 28903, 28013, 26943,
+            25519, 23995, 22235, 20026, 17829, 15512, 12933, 10727, 8780, 7068, 6030, 5622,
+        ];
+        for (&hz, &want) in CUTOFFS.iter().zip(&WII_U) {
+            let p = f64::from(pole_on(PlatformProfile::Cafe, hz, 32000)) * 32768.0;
+            assert!((p - f64::from(want)).abs() < 1.0, "{hz}: {p} {want}");
+            assert_eq!(
+                (ideal_pole(f64::from(hz), DESIGN_RATE) * 32768.0) as i32,
+                want,
+                "{hz}"
+            );
+        }
     }
 
     #[test]
