@@ -1,6 +1,6 @@
 # sarkit
 
-A toolkit for NintendoWare-format sound archives. It can read, play, convert and build the `.bcsar` sound archives found in 3DS software and the `.bfsar` archives found in Wii U software.
+A toolkit for NintendoWare-format sound archives. It can read, play, convert and build the `.bcsar` sound archives found in 3DS software and the `.bfsar` archives found in Wii U and Switch software.
 
 ## Features
 
@@ -16,9 +16,7 @@ A toolkit for NintendoWare-format sound archives. It can read, play, convert and
 |---|---|---|---|---|
 | 3DS | `.bcsar`, `.bcseq`, `.bcbnk`, `.bcwar`, `.bcwav`, `.bcstm` … | yes | yes | yes |
 | Wii U | `.bfsar`, `.bfseq`, `.bfbnk`, `.bfwar`, `.bfwav`, `.bfstm` … | yes | yes | yes |
-| Switch | `.bfsar` | no | no | no |
-
-_Use the [`switch`](https://github.com/finthetechguy/sarkit/tree/switch) branch for experimental Switch support._
+| Switch | `.bfsar`, `.bfseq`, `.bfbnk`, `.bfwar`, `.bfwav`, `.bfstm` … | yes | yes | yes |
 
 ## Install
 
@@ -80,7 +78,7 @@ sarkit patch game.bcsar --replace BGM_TITLE=new_title.mid -o patched.bcsar
 - `build` reads a `project.toml` manifest of players, sounds, banks and groups. `--emit-ids` writes the sound IDs as a C header or Rust file. See [`examples/project`](examples/project) for a small project with every kind of sound.
 - `patch` gives new sources to some sounds or banks and keeps all IDs, names and other bytes as they were. It prints how much each group grows, since games load groups into fixed-size memory; `--strict-size` refuses any growth. A `patch.toml` file can list many changes at once, and `--add NAME@LIKE=FILE` adds a sound with the settings of an existing one.
 - `import-soundmaker` turns a SoundMaker `.cspj` project into a manifest.
-- The same commands work on Wii U `.bfsar` archives. `unpack` writes `platform = "wiiu"` into the manifest, and `build` then writes a Wii U archive.
+- The same commands work on Wii U and Switch `.bfsar` archives. `unpack` writes `platform = "wiiu"` or `platform = "switch"` into the manifest, and `build` then writes an archive for that console. A new project can set `platform` itself.
 
 ## Library
 
@@ -121,7 +119,7 @@ engine.stop(handle, 500);
 
 ## Notes
 
-sarkit is not affiliated with or endorsed by Nintendo. Nintendo, NintendoWare, Nintendo 3DS and Wii U are trademarks of Nintendo.
+sarkit is not affiliated with or endorsed by Nintendo. Nintendo, NintendoWare, Nintendo 3DS, Wii U and Nintendo Switch are trademarks of Nintendo.
 
 No Nintendo assets or audio is provived with sarkit, you must dump audio archives from your own games and applications.
 
