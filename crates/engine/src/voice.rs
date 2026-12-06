@@ -238,7 +238,7 @@ pub struct Voice {
     /// The region asks the DSP for linear interpolation instead of its filter.
     linear: bool,
     platform: PlatformProfile,
-    /// Mixer speed that picks the DSP filter, once it is fixed at the voice's start.
+    /// Mixer speed that picks the DSP filter: fixed at the voice's start on Wii U, and set each frame on Switch.
     dsp_speed: Option<f64>,
     pub(crate) controls: Controls,
 }
@@ -657,10 +657,20 @@ impl Voice {
                     self.gain_step[k] = (env * amp - self.cur_gain[k]) / left as f32;
                 }
                 self.frame_left = left;
-                if self.platform == PlatformProfile::Cafe && self.dsp_speed.is_none() {
+                let pick = match self.platform {
+                    PlatformProfile::Cafe => self.dsp_speed.is_none(),
+                    PlatformProfile::Nx => true,
+                    PlatformProfile::Ctr => false,
+                };
+                if pick {
                     let step = self.step * f64::from(self.lfo_step_mul);
-                    self.dsp_speed =
-                        Some(step * f64::from(sample_rate) / self.platform.mixer_rate());
+                    let speed = step * f64::from(sample_rate) / self.platform.mixer_rate();
+                    self.dsp_speed = Some(if self.platform == PlatformProfile::Nx {
+                        // The Switch mixer reads the speed in whole 32768ths.
+                        f64::from((speed * 32768.0) as i32) / 32768.0
+                    } else {
+                        speed
+                    });
                 }
             }
             let idx = self.pos as usize;

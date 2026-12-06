@@ -15,6 +15,14 @@ const FIRST_STEP: f32 = 0.135_614_38;
 /// The rate the mixer's coefficients are worked out for.
 const DESIGN_RATE: f64 = 32_000.0;
 
+/// The rate of the Switch mixer, where each cutoff has a fixed coefficient.
+const SWITCH_RATE: f64 = 48_000.0;
+
+/// How far each Switch feedback coefficient, in 16384ths, is from the truncated ideal pole, by cutoff.
+const SWITCH_FIX: [i8; 24] = [
+    -73, -59, -35, -4, 12, -15, -9, 1, -7, -7, -3, -3, 0, -3, -1, -1, 1, 0, 0, 0, 0, 0, 0, 0,
+];
+
 /// Cutoff in Hz for a filter value from 0 to 1, where 1 is fully open; `None` when the filter is off.
 ///
 /// A track's `lpf_cutoff` value `v` gives `(v − 64) / 64 + 1`, so 64 and above leave the filter off.
@@ -38,14 +46,49 @@ pub fn pole(cutoff: u32, sample_rate: u32) -> f32 {
 }
 
 /// Like [`pole`], for the mixer of `platform`; only the 3DS moves the cutoff.
+///
+/// The Switch uses a fixed coefficient for each cutoff at 48000 Hz; at other rates the pole keeps that filter's cutoff.
 pub fn pole_on(platform: PlatformProfile, cutoff: u32, sample_rate: u32) -> f32 {
-    let hz = match platform {
-        PlatformProfile::Ctr => f64::from(cutoff) * platform.mixer_rate() / DESIGN_RATE,
-        PlatformProfile::Cafe | PlatformProfile::Nx => f64::from(cutoff),
+    let rate = f64::from(sample_rate);
+    let pole = match platform {
+        PlatformProfile::Ctr => ideal_pole(
+            f64::from(cutoff) * platform.mixer_rate() / DESIGN_RATE,
+            rate,
+        ),
+        PlatformProfile::Cafe => ideal_pole(f64::from(cutoff), rate),
+        PlatformProfile::Nx => {
+            let p = switch_pole(cutoff);
+            if rate == SWITCH_RATE {
+                p
+            } else {
+                ideal_pole(pole_cutoff(p, SWITCH_RATE), rate)
+            }
+        }
     };
-    let c = math::cos(core::f64::consts::TAU * hz / f64::from(sample_rate));
+    pole as f32
+}
+
+/// The pole that halves the power at `hz`.
+fn ideal_pole(hz: f64, rate: f64) -> f64 {
+    let c = math::cos(core::f64::consts::TAU * hz / rate);
     let k = 2.0 - c;
-    (k - math::sqrt(k * k - 1.0)) as f32
+    k - math::sqrt(k * k - 1.0)
+}
+
+/// The cutoff in Hz where the pole `p` halves the power.
+fn pole_cutoff(p: f64, rate: f64) -> f64 {
+    let c = 2.0 - (p + 1.0 / p) / 2.0;
+    math::acos(c.clamp(-1.0, 1.0)) * rate / core::f64::consts::TAU
+}
+
+/// The Switch pole for `cutoff` at 48000 Hz, in steps of 1/16384.
+fn switch_pole(cutoff: u32) -> f64 {
+    let ideal = ideal_pole(f64::from(cutoff), SWITCH_RATE);
+    let Some(i) = CUTOFFS.iter().position(|&c| c == cutoff) else {
+        return ideal;
+    };
+    let q = (ideal * 16384.0) as i32 + i32::from(SWITCH_FIX[i]);
+    f64::from(q) / 16384.0
 }
 
 /// Filter state of one voice.
@@ -99,6 +142,8 @@ impl Lowpass {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::eprintln;
+    use std::vec::Vec;
 
     fn value(v: u8) -> f32 {
         (f32::from(v) - 64.0) / 64.0 + 1.0
@@ -128,13 +173,57 @@ mod tests {
     }
 
     #[test]
-    fn the_wii_u_and_switch_cutoff_is_not_moved() {
-        for (platform, rate) in [(PlatformProfile::Cafe, 32000), (PlatformProfile::Nx, 48000)] {
-            let b = f64::from(pole_on(platform, 1000, rate));
-            let w = core::f64::consts::TAU * 1000.0 / f64::from(rate);
-            let gain = (1.0 - b) * (1.0 - b) / (1.0 - 2.0 * b * math::cos(w) + b * b);
-            assert!((gain - 0.5).abs() < 1e-6, "{platform:?} {gain}");
+    fn the_wii_u_cutoff_is_not_moved() {
+        let b = f64::from(pole_on(PlatformProfile::Cafe, 1000, 32000));
+        let w = core::f64::consts::TAU * 1000.0 / 32000.0;
+        let gain = (1.0 - b) * (1.0 - b) / (1.0 - 2.0 * b * math::cos(w) + b * b);
+        assert!((gain - 0.5).abs() < 1e-6, "{gain}");
+    }
+
+    #[test]
+    fn the_switch_pole_is_a_whole_step_at_48000_hz() {
+        for (i, &hz) in CUTOFFS.iter().enumerate() {
+            let p = f64::from(pole_on(PlatformProfile::Nx, hz, 48000)) * 16384.0;
+            assert_eq!(p, p.round(), "{hz}");
+            let ideal = (ideal_pole(f64::from(hz), SWITCH_RATE) * 16384.0) as i32;
+            assert_eq!(p as i32 - ideal, i32::from(SWITCH_FIX[i]), "{hz}");
         }
+        // 80 Hz sits further up than the ideal pole puts it.
+        assert_eq!(pole_on(PlatformProfile::Nx, 80, 48000), 16140.0 / 16384.0);
+    }
+
+    #[test]
+    fn the_switch_cutoff_is_kept_at_other_rates() {
+        for hz in [80, 1000, 8000] {
+            let at_48k = f64::from(pole_on(PlatformProfile::Nx, hz, 48000));
+            let at_96k = f64::from(pole_on(PlatformProfile::Nx, hz, 96000));
+            let a = pole_cutoff(at_48k, 48000.0);
+            let b = pole_cutoff(at_96k, 96000.0);
+            assert!((a - b).abs() < 1e-3, "{hz}: {a} {b}");
+        }
+    }
+
+    /// `research/engine-tables.txt` line `lowpass_48k`: the Switch feedback coefficients in 16384ths, by cutoff.
+    #[test]
+    fn switch_poles_match_the_corpus_dump() {
+        let dir = sarkit_testkit::require_corpus!();
+        let path = dir.join("research/engine-tables.txt");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            eprintln!("skipped: {} is missing", path.display());
+            return;
+        };
+        let want: Vec<i32> = text
+            .lines()
+            .find_map(|l| l.strip_prefix("lowpass_48k "))
+            .unwrap_or_else(|| panic!("no lowpass_48k line in {}", path.display()))
+            .split_whitespace()
+            .map(|v| v.parse().unwrap())
+            .collect();
+        let ours: Vec<i32> = CUTOFFS
+            .iter()
+            .map(|&hz| (switch_pole(hz) * 16384.0) as i32)
+            .collect();
+        assert_eq!(ours, want);
     }
 
     #[test]
