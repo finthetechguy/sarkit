@@ -3,7 +3,9 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use crate::common::{FileHeader, Reference, block_body, crc32, open_file, type_id, write_file};
+use crate::common::{
+    FileHeader, Flavor, Reference, block_body, crc32, open_file, type_id, write_file,
+};
 use crate::error::{Context, Error, ErrorKind, Result};
 use crate::reader::{Endian, Reader};
 use crate::wav::{AdpcmInfo, Codec, DspContext, read_dsp_context};
@@ -649,6 +651,15 @@ impl Stream {
             .map(Writer::as_slice)
             .collect();
         write_file(&self.header, &blocks)
+    }
+
+    /// Whether the file version is one seen in real files, so its layout is known.
+    pub fn version_known(&self) -> bool {
+        match (self.header.flavor(), self.header.version_parts()) {
+            (Some(Flavor::Ctr), Some((major, _, _))) => major == 2,
+            (Some(_), Some(v)) => matches!(v, (3..=5, 0, 0) | (6, 1, 0)),
+            _ => false,
+        }
     }
 
     /// The checksum that version 5.0 files store in [`StreamInfo::extra`], or `None` if the

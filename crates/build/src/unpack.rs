@@ -370,7 +370,7 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
                 match found {
                     Some(bytes) => {
                         let blob = PathBuf::from(format!("streams/{}.{x}stm", file_name(name)));
-                        match stream_tracks(&bytes, name, track_settings) {
+                        match stream_tracks(&bytes, name, track_settings, &mut warnings) {
                             Ok((tracks, codec, version)) => {
                                 stream_version.get_or_insert(version);
                                 if let Some(e) = encoding(codec) {
@@ -1272,8 +1272,14 @@ fn stream_tracks(
     bytes: &[u8],
     name: &str,
     settings: Option<&[StreamTrackSettings]>,
+    warnings: &mut Vec<String>,
 ) -> Result<(Vec<(Vec<u8>, u8, u8)>, Option<Codec>, u32), String> {
     let stream = Stream::from_bytes(bytes).map_err(|e| format!("stream `{name}`: {e}"))?;
+    if !stream.version_known() {
+        warnings.push(format!(
+            "stream `{name}`: unknown version, its layout may be read wrong"
+        ));
+    }
     let d = decode_stream(bytes).map_err(|e| format!("stream `{name}`: {e}"))?;
     let channels = d.split();
     let list: Vec<(&[u8], u8, u8)> = match (settings, &stream.tracks) {
