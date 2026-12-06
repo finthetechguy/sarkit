@@ -9,6 +9,12 @@ use sarkit_convert::audio;
 pub(crate) fn run(input: &Path, out: &Path) -> Result<String, String> {
     let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
     let d = decode(&bytes).map_err(|e| format!("{}: {e}", input.display()))?;
+    if !d.version_known {
+        eprintln!(
+            "warning: {}: unknown stream version, its layout may be read wrong",
+            input.display()
+        );
+    }
     let width = usize::from(d.channels.max(1));
     let channels = d.split();
     let wav = audio::wav_bytes(&channels, d.sample_rate, d.loop_points);

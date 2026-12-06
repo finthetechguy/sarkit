@@ -203,6 +203,14 @@ impl StreamPrefetch {
         Ok(file)
     }
 
+    /// Whether the file version is one seen in real files, so its layout is known.
+    pub fn version_known(&self) -> bool {
+        matches!(
+            self.header.version_parts(),
+            Some((2, 1, 0) | (4, 0, 0) | (5, 1, 0))
+        )
+    }
+
     /// Parses a stream prefetch file; only files in the standard layout are accepted.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let (header, blocks) = open_file(bytes, b"STP", *b"FSTP")?;
