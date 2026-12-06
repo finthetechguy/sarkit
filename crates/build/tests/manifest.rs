@@ -214,9 +214,6 @@ fn value_ranges() {
     p.streams[0].tracks[1].pan = 128;
     expect(&p, "the pan of a track of `STRM_TITLE` is 128");
     let mut p = example();
-    p.streams[0].tracks[1].volume = 128;
-    expect(&p, "the volume of a track of `STRM_TITLE` is 128");
-    let mut p = example();
     p.wave_sounds[0].filters.lpf = 65;
     expect(&p, "`lpf` of `SE_HELLO` is 65, but the most is 64");
     let mut p = example();

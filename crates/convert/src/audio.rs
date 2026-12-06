@@ -189,6 +189,29 @@ fn samples(data: &[u8], channels: usize, format: Sample, frames: usize) -> Vec<V
     out
 }
 
+/// The channel count of a WAV or AIFF file, from its header alone; `bytes` may be just the start of the file.
+pub fn channel_count(bytes: &[u8]) -> Result<u16, AudioError> {
+    let (big_endian, id, at): (bool, &[u8; 4], usize) = match (bytes.get(..4), bytes.get(8..12)) {
+        (Some(b"RIFF"), Some(b"WAVE")) => (false, b"fmt ", 2),
+        (Some(b"FORM"), Some(b"AIFF" | b"AIFC")) => (true, b"COMM", 0),
+        _ => return Err(AudioError::UnknownFormat),
+    };
+    let chunks = chunks(bytes, big_endian);
+    let header = find(&chunks, id).ok_or(AudioError::MissingChunk(match big_endian {
+        true => "COMM",
+        false => "fmt",
+    }))?;
+    let count = match big_endian {
+        true => be16(header, at),
+        false => le16(header, at),
+    };
+    match count {
+        Some(0) => Err(AudioError::Malformed("no channels")),
+        Some(n) => Ok(n),
+        None => Err(AudioError::Malformed("header chunk too short")),
+    }
+}
+
 /// Reads a WAV file: PCM of 8 to 32 bits or float, with the first `smpl` loop.
 pub fn read_wav(bytes: &[u8]) -> Result<Audio, AudioError> {
     if bytes.get(8..12) != Some(b"WAVE") {

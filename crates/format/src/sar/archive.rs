@@ -12,6 +12,7 @@ use crate::sar::info::{
     BankInfo, FileInfo, FileLocation, Info, PlayerInfo, SequenceSoundInfo, SoundCounts,
     SoundDetail, SoundInfo, WaveArchiveInfo, option_bit,
 };
+use crate::sar::stream_settings::{StreamSettings, StreamSettingsForm};
 use crate::sar::strg::Strg;
 use crate::writer::Writer;
 
@@ -52,6 +53,15 @@ impl SoundInfo {
     pub fn stream_track_mask(&self, endian: Endian) -> Option<u16> {
         match &self.detail {
             SoundDetail::Stream(raw) => Reader::new(raw.get(..2)?, endian).u16().ok(),
+            _ => None,
+        }
+    }
+
+    /// The settings of a stream sound, read in `endian`, the byte order of its archive, with their form. `None` if
+    /// this is not a stream sound or its settings are cut short.
+    pub fn stream_settings(&self, endian: Endian) -> Option<(StreamSettings, StreamSettingsForm)> {
+        match &self.detail {
+            SoundDetail::Stream(raw) => StreamSettings::read(raw, endian).ok(),
             _ => None,
         }
     }

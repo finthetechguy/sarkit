@@ -198,6 +198,12 @@ pub mod type_id {
     pub const INTERNAL_FILE_INFO: u16 = 0x220c;
     /// File stored outside the archive.
     pub const EXTERNAL_FILE_INFO: u16 = 0x220d;
+    /// Track of a stream sound's settings.
+    pub const STREAM_TRACK_INFO: u16 = 0x220e;
+    /// Send levels.
+    pub const SEND_INFO: u16 = 0x220f;
+    /// Extra settings of a stream sound.
+    pub const STREAM_SOUND_EXTENSION: u16 = 0x2210;
 
     /// String table.
     pub const STRING_TABLE: u16 = 0x2400;

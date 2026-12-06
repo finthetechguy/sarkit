@@ -13,7 +13,7 @@ use sarkit_engine::bank::{BankSelection, ResolvedBank, sequence_banks};
 use sarkit_format::common::{ItemId, item_type, type_id};
 use sarkit_format::grp::Dependency;
 use sarkit_format::sar::info::{SoundDetail, SoundInfo, option_bit};
-use sarkit_format::sar::{ArchiveFile, ArchiveItems, GroupSpec};
+use sarkit_format::sar::{ArchiveFile, ArchiveItems, GroupSpec, StreamTrackSettings};
 use sarkit_format::wav::Codec;
 use sarkit_format::{Bank, Flavor, Sequence, SoundArchive, Stream, WaveArchive, WaveSoundSet, wsd};
 use toml::{Table, Value};
@@ -327,6 +327,20 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
         match &info.detail {
             SoundDetail::Stream(_) => {
                 sound_common(&mut t, name, info, &n, user_param(info));
+                // Wii U and Switch stream files have no track table, so the tracks come from the settings.
+                let settings = info
+                    .stream_settings(items.flavor.endian())
+                    .filter(|(s, _)| items.flavor != Flavor::Ctr && !s.tracks.is_empty())
+                    .map(|(s, _)| s);
+                if let Some(s) = &settings {
+                    if s.pitch != 1.0 && s.pitch.is_finite() {
+                        t.insert("pitch".into(), Value::Float(f64::from(s.pitch)));
+                    }
+                    if let Some(sends) = sends_table(&s.sends) {
+                        t.insert("sends".into(), sends.into());
+                    }
+                }
+                let track_settings = settings.as_ref().map(|s| s.tracks.as_slice());
                 let path = match items.files.get(info.file_id as usize) {
                     Some(ArchiveFile::External(p)) => Some(p.clone()),
                     _ => None,
@@ -350,7 +364,7 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
                 match found {
                     Some(bytes) => {
                         let blob = PathBuf::from(format!("streams/{}.{x}stm", file_name(name)));
-                        match stream_tracks(&bytes, name) {
+                        match stream_tracks(&bytes, name, track_settings) {
                             Ok((tracks, codec, version)) => {
                                 stream_version.get_or_insert(version);
                                 if let Some(e) = encoding(codec) {
@@ -369,6 +383,9 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
                                     }
                                     if pan != 64 {
                                         tt.insert("pan".into(), int(pan));
+                                    }
+                                    if let Some(ts) = track_settings.and_then(|ts| ts.get(k)) {
+                                        track_extras(&mut tt, ts);
                                     }
                                     list.push(Value::Table(tt));
                                     files.push((p, wav));
@@ -1164,50 +1181,91 @@ fn wave_settings(t: &mut Table, ws: &wsd::WaveSound) {
             t.insert("release".into(), int(e.release.min(127)));
         }
     }
-    if let Some(s) = &info.sends {
-        let mut sends = Table::new();
-        let fx = s.fx_sends();
-        for (key, v, default) in [
-            ("main", s.main, 127),
-            ("aux_a", fx.first().copied().unwrap_or(0), 0),
-            ("aux_b", fx.get(1).copied().unwrap_or(0), 0),
-        ] {
-            if v != default {
-                sends.insert(key.into(), int(v.min(127)));
-            }
-        }
-        if !sends.is_empty() {
-            t.insert("sends".into(), sends.into());
-        }
+    if let Some(sends) = info.sends.as_ref().and_then(sends_table) {
+        t.insert("sends".into(), sends.into());
     }
 }
 
-/// Each track of a stream as a WAV file with its volume and pan, the codec and the file version.
+/// The non-default send levels as a manifest table.
+fn sends_table(s: &wsd::Sends) -> Option<Table> {
+    let mut sends = Table::new();
+    let fx = s.fx_sends();
+    for (key, v, default) in [
+        ("main", s.main, 127),
+        ("aux_a", fx.first().copied().unwrap_or(0), 0),
+        ("aux_b", fx.get(1).copied().unwrap_or(0), 0),
+    ] {
+        if v != default {
+            sends.insert(key.into(), int(v.min(127)));
+        }
+    }
+    (!sends.is_empty()).then_some(sends)
+}
+
+/// Writes the surround pan, front bypass, filters and sends of a stream track that differ from the defaults.
+fn track_extras(t: &mut Table, s: &StreamTrackSettings) {
+    if s.surround_pan != 0 {
+        t.insert("surround_pan".into(), int(s.surround_pan));
+    }
+    if s.flags & 1 != 0 {
+        t.insert("front_bypass".into(), true.into());
+    }
+    let mut filters = Table::new();
+    if s.lpf != 64 {
+        filters.insert("lpf".into(), int(s.lpf.min(64)));
+    }
+    const BIQUADS: [&str; 6] = ["none", "lpf", "hpf", "bpf512", "bpf1024", "bpf2048"];
+    if let Some(&kind) = BIQUADS
+        .get(usize::from(s.biquad_type))
+        .filter(|_| s.biquad_type != 0)
+    {
+        filters.insert("biquad_type".into(), kind.into());
+    }
+    if s.biquad != 0 {
+        filters.insert("biquad".into(), int(s.biquad.min(127)));
+    }
+    if !filters.is_empty() {
+        t.insert("filters".into(), filters.into());
+    }
+    if let Some(sends) = sends_table(&s.sends) {
+        t.insert("sends".into(), sends.into());
+    }
+}
+
+/// Each track of a stream as a WAV file with its volume and pan, the codec and the file version. The tracks come
+/// from `settings` when given, and from the stream file's track table otherwise.
 #[allow(clippy::type_complexity)]
 fn stream_tracks(
     bytes: &[u8],
     name: &str,
+    settings: Option<&[StreamTrackSettings]>,
 ) -> Result<(Vec<(Vec<u8>, u8, u8)>, Option<Codec>, u32), String> {
     let stream = Stream::from_bytes(bytes).map_err(|e| format!("stream `{name}`: {e}"))?;
     let d = decode_stream(bytes).map_err(|e| format!("stream `{name}`: {e}"))?;
     let channels = d.split();
-    let tracks: Vec<(Vec<u8>, u8, u8)> = match &stream.tracks {
-        Some(list) if !list.is_empty() => list
+    let list: Vec<(&[u8], u8, u8)> = match (settings, &stream.tracks) {
+        (Some(s), _) => s
             .iter()
-            .map(|t| {
-                let chans: Vec<Vec<i16>> = t
-                    .channels
+            .map(|t| (t.channels.as_slice(), t.volume, t.pan))
+            .collect(),
+        (None, Some(list)) => list
+            .iter()
+            .map(|t| (t.channels.as_slice(), t.volume, t.pan))
+            .collect(),
+        (None, None) => Vec::new(),
+    };
+    let tracks: Vec<(Vec<u8>, u8, u8)> = match list.is_empty() {
+        false => list
+            .into_iter()
+            .map(|(ids, volume, pan)| {
+                let chans: Vec<Vec<i16>> = ids
                     .iter()
                     .filter_map(|&c| channels.get(usize::from(c)).cloned())
                     .collect();
-                (
-                    wav_bytes(&chans, d.sample_rate, d.loop_points),
-                    t.volume,
-                    t.pan,
-                )
+                (wav_bytes(&chans, d.sample_rate, d.loop_points), volume, pan)
             })
             .collect(),
-        _ => vec![(wav_bytes(&channels, d.sample_rate, d.loop_points), 127, 64)],
+        true => vec![(wav_bytes(&channels, d.sample_rate, d.loop_points), 127, 64)],
     };
     Ok((tracks, stream.codec(), stream.header.version))
 }
