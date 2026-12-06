@@ -59,6 +59,18 @@ impl PlatformProfile {
         }
     }
 
+    /// The read speed that picks the 4-tap filter for a frame, from `step` input samples per output sample;
+    /// `None` keeps the speed already picked, or `step` itself if none was.
+    pub(crate) fn dsp_speed(self, picked: Option<f64>, step: f64, sample_rate: u32) -> Option<f64> {
+        let speed = step * f64::from(sample_rate) / self.mixer_rate();
+        match self {
+            Self::Ctr => None,
+            Self::Cafe => Some(picked.unwrap_or(speed)),
+            // The Switch mixer reads the speed in whole 32768ths.
+            Self::Nx => Some(f64::from((speed * 32768.0) as i32) / 32768.0),
+        }
+    }
+
     /// Output position where sound frame `k` starts at `sample_rate`.
     pub(crate) fn frame_start(self, k: u64, sample_rate: u32) -> u64 {
         let k = u128::from(k) * u128::from(sample_rate);

@@ -10,7 +10,8 @@ use sarkit_format::stm::{SeekEntry, StreamHeader, StreamInfo, Track};
 use sarkit_format::wav::{AdpcmInfo, Codec};
 use sarkit_format::{Endian, Stream};
 
-use crate::mixer::SoundMix;
+use crate::mixer::{Mixer, SoundMix};
+use crate::resample::Interpolation;
 use crate::source::{FileError, FileSource, LoadError};
 use crate::voice::pan_gains;
 
@@ -648,7 +649,9 @@ struct TrackMix {
     user: f32,
 }
 
-/// A stream played at the output rate with linear interpolation, its tracks mixed together.
+/// A stream played at the output rate, its tracks mixed together.
+///
+/// It is read with linear interpolation, or with the console's 4-tap filter for [`Interpolation::Hardware`].
 #[derive(Debug)]
 pub(crate) struct StreamVoice {
     reader: StreamReader,
@@ -656,9 +659,14 @@ pub(crate) struct StreamVoice {
     ratio: f64,
     step: f64,
     phase: f64,
-    s0: Vec<f32>,
-    s1: Vec<f32>,
-    valid: [bool; 2],
+    /// Frames around the read point, oldest first, one sample per channel.
+    frames: Vec<Vec<f32>>,
+    valid: Vec<bool>,
+    /// Index in `frames` of the frame at the read point.
+    cur: usize,
+    hardware: bool,
+    /// Read speed that picks the 4-tap filter, as for a voice.
+    dsp_speed: Option<f64>,
     pending: bool,
     gains: Vec<(f32, f32)>,
     mix: SoundMix,
@@ -670,6 +678,7 @@ impl StreamVoice {
         source: Box<dyn StreamSource>,
         mask: u32,
         sample_rate: u32,
+        interpolation: Interpolation,
     ) -> Result<Self, StreamError> {
         let count = source.tracks().len().max(1);
         let mut wanted: Vec<(Vec<u8>, u8, u8)> = Vec::new();
@@ -702,15 +711,20 @@ impl StreamVoice {
         let reader = StreamReader::new(source, &used)?;
         let ratio = f64::from(reader.info().sample_rate) / f64::from(sample_rate.max(1));
         let n = used.len();
+        let hardware = interpolation == Interpolation::Hardware;
+        // The 4-tap filter reads one frame before the read point and two after it.
+        let (len, cur) = if hardware { (4, 1) } else { (2, 0) };
         let mut voice = Self {
             reader,
             tracks,
             ratio,
             step: ratio,
             phase: 0.0,
-            s0: vec![0.0; n],
-            s1: vec![0.0; n],
-            valid: [false; 2],
+            frames: vec![vec![0.0; n]; len],
+            valid: vec![false; len],
+            cur,
+            hardware,
+            dsp_speed: None,
             pending: false,
             gains: vec![(0.0, 0.0); n],
             mix: SoundMix::default(),
@@ -719,25 +733,29 @@ impl StreamVoice {
         Ok(voice)
     }
 
-    /// Fetches the first two frames from the reader's position.
+    /// Fetches the frames from the reader's position on, with silence before it.
     fn restart(&mut self) {
-        self.valid = [true; 2];
+        for f in &mut self.frames {
+            f.fill(0.0);
+        }
+        self.valid.fill(true);
         self.pending = false;
-        self.phase = 2.0;
+        self.phase = (self.frames.len() - self.cur) as f64;
         self.pull();
     }
 
-    /// Fetches frames until the phase is inside the current pair; false if the reader stalled.
+    /// Fetches frames until the phase is inside the frame at the read point and the next; false if the reader stalled.
     fn pull(&mut self) -> bool {
+        let last = self.frames.len() - 1;
         while self.phase >= 1.0 {
             if !self.pending {
-                core::mem::swap(&mut self.s0, &mut self.s1);
-                self.valid[0] = self.valid[1];
+                self.frames.rotate_left(1);
+                self.valid.rotate_left(1);
                 self.pending = true;
             }
-            match fetch(&mut self.reader, &mut self.s1) {
+            match fetch(&mut self.reader, &mut self.frames[last]) {
                 Fetch::Stalled => return false,
-                f => self.valid[1] = f == Fetch::Frame,
+                f => self.valid[last] = f == Fetch::Frame,
             }
             self.pending = false;
             self.phase -= 1.0;
@@ -809,19 +827,33 @@ impl StreamVoice {
 
     /// True once every sample has been played.
     pub(crate) fn ended(&self) -> bool {
-        !self.valid[0]
+        !self.valid[self.cur]
     }
 
-    /// Adds the stream into interleaved stereo `out`; a block not ready leaves the rest of `out` silent.
-    pub(crate) fn render(&mut self, out: &mut [f32]) {
+    /// Adds the stream into interleaved stereo `out`, which must stay inside one sound frame of `mixer`.
+    ///
+    /// A block not ready leaves the rest of `out` silent.
+    pub(crate) fn render(&mut self, out: &mut [f32], mixer: &Mixer) {
         self.reader.poll();
+        if self.hardware && (self.dsp_speed.is_none() || mixer.frame_starting().is_some()) {
+            let platform = mixer.platform();
+            self.dsp_speed = platform.dsp_speed(self.dsp_speed, self.step, mixer.sample_rate());
+        }
+        let resampler = mixer.resampler();
+        let speed = self.dsp_speed.unwrap_or(self.step);
         for frame in out.chunks_exact_mut(2) {
-            if !self.pull() || !self.valid[0] {
+            if !self.pull() || !self.valid[self.cur] {
                 return;
             }
             let t = self.phase as f32;
-            for ((a, b), (gl, gr)) in self.s0.iter().zip(&self.s1).zip(&self.gains) {
-                let v = a + (b - a) * t;
+            let frames = &self.frames;
+            for (c, (gl, gr)) in self.gains.iter().enumerate() {
+                let v = if self.hardware {
+                    resampler.dsp(|i| frames[(i + 1) as usize][c], 0, t, speed)
+                } else {
+                    let (a, b) = (frames[0][c], frames[1][c]);
+                    a + (b - a) * t
+                };
                 frame[0] += v * gl;
                 frame[1] += v * gr;
             }

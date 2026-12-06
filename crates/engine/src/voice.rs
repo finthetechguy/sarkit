@@ -657,21 +657,8 @@ impl Voice {
                     self.gain_step[k] = (env * amp - self.cur_gain[k]) / left as f32;
                 }
                 self.frame_left = left;
-                let pick = match self.platform {
-                    PlatformProfile::Cafe => self.dsp_speed.is_none(),
-                    PlatformProfile::Nx => true,
-                    PlatformProfile::Ctr => false,
-                };
-                if pick {
-                    let step = self.step * f64::from(self.lfo_step_mul);
-                    let speed = step * f64::from(sample_rate) / self.platform.mixer_rate();
-                    self.dsp_speed = Some(if self.platform == PlatformProfile::Nx {
-                        // The Switch mixer reads the speed in whole 32768ths.
-                        f64::from((speed * 32768.0) as i32) / 32768.0
-                    } else {
-                        speed
-                    });
-                }
+                let step = self.step * f64::from(self.lfo_step_mul);
+                self.dsp_speed = self.platform.dsp_speed(self.dsp_speed, step, sample_rate);
             }
             let idx = self.pos as usize;
             let frac = (self.pos - idx as f64) as f32;
