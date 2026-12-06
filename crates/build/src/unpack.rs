@@ -14,13 +14,16 @@ use sarkit_format::common::{ItemId, item_type, type_id};
 use sarkit_format::grp::Dependency;
 use sarkit_format::sar::info::{SoundDetail, SoundInfo, option_bit};
 use sarkit_format::sar::{ArchiveFile, ArchiveItems, GroupSpec, StreamTrackSettings};
+use sarkit_format::stm::PREFETCH_BLOCKS;
 use sarkit_format::wav::Codec;
-use sarkit_format::{Bank, Flavor, Sequence, SoundArchive, Stream, WaveArchive, WaveSoundSet, wsd};
+use sarkit_format::{
+    Bank, Flavor, Sequence, SoundArchive, Stream, StreamPrefetch, WaveArchive, WaveSoundSet, wsd,
+};
 use toml::{Table, Value};
 
 use crate::compile::BuildError;
 use crate::decode::{decode_stream, decode_wave};
-use crate::manifest::{LoadFlags, Platform, Project};
+use crate::manifest::{DEFAULT_PREFETCH_VERSION, LoadFlags, Platform, Project};
 
 /// Name of the layout file in an unpacked 3DS project.
 pub const LAYOUT: &str = "layout.bcsar";
@@ -341,6 +344,9 @@ fn unpack_text(archive: &SoundArchive, options: &UnpackOptions) -> Result<Unpack
                     }
                 }
                 let track_settings = settings.as_ref().map(|s| s.tracks.as_slice());
+                if let Some(p) = prefetch(&items, info) {
+                    t.insert("prefetch".into(), p);
+                }
                 let path = match items.files.get(info.file_id as usize) {
                     Some(ArchiveFile::External(p)) => Some(p.clone()),
                     _ => None,
@@ -1184,6 +1190,33 @@ fn wave_settings(t: &mut Table, ws: &wsd::WaveSound) {
     if let Some(sends) = info.sends.as_ref().and_then(sends_table) {
         t.insert("sends".into(), sends.into());
     }
+}
+
+/// The `prefetch` value of a stream sound with prefetch data: `true` for the usual version and block count, or else
+/// a table with both.
+fn prefetch(items: &ArchiveItems, info: &SoundInfo) -> Option<Value> {
+    let id = info.stream_prefetch_file(items.flavor.endian())?;
+    let data = match items.files.get(id as usize)? {
+        ArchiveFile::Internal(d) | ArchiveFile::GroupOnly(d) => d,
+        _ => return None,
+    };
+    let file = StreamPrefetch::from_bytes(data).ok()?;
+    let (x, y, z) = items.flavor.version_parts(file.header.version);
+    let block = file.info.block_size as usize * usize::from(file.info.channel_count);
+    let held: usize = file.prefetch.iter().map(|p| p.data.len()).sum();
+    let mut blocks = u32::try_from(held.div_ceil(block.max(1))).unwrap_or(u32::MAX);
+    // A file that holds a whole short stream says nothing about how many blocks to keep.
+    if blocks >= file.info.block_count {
+        blocks = blocks.max(PREFETCH_BLOCKS);
+    }
+    let version = format!("{x}.{y}.{z}");
+    if version == DEFAULT_PREFETCH_VERSION && blocks == PREFETCH_BLOCKS {
+        return Some(true.into());
+    }
+    let mut t = Table::new();
+    t.insert("version".into(), version.into());
+    t.insert("blocks".into(), int(blocks));
+    Some(t.into())
 }
 
 /// The non-default send levels as a manifest table.

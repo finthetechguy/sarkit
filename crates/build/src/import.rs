@@ -338,6 +338,7 @@ impl Reader {
             sends: sends(node).map_err(|m| item.fail(m))?,
             path: None,
             file: None,
+            prefetch: None,
         });
         self.project.streams.push(sound);
         Ok(())
