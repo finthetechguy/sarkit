@@ -767,7 +767,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
                 let mut settings = stream_settings(st, tracks, form);
                 settings.channels = *channels;
                 settings.prefetch_file = prefetch_of[stream_n];
-                let detail = settings.to_bytes(form, flavor.endian());
+                let detail = settings.to_bytes(form, flavor);
                 let file_id = stream_n as u32;
                 stream_n += 1;
                 if form != StreamSettingsForm::Long
@@ -1307,8 +1307,9 @@ fn prefetch_file(
 
 /// The form of stream settings that `project` builds.
 pub(crate) fn stream_form(project: &Project) -> StreamSettingsForm {
-    let (major, minor, _) = manifest::version_parts(&project.archive.version).unwrap_or((2, 0, 0));
-    StreamSettingsForm::of(project.flavor(), major, minor)
+    let (major, minor, patch) =
+        manifest::version_parts(&project.archive.version).unwrap_or((2, 0, 0));
+    StreamSettingsForm::of(project.flavor(), major, minor, patch)
 }
 
 fn send_levels(s: &manifest::Sends) -> Sends {

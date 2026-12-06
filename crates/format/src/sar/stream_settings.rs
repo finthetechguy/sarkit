@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::common::{Flavor, Reference, type_id};
 use crate::error::{ErrorKind, Result};
-use crate::reader::{Endian, Reader};
+use crate::reader::Reader;
 use crate::writer::Writer;
 use crate::wsd::Sends;
 
@@ -19,21 +19,32 @@ const TABLE_HEADER: u32 = 0x10;
 pub enum StreamSettingsForm {
     /// Track mask, channel count and a zero word.
     Plain,
-    /// Track mask, channel count and a track table, as in Wii U archives before 2.2.0.
+    /// Track mask, channel count and a track table, as in 3DS 2.3.0 and Wii U archives before 2.2.0.
     Table,
-    /// A 0x24-byte header with pitch, sends and prefetch file, then the track table, as in Wii U and Switch archives
-    /// from 2.2.0.
+    /// A 0x24-byte header with pitch, sends and prefetch file, then the track table, as in 3DS archives from 2.3.1
+    /// and Wii U and Switch archives from 2.2.0.
     Long,
 }
 
 impl StreamSettingsForm {
-    /// The form that builds of `flavor` and version `major.minor` write; 3DS builds keep the plain form.
-    pub fn of(flavor: Flavor, major: u8, minor: u8) -> Self {
+    /// The form that archives of `flavor` and version `major.minor.patch` use.
+    pub fn of(flavor: Flavor, major: u8, minor: u8, patch: u8) -> Self {
+        let v = (major, minor, patch);
         match flavor {
+            Flavor::Ctr if v >= (2, 3, 1) => StreamSettingsForm::Long,
+            Flavor::Ctr if v >= (2, 3, 0) => StreamSettingsForm::Table,
             Flavor::Ctr => StreamSettingsForm::Plain,
-            _ if (major, minor) >= (2, 2) => StreamSettingsForm::Long,
+            _ if v >= (2, 2, 0) => StreamSettingsForm::Long,
             _ => StreamSettingsForm::Table,
         }
+    }
+}
+
+/// Size of one set of send levels: 3DS has two effect buses, the other families more.
+fn sends_size(flavor: Flavor) -> u32 {
+    match flavor {
+        Flavor::Ctr => 4,
+        _ => 8,
     }
 }
 
@@ -103,17 +114,30 @@ pub struct StreamSettings {
     pub prefetch_file: Option<u32>,
 }
 
-fn read_sends(r: &Reader<'_>, at: usize) -> Result<Sends> {
+fn read_sends(r: &Reader<'_>, at: usize, flavor: Flavor) -> Result<Sends> {
     let mut r = r.at(at)?;
+    let main = r.u8()?;
+    if flavor == Flavor::Ctr {
+        let [a, b, _]: [u8; 3] = r.array()?;
+        return Ok(Sends {
+            main,
+            fx_count: 2,
+            fx: [a, b, 0, 0, 0, 0],
+        });
+    }
     Ok(Sends {
-        main: r.u8()?,
+        main,
         fx_count: r.u8()?,
         fx: r.array()?,
     })
 }
 
-fn write_sends(w: &mut Writer, s: &Sends) {
+fn write_sends(w: &mut Writer, s: &Sends, flavor: Flavor) {
     w.u8(s.main);
+    if flavor == Flavor::Ctr {
+        w.bytes(&[s.fx[0], s.fx[1], 0]);
+        return;
+    }
     w.u8(s.fx_count);
     w.bytes(&s.fx);
 }
@@ -146,9 +170,9 @@ impl StreamSettings {
         }
     }
 
-    /// Reads settings in `endian`, the byte order of their archive, and says which form they have.
-    pub fn read(raw: &[u8], endian: Endian) -> Result<(Self, StreamSettingsForm)> {
-        let mut r = Reader::new(raw, endian);
+    /// Reads settings from an archive of `flavor` and says which form they have.
+    pub fn read(raw: &[u8], flavor: Flavor) -> Result<(Self, StreamSettingsForm)> {
+        let mut r = Reader::new(raw, flavor.endian());
         let track_mask = r.u16()?;
         let channels = r.u16()?;
         let mut settings = StreamSettings {
@@ -170,7 +194,7 @@ impl StreamSettings {
         if long {
             settings.pitch = r.f32()?;
             let sends = Reference::read(&mut r)?;
-            settings.sends = read_sends(&r, target(&r, sends, 0)?)?;
+            settings.sends = read_sends(&r, target(&r, sends, 0)?, flavor)?;
             Reference::read(&mut r)?;
             settings.prefetch_file = Some(r.u32()?).filter(|&id| id != u32::MAX);
         }
@@ -192,7 +216,7 @@ impl StreamSettings {
                 track.lpf = k.u8()?;
                 track.biquad_type = k.u8()?;
                 track.biquad = k.u8()?;
-                track.sends = read_sends(&r, sends)?;
+                track.sends = read_sends(&r, sends, flavor)?;
             }
             let mut c = r.at(list)?;
             let n = c.u32()? as usize;
@@ -206,9 +230,9 @@ impl StreamSettings {
         Ok((settings, form))
     }
 
-    /// The settings in `form`, in `endian`, the byte order of their archive.
-    pub fn to_bytes(&self, form: StreamSettingsForm, endian: Endian) -> Vec<u8> {
-        let mut w = Writer::new(endian);
+    /// The settings in `form`, for an archive of `flavor`.
+    pub fn to_bytes(&self, form: StreamSettingsForm, flavor: Flavor) -> Vec<u8> {
+        let mut w = Writer::new(flavor.endian());
         w.u16(self.track_mask);
         w.u16(self.channels);
         let header = match form {
@@ -223,7 +247,8 @@ impl StreamSettings {
         // Each track: 4 bytes, its references and filters, the channel list and its sends.
         let list_size = |t: &StreamTrackSettings| 4 + t.channels.len().next_multiple_of(4) as u32;
         let head = if long { 0x18 } else { 0x0c };
-        let track_size = |t: &StreamTrackSettings| head + list_size(t) + if long { 8 } else { 0 };
+        let sends = if long { sends_size(flavor) } else { 0 };
+        let track_size = |t: &StreamTrackSettings| head + list_size(t) + sends;
         let table_size = 4 + Reference::SIZE as u32 * self.tracks.len() as u32;
         let end = header + table_size + self.tracks.iter().map(track_size).sum::<u32>();
         Reference::new(type_id::REFERENCE_TABLE, header).write(&mut w);
@@ -258,11 +283,11 @@ impl StreamSettings {
             w.bytes(&t.channels);
             w.align(4, 0);
             if long {
-                write_sends(&mut w, &t.sends);
+                write_sends(&mut w, &t.sends, flavor);
             }
         }
         if long {
-            write_sends(&mut w, &self.sends);
+            write_sends(&mut w, &self.sends, flavor);
         }
         w.into_inner()
     }
@@ -299,13 +324,13 @@ mod tests {
 
     #[test]
     fn long_form_round_trips() {
-        let (s, form) = StreamSettings::read(&LONG, Endian::Little).unwrap();
+        let (s, form) = StreamSettings::read(&LONG, Flavor::Nx).unwrap();
         assert_eq!(form, StreamSettingsForm::Long);
         assert_eq!(s.prefetch_file, Some(0x18));
         assert_eq!(s.tracks.len(), 2);
         assert_eq!(s.tracks[1].channels, [2, 3]);
         assert_eq!(s.tracks[0].lpf, 64);
-        assert_eq!(s.to_bytes(form, Endian::Little), LONG);
+        assert_eq!(s.to_bytes(form, Flavor::Nx), LONG);
         let mut built = StreamSettings::with_tracks(&[2, 2]);
         built.prefetch_file = Some(0x18);
         assert_eq!(built, s);
@@ -313,21 +338,35 @@ mod tests {
 
     #[test]
     fn table_form_round_trips() {
-        let (s, form) = StreamSettings::read(&TABLE, Endian::Big).unwrap();
+        let (s, form) = StreamSettings::read(&TABLE, Flavor::Cafe).unwrap();
         assert_eq!(form, StreamSettingsForm::Table);
         assert_eq!(s.tracks[0].volume, 0x17);
         assert_eq!(s.tracks[1].channels, [2, 3]);
         assert_eq!(s.prefetch_file, None);
-        assert_eq!(s.to_bytes(form, Endian::Big), TABLE);
+        assert_eq!(s.to_bytes(form, Flavor::Cafe), TABLE);
+    }
+
+    #[test]
+    fn ctr_long_form_has_short_sends() {
+        let mut s = StreamSettings::with_tracks(&[2]);
+        s.tracks[0].sends.fx[1] = 30;
+        s.sends.main = 100;
+        let raw = s.to_bytes(StreamSettingsForm::Long, Flavor::Ctr);
+        assert_eq!(raw.len(), 0x24 + 12 + 0x18 + 8 + 4 + 4);
+        assert_eq!(raw[raw.len() - 8..], [127, 0, 30, 0, 100, 0, 0, 0]);
+        let (back, form) = StreamSettings::read(&raw, Flavor::Ctr).unwrap();
+        assert_eq!(form, StreamSettingsForm::Long);
+        assert_eq!(back.to_bytes(form, Flavor::Ctr), raw);
+        assert_eq!(back.tracks[0].sends.fx_sends(), [0, 30]);
     }
 
     #[test]
     fn plain_form_has_no_tracks() {
         let raw = [1, 0, 2, 0, 0, 0, 0, 0];
-        let (s, form) = StreamSettings::read(&raw, Endian::Little).unwrap();
+        let (s, form) = StreamSettings::read(&raw, Flavor::Ctr).unwrap();
         assert_eq!(form, StreamSettingsForm::Plain);
         assert!(s.tracks.is_empty());
-        assert_eq!(s.to_bytes(form, Endian::Little), raw);
+        assert_eq!(s.to_bytes(form, Flavor::Ctr), raw);
         let one = StreamSettings::with_tracks(&[3]);
         assert_eq!((one.track_mask, one.channels), (1, 3));
         assert_eq!(one.tracks[0].channels, vec![0, 1, 2]);
@@ -336,19 +375,27 @@ mod tests {
     #[test]
     fn forms_follow_the_version() {
         assert_eq!(
-            StreamSettingsForm::of(Flavor::Ctr, 2, 4),
+            StreamSettingsForm::of(Flavor::Ctr, 2, 2, 0),
             StreamSettingsForm::Plain
         );
         assert_eq!(
-            StreamSettingsForm::of(Flavor::Cafe, 2, 0),
+            StreamSettingsForm::of(Flavor::Ctr, 2, 3, 0),
             StreamSettingsForm::Table
         );
         assert_eq!(
-            StreamSettingsForm::of(Flavor::Cafe, 2, 2),
+            StreamSettingsForm::of(Flavor::Ctr, 2, 3, 1),
             StreamSettingsForm::Long
         );
         assert_eq!(
-            StreamSettingsForm::of(Flavor::Nx, 2, 4),
+            StreamSettingsForm::of(Flavor::Cafe, 2, 0, 0),
+            StreamSettingsForm::Table
+        );
+        assert_eq!(
+            StreamSettingsForm::of(Flavor::Cafe, 2, 2, 0),
+            StreamSettingsForm::Long
+        );
+        assert_eq!(
+            StreamSettingsForm::of(Flavor::Nx, 2, 4, 0),
             StreamSettingsForm::Long
         );
     }
