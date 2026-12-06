@@ -545,7 +545,7 @@ sound!(
 pub struct StreamTrack {
     /// The WAV or AIFF file.
     pub source: PathBuf,
-    /// Volume, 0 to 127.
+    /// Volume, 0 to 255; 127 plays the track as it is.
     #[serde(default = "full")]
     pub volume: u8,
     /// Pan, 0 (left) to 127 (right).
@@ -1273,7 +1273,6 @@ impl Project {
             }
             for t in &s.tracks {
                 let what = format!("a track of `{}`", s.name);
-                in_range(problems, format!("the volume of {what}"), t.volume, 127);
                 in_range(problems, format!("the pan of {what}"), t.pan, 127);
                 check_effects(problems, &s.name, &t.filters, &t.sends);
             }

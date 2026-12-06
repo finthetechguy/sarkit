@@ -13,7 +13,10 @@ use sarkit_format::sar::info::{
     BankInfo, GroupInfo, PlayerInfo, SequenceSoundInfo, Sound3dInfo, SoundDetail, SoundGroupInfo,
     SoundInfo, WaveArchiveInfo, WaveSoundGroupInfo, WaveSoundInfo, option_bit,
 };
-use sarkit_format::sar::{ArchiveFile, ArchiveItems, GroupFile, GroupSpec, Named, PlayerSettings};
+use sarkit_format::sar::{
+    ArchiveFile, ArchiveItems, GroupFile, GroupSpec, Named, PlayerSettings, StreamSettings,
+    StreamSettingsForm,
+};
 use sarkit_format::seq::event::{Command, decode};
 use sarkit_format::stm::{StreamSpec, Track};
 use sarkit_format::wav::{Codec, WaveSpec};
@@ -626,7 +629,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
     }
 
     // Streams.
-    let mut stream_files: Vec<(String, Vec<u8>, u16, u16)> = Vec::new();
+    let mut stream_files: Vec<(String, Vec<u8>, Vec<u16>, u16)> = Vec::new();
     for s in &sounds {
         if let Snd::Stream(i) = *s {
             stream_files.push(build_stream(
@@ -715,22 +718,22 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
     };
     let mut seq_start: Vec<(u32, u32)> = Vec::new();
     let mut stream_n = 0;
+    let form = stream_form(project);
     for (i, s) in sounds.iter().enumerate() {
         let (name, info) = match *s {
             Snd::Stream(k) => {
                 let st = &project.streams[k];
                 let (_, _, tracks, channels) = &stream_files[stream_n];
-                // The track mask and channel count are in the archive's byte order.
-                let mut w = sarkit_format::Writer::new(flavor.endian());
-                w.u16(((1u32 << tracks) - 1) as u16);
-                w.u16(*channels);
-                w.u32(0);
-                let detail = w.into_inner();
+                let mut settings = stream_settings(st, tracks, form);
+                settings.channels = *channels;
+                let detail = settings.to_bytes(form, flavor.endian());
                 let file_id = stream_n as u32;
                 stream_n += 1;
-                if st.pitch != 1.0 || st.sends != manifest::Sends::default() {
+                if form != StreamSettingsForm::Long
+                    && (st.pitch != 1.0 || st.sends != manifest::Sends::default())
+                {
                     warnings.push(format!(
-                        "stream `{}`: pitch and sends are not stored yet",
+                        "stream `{}`: pitch and sends are not stored in this archive version",
                         st.name
                     ));
                 }
@@ -1241,14 +1244,76 @@ pub(crate) fn stream_ext(flavor: Flavor) -> &'static str {
     }
 }
 
-/// Builds a stream file; returns its path, bytes, track count and channel count.
+/// The form of stream settings that `project` builds.
+pub(crate) fn stream_form(project: &Project) -> StreamSettingsForm {
+    let (major, minor, _) = manifest::version_parts(&project.archive.version).unwrap_or((2, 0, 0));
+    StreamSettingsForm::of(project.flavor(), major, minor)
+}
+
+fn send_levels(s: &manifest::Sends) -> Sends {
+    let mut fx = [0; 6];
+    fx[0] = s.aux_a;
+    fx[1] = s.aux_b;
+    Sends {
+        main: s.main,
+        fx_count: if s.aux_a != 0 || s.aux_b != 0 { 2 } else { 0 },
+        fx,
+    }
+}
+
+/// The settings of stream sound `s`, whose tracks play `tracks` channels each.
+fn stream_settings(
+    s: &manifest::StreamSound,
+    tracks: &[u16],
+    form: StreamSettingsForm,
+) -> StreamSettings {
+    let mut settings = StreamSettings::with_tracks(tracks);
+    if form == StreamSettingsForm::Plain {
+        return settings;
+    }
+    for (t, m) in settings.tracks.iter_mut().zip(&s.tracks) {
+        t.volume = m.volume;
+        t.pan = m.pan;
+        t.surround_pan = m.surround_pan;
+        t.flags = u8::from(m.front_bypass);
+        t.lpf = m.filters.lpf;
+        t.biquad_type = m.filters.biquad_type as u8;
+        t.biquad = m.filters.biquad;
+        t.sends = send_levels(&m.sends);
+    }
+    settings.pitch = s.pitch;
+    settings.sends = send_levels(&s.sends);
+    settings
+}
+
+/// The channel count of each track's source, read from the file headers; `None` if one can't be read.
+fn source_channels(base: &Path, tracks: &[manifest::StreamTrack]) -> Option<Vec<u16>> {
+    use std::io::Read;
+    tracks
+        .iter()
+        .map(|t| {
+            let path = base.join(&t.source);
+            let mut head = Vec::new();
+            std::fs::File::open(&path)
+                .ok()?
+                .take(0x10000)
+                .read_to_end(&mut head)
+                .ok()?;
+            audio::channel_count(&head)
+                .ok()
+                .or_else(|| audio::channel_count(&std::fs::read(&path).ok()?).ok())
+        })
+        .collect()
+}
+
+/// Builds a stream file; returns its path, bytes, the channel count of each track and the channel count.
 pub(crate) fn build_stream(
     project: &Project,
     s: &manifest::StreamSound,
     base: &Path,
     cache: &Cache,
     warnings: &mut Vec<String>,
-) -> Result<(String, Vec<u8>, u16, u16), BuildError> {
+) -> Result<(String, Vec<u8>, Vec<u16>, u16), BuildError> {
     let path = s.path.clone().unwrap_or_else(|| {
         let ext = stream_ext(project.flavor());
         format!("{}/{}.{ext}", project.archive.stream_dir, s.name)
@@ -1264,7 +1329,21 @@ pub(crate) fn build_stream(
             )));
         }
         let channels = stream.info.channel_count as u16;
-        let tracks = stream.tracks.as_ref().map_or(1, |t| t.len().max(1)) as u16;
+        let tracks = match &stream.tracks {
+            Some(t) if !t.is_empty() => t.iter().map(|t| t.channels.len() as u16).collect(),
+            _ => match source_channels(base, &s.tracks) {
+                Some(c) if !c.is_empty() && c.iter().sum::<u16>() == channels => c,
+                found => {
+                    if found.is_some_and(|c| !c.is_empty()) {
+                        warnings.push(format!(
+                            "stream `{}`: the tracks' sources don't have the stream file's {channels} channels, so one track plays them all",
+                            s.name
+                        ));
+                    }
+                    vec![channels]
+                }
+            },
+        };
         return Ok((path, bytes, tracks, channels));
     }
     if s.tracks.is_empty() {
@@ -1273,14 +1352,16 @@ pub(crate) fn build_stream(
             s.name
         )));
     }
+    let form = stream_form(project);
     for t in &s.tracks {
-        if t.surround_pan != 0
-            || t.front_bypass
-            || t.filters != manifest::Filters::default()
-            || t.sends != manifest::Sends::default()
+        let panned = t.surround_pan != 0 || t.front_bypass;
+        let filtered =
+            t.filters != manifest::Filters::default() || t.sends != manifest::Sends::default();
+        if (panned && form == StreamSettingsForm::Plain)
+            || (filtered && form != StreamSettingsForm::Long)
         {
             warnings.push(format!(
-                "stream `{}`: surround pan, front bypass, filters and sends of tracks are not stored yet",
+                "stream `{}`: some track settings are not stored in this archive version",
                 s.name
             ));
             break;
@@ -1299,10 +1380,11 @@ pub(crate) fn build_stream(
         s.looping,
         (project.flavor(), project.stream_version())
     );
-    let mut channels = 0u16;
+    let mut channels = Vec::new();
     for (t, bytes) in s.tracks.iter().zip(&sources) {
-        let a = audio::read(bytes).map_err(|e| err(format!("{}: {e}", t.source.display())))?;
-        channels += a.channels.len() as u16;
+        let n =
+            audio::channel_count(bytes).map_err(|e| err(format!("{}: {e}", t.source.display())))?;
+        channels.push(n);
     }
     let bytes = cache.get_or(&key, &refs, || {
         let mut audios = Vec::new();
@@ -1348,7 +1430,8 @@ pub(crate) fn build_stream(
             .and_then(|st| st.to_bytes())
             .map_err(|e| err(format!("stream `{}`: {e}", s.name)))
     })?;
-    Ok((path, bytes, s.tracks.len() as u16, channels))
+    let total = channels.iter().sum();
+    Ok((path, bytes, channels, total))
 }
 
 /// Replaces `source` entries in a bank TOML wave table with the archive and index that `add` gives, and adds the usual `file` header when there is none.
