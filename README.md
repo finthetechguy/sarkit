@@ -18,7 +18,7 @@ A toolkit for NintendoWare-format sound archives. It can read, play, convert and
 | Wii U | `.bfsar`, `.bfseq`, `.bfbnk`, `.bfwar`, `.bfwav`, `.bfstm` … | yes | yes | yes |
 | Switch | `.bfsar` | no | no | no |
 
-_Switch support is planned._
+_Use the [`switch`](https://github.com/finthetechguy/sarkit/tree/switch) branch for experimental Switch support._
 
 ## Install
 
