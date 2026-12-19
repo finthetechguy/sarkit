@@ -356,7 +356,7 @@ impl ArchiveItems {
         Ok(items)
     }
 
-    /// For Wii U file entries: the groups that load each file, with a sequence counted once per sound and a wave archive only if the group holds a copy.
+    /// Wii U and Switch count sequences per sound and wave archives once per group that embeds or explicitly links them.
     fn file_groups(&self) -> Vec<Vec<u32>> {
         let mut uses: Vec<(u32, u32, u32)> = Vec::new();
         let mut seen = BTreeSet::new();
@@ -398,6 +398,11 @@ impl ArchiveItems {
                         }
                     }
                     item_type::BANK => self.bank_uses(d.item, d.load_flags, &mut found),
+                    item_type::WAVE_ARCHIVE => {
+                        if let Some(w) = self.wave_archives.get(index as usize) {
+                            found.push((d.item.0, w.item.fields[0], true));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -409,12 +414,9 @@ impl ArchiveItems {
                 }
             }
             for (key, file, once) in found {
-                let counted = if ItemId(key).kind() == item_type::WAVE_ARCHIVE {
-                    embedded(file)
-                } else {
-                    spec.files.iter().any(|f| f.file_id == file)
-                };
-                if counted && (!once || seen.insert((gi, file))) {
+                if spec.files.iter().any(|f| f.file_id == file)
+                    && (!once || seen.insert((gi, file)))
+                {
                     uses.push((key, gi, file));
                 }
             }
@@ -904,6 +906,32 @@ mod tests {
         ];
         a.player_settings.sequences = 4;
         a
+    }
+
+    #[test]
+    fn linked_wave_archives_must_be_listed_and_named() {
+        let mut items = sample(true);
+        items.flavor = Flavor::Nx;
+        fn group(items: &mut ArchiveItems) -> &mut GroupSpec {
+            match &mut items.files[4] {
+                ArchiveFile::Group(g) => g,
+                _ => unreachable!(),
+            }
+        }
+        assert!(items.file_groups()[3].is_empty());
+        group(&mut items)
+            .dependencies
+            .as_mut()
+            .unwrap()
+            .push(Dependency {
+                item: ItemId::new(item_type::WAVE_ARCHIVE, 0),
+                load_flags: u32::MAX,
+            });
+        assert_eq!(items.file_groups()[3], [0]);
+        group(&mut items).files[2].embedded = true;
+        assert_eq!(items.file_groups()[3], [0]);
+        group(&mut items).files.pop();
+        assert!(items.file_groups()[3].is_empty());
     }
 
     #[test]
