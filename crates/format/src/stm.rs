@@ -95,7 +95,12 @@ pub struct Region {
     pub contexts: Vec<DspContext>,
     /// Value after the 16 context slots, kept as read; 0 when the entry is too small to hold it.
     pub flags: u32,
+    /// Name bytes without NUL padding, empty for unnamed regions.
+    pub name: Vec<u8>,
 }
+
+const REGION_NAME_AT: usize = 0xc0;
+const REGION_NAME_LEN: usize = 0x40;
 
 /// Where `Region::flags` sits in a region entry: after start, end and 16 context slots.
 const REGION_FLAGS_AT: usize = 8 + 16 * 6;
@@ -524,6 +529,13 @@ fn read_regions(block: &Reader<'_>, info: &StreamInfo) -> Result<Vec<Region>> {
                 } else {
                     0
                 },
+                name: if size >= REGION_NAME_AT + REGION_NAME_LEN {
+                    let field = body.at(entry + REGION_NAME_AT)?.bytes(REGION_NAME_LEN)?;
+                    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+                    field[..end].to_vec()
+                } else {
+                    Vec::new()
+                },
             })
         })
         .collect::<Result<Vec<_>>>()
@@ -558,6 +570,16 @@ fn write_regions(header: &FileHeader, info: &StreamInfo, regions: &[Region]) -> 
             w.u32(region.flags);
         } else if region.flags != 0 {
             return Err(bad("region entry too small for flags"));
+        }
+        if !region.name.is_empty() {
+            if size < REGION_NAME_AT + REGION_NAME_LEN {
+                return Err(bad("region entry too small for name"));
+            }
+            if region.name.len() > REGION_NAME_LEN || region.name.contains(&0) {
+                return Err(bad("invalid region name"));
+            }
+            w.pad_to(entry + REGION_NAME_AT, 0)?;
+            w.bytes(&region.name);
         }
         w.pad_to(entry + size, 0)?;
     }
@@ -1119,12 +1141,14 @@ mod tests {
                 end: 56,
                 contexts: vec![context(0), context(0)],
                 flags: 1,
+                name: b"Intro".to_vec(),
             },
             Region {
                 start: 56,
                 end: 140,
                 contexts: vec![context(3), context(4)],
                 flags: 0,
+                name: Vec::new(),
             },
         ]);
         stream
@@ -1141,6 +1165,8 @@ mod tests {
             let regn = back.header.blocks[2];
             assert_eq!(regn.reference.offset % 0x20, 0);
             assert_eq!(regn.size, 8 + 0x18 + 2 * 0x100);
+            let name = regn.reference.offset as usize + 0x20 + 0xc0;
+            assert_eq!(&bytes[name..name + 6], b"Intro\0");
             let h = read_prefix(&bytes).unwrap();
             assert_eq!(h.regions, stream.regions);
             assert_eq!(&bytes[h.data_offset as usize..], &stream.data[..]);
@@ -1151,6 +1177,23 @@ mod tests {
         let mut stream = with_regions(Endian::Little);
         stream.regions.as_mut().unwrap()[1].contexts.pop();
         assert!(stream.to_bytes().is_err());
+    }
+
+    #[test]
+    fn region_name_limits() {
+        let mut stream = with_regions(Endian::Little);
+        for name in [vec![b'a'; 65], b"a\0b".to_vec()] {
+            stream.regions.as_mut().unwrap()[0].name = name;
+            assert!(stream.to_bytes().is_err());
+        }
+        stream.regions.as_mut().unwrap()[0].name = vec![0xff; 64];
+        let back = Stream::from_bytes(&stream.to_bytes().unwrap()).unwrap();
+        assert_eq!(back.regions, stream.regions);
+        stream.info.region.as_mut().unwrap().size = 0xc0;
+        assert!(stream.to_bytes().is_err());
+        stream.regions.as_mut().unwrap()[0].name.clear();
+        let back = Stream::from_bytes(&stream.to_bytes().unwrap()).unwrap();
+        assert_eq!(back.regions, stream.regions);
     }
 
     #[test]

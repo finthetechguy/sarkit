@@ -341,6 +341,7 @@ mod tests {
                     end: 0x1000,
                     contexts: vec![context],
                     flags: 1,
+                    name: b"LoopStart".to_vec(),
                 }]
             }),
             prefetch: vec![PrefetchData {
