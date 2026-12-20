@@ -737,6 +737,9 @@ sound!(
         /// Banks, in lookup order, up to four.
         #[serde(default)]
         banks: Vec<String>,
+        /// Legacy track numbers that replace the upper 16 bits of `user_param`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracks: Option<Vec<u8>>,
         /// Tracks to allocate, as a bit mask; worked out from the sequence when unset.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         alloc_tracks: Option<u32>,
@@ -754,6 +757,19 @@ sound!(
         timebase: u16,
     }
 );
+
+impl SequenceSound {
+    pub(crate) fn packed_user_param(&self) -> u32 {
+        match &self.tracks {
+            None => self.user_param,
+            Some(tracks) => tracks
+                .iter()
+                .fold(self.user_param & 0xffff, |value, &track| {
+                    value | 0x8000_0000u32.checked_shr(track.into()).unwrap_or(0)
+                }),
+        }
+    }
+}
 
 fn timebase() -> u16 {
     96
@@ -1325,6 +1341,9 @@ impl Project {
                     "sequence `{}` has both `label` and `start_offset`; give only one",
                     s.name
                 ));
+            }
+            for &t in s.tracks.iter().flatten() {
+                in_range(problems, format!("a track of `{}`", s.name), t, 15);
             }
             in_range(
                 problems,

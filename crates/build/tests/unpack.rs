@@ -487,3 +487,32 @@ fn corpus_projects_build_without_layout() {
 fn items_of(bytes: &[u8]) -> ArchiveItems {
     ArchiveItems::from_archive(&SoundArchive::from_bytes(bytes).unwrap()).unwrap()
 }
+
+#[test]
+fn legacy_sequence_tracks_pack_into_user_param() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/project");
+    let text = fs::read_to_string(base.join("project.toml"))
+        .unwrap()
+        .replace(
+            "name = \"SEQ_JINGLE\"",
+            "name = \"SEQ_JINGLE\"\ntracks = [0, 1, 1, 15]\nuser_param = 0x1234abcd",
+        );
+    let mut project = Project::from_toml(&text).unwrap();
+    let built = build(&project, &base, &Cache::none()).unwrap();
+    let dir = scratch("legacy");
+    let mut back = unpack_and_check(&built.archive, &dir, None);
+    assert_eq!(back.sequences[0].user_param, 0xc001_abcd);
+    assert_eq!(back.sequences[0].tracks, None);
+    back.sequences[0].tracks = Some(vec![]);
+    let edited = build(&back, &dir, &Cache::none()).unwrap();
+    let items = items_of(&edited.archive);
+    let seq = items
+        .sounds
+        .iter()
+        .find(|s| s.name.as_deref() == Some("SEQ_JINGLE"))
+        .unwrap();
+    assert_eq!(seq.item.user_param(), 0xabcd);
+    project.sequences[0].tracks = Some(vec![16]);
+    assert!(project.validate(&base).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}

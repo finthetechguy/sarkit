@@ -880,7 +880,7 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
                             q.player_priority,
                             q.actor_player,
                             q.front_bypass,
-                            q.user_param,
+                            q.packed_user_param(),
                         ),
                         sound_3d: sound_3d(&q.sound_3d),
                         detail: SoundDetail::Sequence(SequenceSoundInfo {

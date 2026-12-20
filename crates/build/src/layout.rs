@@ -360,8 +360,9 @@ pub fn build(project: &Project, base: &Path, cache: &Cache) -> Result<Built, Bui
         };
         let info = &mut items.sounds[i].item;
         apply_common(info, &common!(s), &common!(old), &player_index);
-        if s.user_param != old.user_param {
-            info.options.set(31, s.user_param);
+        let param = s.packed_user_param();
+        if param != old.packed_user_param() {
+            info.options.set(31, param);
         }
         if let SoundDetail::Sequence(q) = &mut info.detail {
             if q.start_offset() != start {
