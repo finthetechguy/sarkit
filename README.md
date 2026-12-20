@@ -18,8 +18,6 @@ A toolkit for NintendoWare-format sound archives. It can read, play, convert and
 | Wii U | `.bfsar`, `.bfseq`, `.bfbnk`, `.bfwar`, `.bfwav`, `.bfstm` … | yes | yes | yes |
 | Switch | `.bfsar`, `.bfseq`, `.bfbnk`, `.bfwar`, `.bfwav`, `.bfstm` … | yes | yes | yes |
 
-_Switch support is still in testing._
-
 ## Install
 
 Prebuilt binaries for Windows, macOS and Linux are on the [releases page](https://github.com/finthetechguy/sarkit/releases).
@@ -57,7 +55,7 @@ sarkit testnote game.bcsar BGM_TITLE 0 60 -o note.wav   # one held note: program
 
 Use `--solo`, `--tracks` or `--mute` to pick tracks, `--quality` to set interpolation and voice count, and `--seed` to fix random commands. 
 
-Some software picks a sequence's tracks with the top 16 bits of the sound's user parameter, so every track plays unless you pass `--user-param-tracks`. Try this first if you are hearing all tracks at once.
+**Some software picks a sequence's tracks with the top 16 bits of the sound's user parameter, so every track plays unless you pass `--user-param-tracks`. Try this first if you are hearing all tracks at once.**
 
 ### Convert
 
